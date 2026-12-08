@@ -46,7 +46,7 @@ test('the Black screen holds still for guests who ask for reduced motion', async
 
 test('a tip under the bar says once that the standard screen will show, and shows it', async ({ page }) => {
   await start({ black: { minTipBps: 2000 } });
-  await order(page, '15%');
+  await order(page, '18%');
   await expect(page.getByRole('dialog')).toContainText('Tips of 20% or more show the Rounds Black pickup screen. This order will show the standard one.');
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
@@ -71,7 +71,7 @@ test('a scan sounds and buzzes for the bartender, and the guest hears and feels 
     OscillatorNode.prototype.start = function (...args) { window.__feedback.tones += 1; return begin.apply(this, args); };
   });
   const guest = await context.newPage();
-  await order(guest, '0%');
+  await order(guest, 'No tip');
   await guest.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(guest.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   const before = await guest.evaluate(() => ({ ...window.__feedback, vibrate: window.__feedback.vibrate.length }));

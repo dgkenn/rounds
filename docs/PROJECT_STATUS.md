@@ -79,6 +79,15 @@ Toast is **simulated** in every result above. No Toast credentials were used and
 - `test/browser/handoff-screen.spec.mjs` failed first (no handoff screen), then passed. It checks the size (at least 70% of the phone's height, number at least 20%), 7:1 contrast for every colour, the QR gone, and that a wake lock was requested (stubbed API). Two- and three-digit numbers were checked by screenshot only.
 - Open: lilac and the new blue are both cool tones. Under bar lighting they could be confused; the earlier idea of replacing lilac with yellow would separate them.
 
+## Big-tip recognition and new tip choices (this revision)
+
+- **Tip choices:** 18%, 20% (preselected for a new bag), 25%, 30%, an **Other** box for any whole percent (for 30% and up), and **No tip**. The old 0% and 15% buttons are gone; two browser tests now pick 18% and No tip instead, with the same assertions.
+- **Big tip (25% or more), off by default.** Start with `ROUNDS_BIG_TIP=demo`; the demo pages have it on. Each order then carries `bigTip: true|false`, computed when the order is read, so switching it off removes the flag from existing orders at once (the same kill switch as Black). It never changes money: the tip charged is the guest's choice.
+- **Guest:** 25% and 30% are marked. A note under the tips says what a big tip gets, and the review dialog confirms it. The pickup card, and the handoff screen after the bartender claims it, get marquee lights: bulbs chasing around the order colour, plus a "Big tipper" badge. This is unlike Black's slow swirl on a black card. When both apply, Black's look wins. The QR keeps its size and contrast. The lights stop for guests who ask for reduced motion.
+- **Bartender:** big-tip orders go to the top of the waiting list with a gold edge and a **Big tip** tag. The tag stays on the ticket after the claim. The server's order is unchanged; the reordering is in the bartender screen.
+- **A product decision to revisit before a pilot:** this deliberately serves big tippers first, which Black did not do. The wording promises "the top of the bartender's list", not a time. Whether guests who tip less wait noticeably longer at a busy bar is untested.
+- Tests: domain test for the threshold (2499 vs 2500 basis points), the bartender's view and the kill switch; four browser tests for the tip choices, a custom 35% tip, the bartender's order and the feature off. `npm test` 112/112. `npm run test:browser` 30/30 (Linux; one earlier full run had a single intermittent failure in the 1280px demo-scanner test, which then passed 20/20 alone and in the next full run).
+
 ## Rounds Black demo and scan feedback (earlier this session)
 
 - **Rounds Black stays off by default**, as AGENTS.md requires. Start with `ROUNDS_BLACK=demo` (PowerShell: `$env:ROUNDS_BLACK='demo'; npm start`) to show it. When on, every demo guest counts as a member; there is no membership system.

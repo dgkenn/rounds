@@ -1,0 +1,83 @@
+import { test, expect } from '@playwright/test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createApplication } from '../../src/server.mjs';
+
+let app, address, directory;
+async function start(options = {}) {
+  directory = await mkdtemp(join(tmpdir(), 'rounds-browser-bigtip-'));
+  app = await createApplication({ dataDir: directory, workerInterval: 1000, ...options });
+  address = await app.listen(0);
+}
+test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); app = undefined; directory = undefined; });
+
+const venueId = 'small-victories';
+const guestOrder = (id, lastName, tipBps) => app.service.checkout({ venueId, role: 'customer', id },
+  { items: [{ itemId: 'm0', quantity: 1 }], tipBps, firstName: 'Sam', lastName, idempotencyKey: randomUUID() });
+
+test('suggested tips start at 18%, and a 25% tip gives the guest marquee lights on the pickup code', async ({ page }) => {
+  await start({ bigTip: { minTipBps: 2500 } });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  for (const tip of ['18%', '20%', '25%', '30%', 'No tip']) await expect(page.getByRole('button', { name: tip, exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '15%', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '20%', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.big-tip-note')).toContainText('Tip 25% or more');
+  await page.getByRole('button', { name: '25%', exact: true }).click();
+  await expect(page.locator('.big-tip-note')).toContainText('Big tip.');
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
+  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Big tip: your pickup code gets marquee lights');
+  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  const hero = page.locator('.pickup-hero');
+  await expect(hero).toHaveClass(/is-big-tip/);
+  await expect(hero.getByText('Big tipper', { exact: true })).toBeVisible();
+  expect(await hero.evaluate(node => getComputedStyle(node, '::before').animationName)).toBe('marquee-chase');
+  const qr = page.getByRole('img', { name: 'Pickup QR for the bartender' });
+  await expect(qr).toBeVisible();
+  expect((await qr.boundingBox()).width).toBeGreaterThanOrEqual(240);
+});
+
+test('a custom 35% tip counts as a big tip and is charged as entered', async ({ page }) => {
+  await start({ bigTip: { minTipBps: 2500 } });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByLabel('Other').fill('35');
+  await page.getByLabel('Other').blur();
+  await expect(page.locator('.big-tip-note')).toContainText('Big tip.');
+  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await expect(page.locator('.pickup-hero')).toHaveClass(/is-big-tip/);
+  const [order] = app.service.listOrders({ venueId, role: 'bartender', id: 'bartender-a' });
+  expect(order.money.tip).toBe(Math.floor((order.money.subtotal * 3500 + 5000) / 10000));
+});
+
+test('the bartender sees big tips first, marked, without changing anyone else’s order', async ({ page }) => {
+  await start({ bigTip: { minTipBps: 2500 } });
+  // The server lists the newest first, so the big tip placed first would otherwise be last.
+  await guestOrder('guest-3', 'Generous', 3000);
+  await guestOrder('guest-1', 'Early', 2000);
+  await guestOrder('guest-2', 'Later', 1800);
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  const rows = page.locator('#waiting-orders .claim-row');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.locator('.guest-last')).toHaveText(['Generous', 'Later', 'Early']);
+  await expect(rows.nth(0).getByText('Big tip', { exact: true })).toBeVisible();
+  await expect(rows.nth(1).getByText('Big tip', { exact: true })).toHaveCount(0);
+});
+
+test('with big tips switched off, nothing mentions them and the list keeps its order', async ({ page }) => {
+  await start();
+  await guestOrder('guest-3', 'Generous', 3000);
+  await guestOrder('guest-1', 'Later', 2000);
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await expect(page.locator('.big-tip-note')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await expect(page.locator('#waiting-orders .claim-row .guest-last')).toHaveText(['Later', 'Generous']);
+  await expect(page.getByText('Big tip', { exact: true })).toHaveCount(0);
+});

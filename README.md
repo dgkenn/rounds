@@ -17,6 +17,8 @@ Open http://127.0.0.1:4317. Data lives in `data/` (three SQLite files). Delete t
 
 Environment overrides: `PORT`, `ROUNDS_DATA_DIR`. `HOST` accepts loopback addresses only. Toast stays simulated unless the `TOAST_*` variables and `ROUNDS_TOAST_LIVE_READ=1` are set (see [.env.example](.env.example)); live reads are read-only.
 
+Big-tip recognition is off unless you start with `ROUNDS_BIG_TIP=demo` (PowerShell: `$env:ROUNDS_BIG_TIP='demo'; npm start`). It is on in the stand-alone demo pages.
+
 ## Try the full flow
 
 Use the three workspace buttons at the top. Each one keeps its own local demo session.
@@ -80,6 +82,7 @@ Engineering rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 
 `npm run demo:build` writes three single-file pages to `demo/dist/`: `guest.html`, `bartender.html` and `manager.html`. Each page runs the real app and the real `RoundsService` in the browser. SQLite comes from sql.js (pure JavaScript, no WebAssembly), and the payment, POS and Toast simulators come along. Nothing reaches a network.
 
+- Big-tip recognition is on: tips of 25% or more get marquee lights on the guest's pickup code and go to the top of the bartender's waiting list. The bartender and manager pages have a **Big-tip guest (30%)** button.
 - Each page is locked to one role and keeps its own data in that browser's IndexedDB. The three pages do not share orders.
 - The bartender and manager pages open mid-shift with sample orders, and have a **New guest order** button. The manager page also has the venue on the Toast close-out route, with a menu imported from simulated Toast.
 - **Reset demo** (tap twice) wipes the page's data.

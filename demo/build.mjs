@@ -62,6 +62,7 @@ const demoCss = `
 .demo-actions{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
 .demo-btn{min-height:44px;padding:0 16px;border-radius:999px;border:2px solid #1D1815;background:#1D1815;color:#FFF8EE;font:600 15px/1 'Instrument Sans',system-ui,sans-serif;cursor:pointer}
 .demo-btn.demo-quiet{background:transparent;color:#1D1815}
+.demo-btn.demo-gold{background:#FFF6D6;color:#1D1815}
 .demo-btn:focus-visible{outline:3px solid #fff;outline-offset:2px}.demo-btn:disabled{opacity:.6}
 .demo-note{flex-basis:100%}.demo-note:empty{display:none}
 @media(max-width:600px){.demo-strip{padding-block:6px}.demo-strip p>span{display:none}.demo-btn{min-height:40px;padding:0 12px;font-size:14px}}

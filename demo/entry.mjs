@@ -10,7 +10,8 @@ const venueId = 'small-victories';
 const serverStore = `rounds-demo-${role}-server-v1`;
 const clientStore = `rounds-demo-${role}-v1`;
 const guests = ['Maya Chen', 'Jordan Ellis', 'Priya Nair', 'Sam Okafor', 'Lena Brooks', 'Diego Ramos', 'Ava Kim', 'Theo Walsh', 'Nina Patel', 'Marcus Reed'];
-const tips = [1500, 1800, 2000, 2200, 2500];
+// Mostly ordinary tips, with the odd big one so the bartender's list shows a big tip jumping ahead.
+const tips = [1800, 2000, 2000, 3000, 1800, 2000, 2500];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // IndexedDB may be missing in the viewer's frame; the demo then runs in memory and starts fresh on reload.
@@ -120,13 +121,13 @@ async function walkUpGuest() {
   return session;
 }
 
-async function guestOrder(guest) {
+async function guestOrder(guest, tipBps = null) {
   const items = simpleItems();
   const count = 1 + Math.floor(Math.random() * 3);
   const chosen = Array.from({ length: count }, (_, i) => items[(guestIndex * 7 + i * 5) % items.length]);
   const lines = [...new Map(chosen.map((item) => [item.id, { itemId: item.id, quantity: 1 }])).values()];
   const [firstName, lastName] = guests[guestIndex++ % guests.length].split(' ');
-  return service.checkout(guest.actor, { items: lines, tipBps: tips[guestIndex % tips.length], firstName, lastName, idempotencyKey: crypto.randomUUID() });
+  return service.checkout(guest.actor, { items: lines, tipBps: tipBps ?? tips[guestIndex % tips.length], firstName, lastName, idempotencyKey: crypto.randomUUID() });
 }
 
 async function claimed(order, bartenderId) {
@@ -194,7 +195,7 @@ strip.className = 'demo-strip';
 strip.setAttribute('role', 'region');
 strip.setAttribute('aria-label', 'Demo controls');
 strip.innerHTML = `<p><strong>Rounds demo: ${label}</strong> <span>Simulated payments and Toast. Nothing is charged.</span></p>
-  <div class="demo-actions">${role === 'customer' ? '' : '<button type="button" class="demo-btn" data-demo="order">New guest order</button>'}
+  <div class="demo-actions">${role === 'customer' ? '' : '<button type="button" class="demo-btn" data-demo="order">New guest order</button><button type="button" class="demo-btn demo-gold" data-demo="big">Big-tip guest (30%)</button>'}
   <button type="button" class="demo-btn demo-quiet" data-demo="reset">Reset demo</button></div>
   <p class="demo-note" role="status" aria-live="polite"></p>`;
 boot.replaceWith(strip);
@@ -203,12 +204,15 @@ let resetArmed = false;
 strip.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-demo]');
   if (!button) return;
-  if (button.dataset.demo === 'order') {
+  if (['order', 'big'].includes(button.dataset.demo)) {
     button.disabled = true;
     try {
-      const order = await guestOrder(await walkUpGuest());
+      const big = button.dataset.demo === 'big';
+      const order = await guestOrder(await walkUpGuest(), big ? 3000 : 2000);
       await saveNow();
-      note.textContent = `${order.customerName ?? 'A guest'} just ordered. It appears in the queue within a few seconds.`;
+      note.textContent = big
+        ? `${order.customerName ?? 'A guest'} just ordered with a 30% tip. Watch it go to the top of the waiting list, marked Big tip.`
+        : `${order.customerName ?? 'A guest'} just ordered. It appears in the queue within a few seconds.`;
     } catch (error) {
       note.textContent = error.message ?? 'That order could not be placed.';
     } finally { button.disabled = false; }

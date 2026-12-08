@@ -488,3 +488,22 @@ test('Rounds Black recognition follows a qualifying voluntary tip, and only whil
   // Recognition is display only: the bartender's queue is the same list in the same order either way.
   assert.deepEqual(black.listOrders(bartender).map((order) => order.id), service.listOrders(bartender).map((order) => order.id));
 });
+
+test('a big tip is flagged to guest and bartender at the threshold, only while the feature is on, and never changes money', async (t) => {
+  const { service, open } = setup(t);
+  const bigTip = open({ bigTip: { minTipBps: 2500 } });
+  assert.deepEqual(bigTip.config(venueId).bigTip, { minTipBps: 2500 });
+  assert.equal(service.config(venueId).bigTip, null);
+  const big = await bigTip.checkout(customer, input({ tipBps: 2500 }));
+  const under = await bigTip.checkout(customer, input({ tipBps: 2499 }));
+  assert.equal(big.bigTip, true);
+  assert.equal(under.bigTip, false);
+  // The bartender sees the same flag: that is the signal to serve the guest sooner.
+  assert.equal(bigTip.getOrder(bartender, big.id).bigTip, true);
+  assert.equal(bigTip.getOrder(bartender, under.id).bigTip, false);
+  // Switched off, existing orders lose the flag at once.
+  assert.equal(service.getOrder(customer, big.id).bigTip, undefined);
+  // The flag is display only: the tip charged is the guest's own choice, the same with the feature on or off.
+  assert.deepEqual(service.getOrder(customer, big.id).money, big.money);
+  assert.throws(() => open({ bigTip: { minTipBps: 10001 } }), /minimum tip/);
+});

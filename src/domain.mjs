@@ -149,16 +149,22 @@ export class RoundsService {
   #toast;
   // Rounds Black is experimental and off unless a demo switches it on (AGENTS.md). Recognition is display only.
   #black = null;
+  // Big-tip recognition is off unless switched on. Like Black it is display only: it flags the order for guest and bartender.
+  #bigTip = null;
   #closed = false;
   // In-process: a second attempt on a key joins the running one instead of calling the provider again.
   #inflight = new Map();
 
   // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
-  constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null,
+  constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null,
     payments = (simulator) => new SimulatorPayments(simulator) }) {
     if (black) {
       if (!Number.isSafeInteger(black.minTipBps) || black.minTipBps < 0 || black.minTipBps > 10000) throw new Error('Rounds Black needs a minimum tip between 0 and 10000 basis points');
       this.#black = { minTipBps: black.minTipBps };
+    }
+    if (bigTip) {
+      if (!Number.isSafeInteger(bigTip.minTipBps) || bigTip.minTipBps < 0 || bigTip.minTipBps > 10000) throw new Error('Big-tip recognition needs a minimum tip between 0 and 10000 basis points');
+      this.#bigTip = { minTipBps: bigTip.minTipBps };
     }
     if (dbPath !== ':memory:' && resolve(dbPath).toLowerCase() === resolve(providerPath).toLowerCase()) {
       throw new Error('App and simulator must use separate databases');
@@ -240,7 +246,8 @@ export class RoundsService {
       paused: Boolean(row?.paused), rushMode: Boolean(row?.rush_mode), posOffline: Boolean(row?.pos_offline),
       captureFailure: Boolean(row?.capture_failure), capacitySeconds: row?.capacity_seconds ?? 180, ...pricing,
       taxBps: row?.tax_bps ?? pricing.taxBps, posRoute: row?.pos_route ?? 'simulator', timeZone: row?.time_zone ?? 'America/New_York',
-      closeoutHour: row?.closeout_hour ?? 4, roundsPaymentGuid: row?.rounds_payment_guid ?? null, black: this.#black ? { ...this.#black } : null };
+      closeoutHour: row?.closeout_hour ?? 4, roundsPaymentGuid: row?.rounds_payment_guid ?? null, black: this.#black ? { ...this.#black } : null,
+      bigTip: this.#bigTip ? { ...this.#bigTip } : null };
   }
 
   // Menu source: import from Toast into a reviewable diff, publish on approval, enable drinks one by one.
@@ -447,7 +454,8 @@ export class RoundsService {
       ...(customerToken && { claimToken: row.claim_token }), createdAt: row.created_at, updatedAt: row.updated_at,
       expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
       issue: row.service_issue ? JSON.parse(row.service_issue) : null, businessDate: row.business_date, posRoute: row.pos_route,
-      ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }) };
+      ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }),
+      ...(this.#bigTip && { bigTip: JSON.parse(row.checkout_request).tipBps >= this.#bigTip.minTipBps }) };
   }
 
   refundsFor(actor, id) {

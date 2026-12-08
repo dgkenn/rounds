@@ -18,7 +18,7 @@ const mode = 'simulation';
 export function createDemoApi() {
   const simulator = new ToastSimulator('toast-sim.sqlite');
   const toast = { mode: 'simulated', simulator, adapter: createToastAdapter(new ToastClient({ ...SIMULATED_TOAST_CREDENTIALS, fetchImpl: (url, init) => simulator.fetch(url, init) })) };
-  const service = new RoundsService({ dbPath: 'rounds.sqlite', providerPath: 'provider.sqlite', toast: toast.adapter, black: null });
+  const service = new RoundsService({ dbPath: 'rounds.sqlite', providerPath: 'provider.sqlite', toast: toast.adapter, black: null, bigTip: { minTipBps: 2500 } });
   const sessions = new SessionStore('sessions.sqlite');
 
   async function route(method, path, token, body) {

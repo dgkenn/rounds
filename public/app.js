@@ -10,7 +10,7 @@ const say = value => human(String(value ?? '').toLowerCase());
 const clean = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 const timestamp = value => value ? new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 const count = (quantity, noun) => `${quantity} ${noun}${quantity === 1 ? '' : 's'}`;
-const basketDefault = { items: [], tipBps: 0, firstName: '', lastName: '', pending: null };
+const basketDefault = { items: [], tipBps: 2000, firstName: '', lastName: '', pending: null };
 const content = $('#content');
 const dialog = $('#dialog');
 
@@ -449,6 +449,22 @@ function priceLines(amounts, estimated = false) {
   return `<dl class="price-lines"><div><dt>Subtotal</dt><dd>${money(amounts.subtotal)}</dd></div><div><dt>Tax</dt><dd>${money(amounts.tax)}</dd></div><div><dt>Tip</dt><dd>${money(amounts.tip)}</dd></div><div><dt>Service fee</dt><dd>${money(amounts.customerFee)}</dd></div><div class="total"><dt>${estimated ? 'Estimated total' : 'Order total'}</dt><dd>${money(amounts.total)}</dd></div></dl>`;
 }
 
+const tipPresets = [1800, 2000, 2500, 3000];
+const bigTipped = (tipBps, config = state.config) => Boolean(config?.bigTip) && tipBps >= config.bigTip.minTipBps;
+
+// Suggested tips start at 18%. "Other" takes any whole percent, for 30% and up. Big-tip choices are marked when that is on.
+function tipChoices(tipBps, canEdit) {
+  const big = state.config?.bigTip;
+  const presets = tipPresets.map(bps => option(`${bps / 100}%`, 'tip', bps, { className: `category${tipBps === bps ? ' selected' : ''}${big && bps >= big.minTipBps ? ' tip-big' : ''}`, disabled: !canEdit, pressed: tipBps === bps })).join('');
+  const other = tipBps !== 0 && !tipPresets.includes(tipBps);
+  const custom = `<div class="tip-other${other ? ' selected' : ''}${other && bigTipped(tipBps) ? ' tip-big' : ''}"><label for="tip-other">Other</label><input type="number" id="tip-other" min="0" max="100" step="1" inputmode="numeric" placeholder="30+" value="${other ? tipBps / 100 : ''}"${!canEdit ? ' disabled' : ''}><span aria-hidden="true">%</span></div>`;
+  const none = option('No tip', 'tip', 0, { className: `category tip-none${tipBps === 0 ? ' selected' : ''}`, disabled: !canEdit, pressed: tipBps === 0 });
+  const note = !big ? '' : bigTipped(tipBps)
+    ? `<p class="big-tip-note is-on"><strong>Big tip.</strong> Your pickup code gets marquee lights, and your order jumps to the top of the bartender’s list.</p>`
+    : `<p class="big-tip-note"><strong>Tip ${big.minTipBps / 100}% or more</strong> and your pickup code gets marquee lights. Your bartender sees the big tip, and your order jumps to the top of their list.</p>`;
+  return `<div class="tip-grid">${presets}</div><div class="tip-more">${custom}${none}</div>${note}`;
+}
+
 function basketPanel() {
   const { items, pending, tipBps, firstName, lastName } = state.basket;
   const quantity = items.reduce((sum, row) => sum + row.quantity, 0);
@@ -460,12 +476,12 @@ function basketPanel() {
     const name = item?.name ?? row.itemId;
     return `<div class="bag-row"><div><strong>${escape(name)}</strong><p>${row.modifier ? `${escape(row.modifier)}, ` : ''}${item ? money(item.price * row.quantity) : 'Price unavailable'}</p></div><div class="stepper">${option('−', 'decrease', index, { disabled: !canEdit, ariaLabel: `Remove one ${name}` })}<span>${row.quantity}</span>${option('+', 'increase', index, { disabled: !canEdit, ariaLabel: `Add one ${name}` })}</div></div>`;
   }).join('');
-  const tips = [0, 1500, 1800, 2000].map(bps => option(`${bps / 100}%`, 'tip', bps, { className: `category${tipBps === bps ? ' selected' : ''}`, disabled: !canEdit, pressed: tipBps === bps })).join('');
+  const tips = tipChoices(tipBps, canEdit);
   const needsReview = items.some(row => !state.menu.find(item => item.id === row.itemId)?.available);
   const note = pending ? '<p class="inline-warning">Authorization outcome needs confirmation. Retry sends the original request.</p>' : needsReview ? '<p class="inline-warning">Remove unavailable items to continue.</p>' : '';
   const button = pending ? option('Retry authorization', 'retry-checkout', '', { className: 'btn btn-primary wide', disabled: prohibited() || !state.durable })
     : option('Review demo order', 'checkout', '', { className: 'btn btn-primary wide', disabled: !canEdit || Boolean(state.config?.paused) || needsReview || !state.durable });
-  return `<aside class="panel basket" id="bag" aria-label="Your bag">${header}<div class="panel-body stack">${rows}<fieldset><legend>Add a tip</legend><div class="tip-grid">${tips}</div></fieldset>
+  return `<aside class="panel basket" id="bag" aria-label="Your bag">${header}<div class="panel-body stack">${rows}<fieldset><legend>Add a tip</legend>${tips}</fieldset>
     <fieldset class="name-fields"><legend>Name for pickup</legend><div class="name-grid"><div class="field"><label for="guest-first">First name</label><input type="text" id="guest-first" maxlength="40" autocomplete="given-name" value="${escape(firstName)}"${!canEdit ? ' disabled' : ''}></div><div class="field"><label for="guest-last">Last name</label><input type="text" id="guest-last" maxlength="40" autocomplete="family-name" value="${escape(lastName)}" placeholder="As on your ID"${!canEdit ? ' disabled' : ''}></div></div><p class="fine-print">The bartender may ask for your last name.</p></fieldset>
     ${priceLines(cartEstimate(), true)}${note}${!state.durable ? '<p class="inline-warning">Enable browser storage to authorize an order.</p>' : ''}${button}<p class="fine-print">Demo authorization. Capture follows staff eligibility and claim checks.</p></div></aside>
     <div class="mobile-bag">${option(`${icon('bag')} Your bag <span>${count(quantity, 'item')}, ${money(cartEstimate().total)}</span>`, 'jump-bag', '', { className: 'btn btn-primary wide' })}</div>`;
@@ -507,10 +523,13 @@ function guestCard(order, extra = '') {
   return `<div class="guest-card"><span class="guest-last">${escape(lead)}</span>${second ? `<span class="guest-first">${escape(second)}</span>` : ''}<p>${escape(say(order.color))} ${escape(order.number)}, ${escape(say(order.word))}${extra}</p></div>`;
 }
 
+// Big-tip marquee lights, unless Rounds Black already frames the order.
+const marquee = order => order.bigTip === true && order.recognition !== 'black';
+
 function handoffHero(order, ready) {
   const number = String(order.number);
   const black = order.recognition === 'black';
-  return `<section class="pickup-hero is-handoff c-${colorClass(order)}${black ? ' is-black' : ''}" aria-label="Show this screen to collect your drinks">${black ? '<p class="black-mark">Rounds Black</p>' : ''}<p class="handoff-status">${ready ? 'Ready. Hold this up at the bar.' : 'Being made. Hold this up so the bartender can find you.'}</p><p class="handoff-color">${escape(say(order.color))}</p><p class="handoff-number${number.length > 2 ? ' long' : ''}">${escape(number)}</p><p class="handoff-word">${escape(say(order.word))}</p><p class="handoff-tip">Turn your screen brightness up.</p></section>`;
+  return `<section class="pickup-hero is-handoff c-${colorClass(order)}${black ? ' is-black' : marquee(order) ? ' is-big-tip' : ''}" aria-label="Show this screen to collect your drinks">${black ? '<p class="black-mark">Rounds Black</p>' : marquee(order) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="handoff-status">${ready ? 'Ready. Hold this up at the bar.' : 'Being made. Hold this up so the bartender can find you.'}</p><p class="handoff-color">${escape(say(order.color))}</p><p class="handoff-number${number.length > 2 ? ' long' : ''}">${escape(number)}</p><p class="handoff-word">${escape(say(order.word))}</p><p class="handoff-tip">Turn your screen brightness up.</p></section>`;
 }
 
 // Keep the phone awake while it is being used as a sign. Browsers drop the lock when the tab is hidden, so it is taken again on return.
@@ -554,7 +573,7 @@ function customerOrders() {
     allowQr ? option('Cancel order', 'cancel-order', current.id, { className: 'btn btn-danger', disabled: prohibited() }) : '',
     current.fulfillment === 'served' && !current.confirmed ? option('Confirm receipt', 'confirm-receipt', current.id, { className: 'btn btn-primary', disabled: prohibited() }) : '',
   ].join('');
-  return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : ''}" aria-labelledby="pickup-title"><h2 id="pickup-title" class="sr-only">Order status</h2>${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}<div aria-label="${escape(`${current.color} ${current.number}, ${current.word}`)}" role="img"><p class="pickup-name">${escape(say(current.color))} ${escape(current.number)}</p><p class="pickup-word">${escape(say(current.word))}</p></div>${qr ? '<p class="pickup-fallback">QR code not working? Give the bartender this code and your last name.</p>' : ''}<div class="pickup-status"><strong>${escape(status)}</strong>${paymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</section>`}
+  return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : marquee(current) ? ' is-big-tip' : ''}" aria-labelledby="pickup-title"><h2 id="pickup-title" class="sr-only">Order status</h2>${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : marquee(current) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}<div aria-label="${escape(`${current.color} ${current.number}, ${current.word}`)}" role="img"><p class="pickup-name">${escape(say(current.color))} ${escape(current.number)}</p><p class="pickup-word">${escape(say(current.word))}</p></div>${qr ? '<p class="pickup-fallback">QR code not working? Give the bartender this code and your last name.</p>' : ''}<div class="pickup-status"><strong>${escape(status)}</strong>${paymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</section>`}
     <aside class="panel receipt">${panelHeading('Order details', chip(`#${String(current.number)}`))}<div class="panel-body stack"><p class="fine-print">${escape(timestamp(current.createdAt))}, Simulated transaction</p>${current.items.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${line.quantity} × ${money(line.unitPrice)}</span></div>`).join('')}${priceLines(current.money)}${current.payment.refunded ? `<div class="receipt-line"><strong>Confirmed refunds</strong><span>${money(current.payment.refunded)}</span></div>` : ''}</div></aside>
     ${ordered.length > 1 ? `<section class="panel history">${panelHeading('Order history')}<div class="panel-body history-list">${ordered.map(order => option(`<strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><span>${escape(timestamp(order.createdAt))}, ${money(order.money.total)}</span>`, 'choose-order', order.id, { className: `history-button${order.id === current.id ? ' selected' : ''}`, pressed: order.id === current.id })).join('')}</div></section>` : ''}</div>`;
 }
@@ -614,9 +633,13 @@ function heldRow(order) {
   return `<div class="list-row held-row"><div><strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><p>${escape(detail)}</p><div class="chip-row">${paymentChip(order)}${issueChip(order)}</div></div>${actions}</div>`;
 }
 
+// Big tips go first, then everyone else in the order the server lists them.
 function waitingOrders() {
-  return state.orders.filter(order => !order.ownerId && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting');
+  const waiting = state.orders.filter(order => !order.ownerId && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting');
+  return [...waiting.filter(order => order.bigTip === true), ...waiting.filter(order => order.bigTip !== true)];
 }
+
+const bigTipChip = order => (order.bigTip === true ? '<span class="chip chip-big-tip">Big tip</span>' : '');
 
 function claimPanel() {
   const scannerSupported = Boolean(window.BarcodeDetector && navigator.mediaDevices?.getUserMedia);
@@ -633,13 +656,13 @@ function claimRows() {
   const words = search.split(/\s+/u).filter(Boolean);
   const matches = waitingOrders().filter(order => words.every(word => clean(`${order.word} ${order.color} ${order.number} ${order.customerName}`).includes(word)));
   if (!matches.length) return empty(search ? 'No matching orders' : 'No orders waiting', search ? 'Check the code or last name with the guest.' : 'Authorized orders appear here when guests check out.', 'scan');
-  return matches.map(order => `<div class="claim-row">${identity(order)}${guestCard(order, `, ${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${option('Review', 'claim', order.id, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Review order ${order.word} ${order.number}` })}</div>`).join('');
+  return matches.map(order => `<div class="claim-row${order.bigTip === true ? ' is-big-tip' : ''}">${identity(order)}<div class="claim-guest">${guestCard(order, `, ${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</div>${option('Review', 'claim', order.id, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Review order ${order.word} ${order.number}` })}</div>`).join('');
 }
 
 function ticket(order) {
   const ready = order.fulfillment === 'ready';
   const prepared = order.items.filter(line => line.prepared).length;
-  return `<article class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))}, ${escape(timestamp(order.createdAt))}</p></div>${chip(ready ? 'Ready' : `${prepared}/${order.items.length} prepared`, ready ? 'success' : '')}</div>
+  return `<article class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))}, ${escape(timestamp(order.createdAt))}</p>${bigTipChip(order)}</div>${chip(ready ? 'Ready' : `${prepared}/${order.items.length} prepared`, ready ? 'success' : '')}</div>
     <div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div><div class="button-row ticket-actions">${option('Report issue', 'issue', order.id, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Report issue for order ${order.word} ${order.number}` })}${option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() })}${option('Handoff', 'serve', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited() || !ready || !order.items.every(line => line.prepared) })}</div></article>`;
 }
 
@@ -1007,7 +1030,11 @@ function checkoutReview() {
   const blackNote = !black ? '' : basket.tipBps >= black.minTipBps
     ? '<p class="inline-success">Your pickup screen will show Rounds Black.</p>'
     : `<p class="fine-print">Tips of ${black.minTipBps / 100}% or more show the Rounds Black pickup screen. This order will show the standard one.</p>`;
-  openDialog('Review demo order', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(cartEstimate(), true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
+  const big = state.config?.bigTip;
+  const bigNote = !big ? '' : bigTipped(basket.tipBps)
+    ? '<p class="inline-success">Big tip: your pickup code gets marquee lights, and your order goes to the top of the bartender’s list.</p>'
+    : '';
+  openDialog('Review demo order', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(cartEstimate(), true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
     dialog.close();
     return sendCheckout({ items, tipBps: basket.tipBps, firstName, lastName });
   });
@@ -1383,6 +1410,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', event => {
   if (event.target.id === 'guest-first') mutateBasket(basket => ({ ...basket, firstName: event.target.value }), { redraw: false });
+  if (event.target.id === 'tip-other') {
+    const percent = Number(event.target.value);
+    if (event.target.value !== '' && Number.isInteger(percent) && percent >= 0 && percent <= 100) mutateBasket(basket => ({ ...basket, tipBps: percent * 100 }));
+    else event.target.value = '';
+  }
   if (event.target.id === 'guest-last') mutateBasket(basket => ({ ...basket, lastName: event.target.value }), { redraw: false });
   if (event.target.id === 'simulated-entry') state.simulatedEntry = event.target.value;
   if (event.target.id === 'closeout-date' && /^d{4}-d{2}-d{2}$/.test(event.target.value)) {

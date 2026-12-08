@@ -67,7 +67,7 @@ async function bodyOf(req) {
 // owner: { username, passwordHash } turns on sign-in for the whole app. publicHost: the one public host name
 // (behind the host's HTTPS proxy) the app answers to; it is refused unless the owner sign-in is on.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
-  owner = null, publicHost = null } = {}) {
+  owner = null, publicHost = null, bigTip = null } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
     throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
@@ -77,7 +77,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   if (!publicHost && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Demo identities require a loopback listener.');
   await mkdir(dataDir, { recursive: true });
   const toast = openToast(dataDir);
-  const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black });
+  const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black, bigTip });
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
   const accounts = new AccountSessions(sessions.db);
   const limiter = new LoginLimiter();
@@ -255,7 +255,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const app = await createApplication({ mode: process.env.ROUNDS_MODE ?? 'simulation', host: publicHost ? '0.0.0.0' : process.env.HOST ?? '127.0.0.1',
     owner, publicHost, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
     // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
-    black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null });
+    black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null,
+    // Demo only: ROUNDS_BIG_TIP=demo flags tips of 25% or more to the guest and the bartender.
+    bigTip: process.env.ROUNDS_BIG_TIP === 'demo' ? { minTipBps: 2500 } : null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
   console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (owner sign-in on)' : ''}\nLOCAL SIMULATION — no real payments. Press Ctrl+C to stop.`);
   console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');
