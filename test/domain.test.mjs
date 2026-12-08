@@ -40,7 +40,9 @@ test('checkout uses immutable server pricing and deduplicates retries across con
   const [first, second] = await Promise.all([service.checkout(customer, request), peer.checkout(customer, request)]);
   assert.equal(first.id, second.id);
   assert.equal(first.money.subtotal, 3200);
-  assert.equal(first.money.total, 3200 + 200 + 640 + 49);
+  assert.equal(first.money.total, 3200 + 200 + 640 + 99);
+  assert.equal(first.money.customerFee, 99);
+  assert.equal(first.money.merchantFee, 0);
   assert.equal(first.items.length, 2);
   assert.equal(first.items[0].unitPrice, 1600);
   assert.equal(first.payment.state, 'authorization_confirmed');

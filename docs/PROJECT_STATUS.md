@@ -79,7 +79,14 @@ Toast is **simulated** in every result above. No Toast credentials were used and
 - `test/browser/handoff-screen.spec.mjs` failed first (no handoff screen), then passed. It checks the size (at least 70% of the phone's height, number at least 20%), 7:1 contrast for every colour, the QR gone, and that a wake lock was requested (stubbed API). Two- and three-digit numbers were checked by screenshot only.
 - Open: lilac and the new blue are both cool tones. Under bar lighting they could be confused; the earlier idea of replacing lilac with yellow would separate them.
 
-## Big-tip recognition and new tip choices (this revision)
+## Pricing: a flat 99 cents per order (this revision)
+
+- Demonstration pricing is now a **99¢ Rounds service fee per order, paid by the guest**, and **no per-order fee for the venue** (was 49¢ guest plus 25¢ venue). It is set in `src/domain.mjs` (`pricing`).
+- The check shows it as its own line, **Rounds service fee**, never inside tax. Tips are still calculated on the drinks only. Prices stay immutable snapshots, so orders placed before the change keep 49¢.
+- The domain pricing test now expects 99¢ and checks a $0 venue fee. `npm test` 112/112, `npm run test:browser` 30/30.
+- Open before charging real money: whether Massachusetts requires the fee in the first price shown, whether meals tax applies to it, and how Rounds collects it (a Square application fee needs Square's approval and is not built).
+
+## Big-tip recognition and new tip choices (earlier this session)
 
 - **Tip choices:** 18%, 20% (preselected for a new bag), 25%, 30%, an **Other** box for any whole percent (for 30% and up), and **No tip**. The old 0% and 15% buttons are gone; two browser tests now pick 18% and No tip instead, with the same assertions.
 - **Big tip (25% or more), off by default.** Start with `ROUNDS_BIG_TIP=demo`; the demo pages have it on. Each order then carries `bigTip: true|false`, computed when the order is read, so switching it off removes the flag from existing orders at once (the same kill switch as Black). It never changes money: the tip charged is the guest's choice.

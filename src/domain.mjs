@@ -17,7 +17,8 @@ const colors = orderColors;
 const authorizationWindow = 30 * 60 * 1000;
 // One process holds a payment operation while it talks to the provider. Longer than any provider timeout.
 const paymentLeaseMs = 60 * 1000;
-const pricing = Object.freeze({ taxBps: 625, customerFee: 49, merchantFee: 25 });
+// Demonstration pricing: Rounds takes a flat 99 cents per order from the guest, shown as its own line. The venue pays no per-order fee.
+const pricing = Object.freeze({ taxBps: 625, customerFee: 99, merchantFee: 0 });
 const isBoolean = (value) => typeof value === 'boolean';
 // simulator: per-order outbox. toast_closeout: nightly verified close-out. The others are reserved and unsupported.
 const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);

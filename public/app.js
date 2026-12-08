@@ -446,7 +446,7 @@ function cartEstimate(basket = state.basket) {
 }
 
 function priceLines(amounts, estimated = false) {
-  return `<dl class="price-lines"><div><dt>Subtotal</dt><dd>${money(amounts.subtotal)}</dd></div><div><dt>Tax</dt><dd>${money(amounts.tax)}</dd></div><div><dt>Tip</dt><dd>${money(amounts.tip)}</dd></div><div><dt>Service fee</dt><dd>${money(amounts.customerFee)}</dd></div><div class="total"><dt>${estimated ? 'Estimated total' : 'Order total'}</dt><dd>${money(amounts.total)}</dd></div></dl>`;
+  return `<dl class="price-lines"><div><dt>Subtotal</dt><dd>${money(amounts.subtotal)}</dd></div><div><dt>Tax</dt><dd>${money(amounts.tax)}</dd></div><div><dt>Tip</dt><dd>${money(amounts.tip)}</dd></div><div><dt>Rounds service fee</dt><dd>${money(amounts.customerFee)}</dd></div><div class="total"><dt>${estimated ? 'Estimated total' : 'Order total'}</dt><dd>${money(amounts.total)}</dd></div></dl>`;
 }
 
 const tipPresets = [1800, 2000, 2500, 3000];
