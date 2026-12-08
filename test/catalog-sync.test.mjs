@@ -202,3 +202,26 @@ test('items hidden from the Toast register are blocked', async (t) => {
   assert.equal(espresso.blockedReason, 'hidden_on_pos');
   assert.throws(() => service.setItemEnabled(manager, { itemId: espresso.itemId, enabled: true }), (error) => error.code === 'item_blocked');
 });
+
+test('Popular leads with quick mixed drinks, then cans from the cooler, then a few cocktails, and survives a Toast import', async (t) => {
+  const { service } = setup(t);
+  const popular = (items) => items.filter((item) => item.popular).sort((a, b) => a.popular.rank - b.popular.rank);
+  const before = popular(service.catalog(venueId));
+  const names = before.map((item) => item.name);
+  for (const name of ['Rum & Coke', 'Whiskey & Coke', 'Vodka cranberry', 'Vodka soda', 'Gin & tonic', 'Miller Lite · can', 'Margarita']) assert.ok(names.includes(name), name);
+  const sections = [...new Set(before.map((item) => item.popular.section))];
+  assert.deepEqual(sections, ['Quick mixed drinks', 'Cans from the cooler', 'Popular cocktails']);
+  // Every mixed drink and can is on the bar's fast list before any cocktail.
+  const firstCocktail = before.findIndex((item) => item.popular.section === 'Popular cocktails');
+  assert.ok(before.slice(0, firstCocktail).every((item) => item.prepSeconds <= 12), 'fast drinks first');
+  assert.ok(before.every((item) => item.available && !item.requiredModifier));
+  // A non-popular item carries no rank.
+  assert.equal(service.catalog(venueId).find((item) => item.name === 'Sazerac').popular, null);
+  // The same list applies to the menu imported from (simulated) Toast once those drinks are offered.
+  const { id } = await service.importMenu(manager);
+  service.publishMenuImport(manager, id);
+  for (const item of service.menuSource(manager).items) {
+    if (names.includes(item.name)) try { service.setItemEnabled(manager, { itemId: item.itemId, enabled: true }); } catch { /* blocked items stay off */ }
+  }
+  assert.ok(popular(service.catalog(venueId)).length >= names.length - 2);
+});

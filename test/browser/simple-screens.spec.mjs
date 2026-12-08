@@ -18,6 +18,8 @@ test('the guest menu folds long categories and the review lists the drinks', asy
   await page.goto(address);
   const height = await page.evaluate(() => document.documentElement.scrollHeight);
   expect(height).toBeLessThan(9000);
+  // The menu opens on Popular; the full menu, with its folded whiskey shelf, is under All.
+  await page.getByRole('button', { name: 'All', exact: true }).click();
   await page.getByRole('button', { name: 'See all 165 whiskey', exact: true }).click();
   await expect(page.locator('.menu-card')).toHaveCount(165);
   await page.getByRole('button', { name: 'All', exact: true }).click();

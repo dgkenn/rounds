@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { prototypeCatalog } from './catalog.mjs';
+import { popularity, prototypeCatalog } from './catalog.mjs';
 import { BridgeError } from './bridge/errors.mjs';
 import { addDays, businessDate, isBusinessDate, nextDate } from './bridge/business-date.mjs';
 import { buildCloseout, matchChecks, verifyCloseout } from './bridge/closeout.mjs';
@@ -219,7 +219,8 @@ export class RoundsService {
     return this.#db.prepare('SELECT * FROM catalog_items WHERE venue_id = ? AND enabled = 1 ORDER BY position, item_id').all(venueId)
       .map((row) => ({ id: row.item_id, name: row.name, description: row.description, category: row.category, price: row.price,
         prepSeconds: row.prep_seconds, available: overrides.get(row.item_id) ?? true, modifiers: JSON.parse(row.modifiers),
-        requiredModifier: Boolean(row.required_modifier), source: row.source, externalId: row.external_id }));
+        requiredModifier: Boolean(row.required_modifier), source: row.source, externalId: row.external_id,
+        popular: !row.required_modifier ? popularity(row.name) : null }));
   }
 
   #venueItem(venueId, itemId) {

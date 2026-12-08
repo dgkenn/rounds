@@ -79,7 +79,15 @@ Toast is **simulated** in every result above. No Toast credentials were used and
 - `test/browser/handoff-screen.spec.mjs` failed first (no handoff screen), then passed. It checks the size (at least 70% of the phone's height, number at least 20%), 7:1 contrast for every colour, the QR gone, and that a wake lock was requested (stubbed API). Two- and three-digit numbers were checked by screenshot only.
 - Open: lilac and the new blue are both cool tones. Under bar lighting they could be confused; the earlier idea of replacing lilac with yellow would separate them.
 
-## Pricing: a flat 99 cents per order (this revision)
+## Popular tab: fast drinks first (this revision)
+
+- **The guest menu opens on Popular**, the first tab. It has three sections in this order: **Quick mixed drinks** (Rum & Coke, Vodka soda, Vodka cranberry, Whiskey & Coke, Gin & tonic and others, 12 in all), **Cans from the cooler** (8 single cans), then **Popular cocktails** (Margarita, Moscow mule, Paloma, Old Fashioned, THE Espresso Marini). One line says why: "Mixed drinks and cans reach you fastest." A search typed on Popular looks through the whole menu.
+- **New Mixed drinks category.** The prototype's proposed common drinks were switched off pending venue approval. They are now on, renamed from "Common drinks", and listed first in the menu. Vodka tonic, Gin & soda, Whiskey soda and Vodka lemonade were added. Prices are prototype figures ($11–$13) and still need the bar's approval (spec section 9: common drinks subject to venue approval).
+- The list lives in `src/catalog.mjs` (`popularSections`) and is matched by drink name, so it also applies to a menu imported from Toast when the names match. A real bar's Toast names will differ ("Captain & Coke", "Tito's soda"); a manager control to pick Popular drinks is the next step.
+- **Existing local data keeps its old menu.** The catalog is seeded only into an empty database. Delete `data/` (server stopped) or use Reset demo to see the new drinks.
+- Tests: a catalog test for the section order, the fast-drinks-first rule (12 seconds or less before any cocktail) and survival through a Toast import. One browser test now clicks **All** before looking for the folded whiskey shelf, with the same assertions. `npm test` 113/113. `npm run test:browser` 28/30 on the first run: one failure was that whiskey-shelf step. The other was the intermittent demo-scanner test, which has now failed twice in about four full runs and passed 24/24 repeated. It reads a bounding box that a redraw can detach, so it is a test race to fix.
+
+## Pricing: a flat 99 cents per order (earlier this session)
 
 - Demonstration pricing is now a **99¢ Rounds service fee per order, paid by the guest**, and **no per-order fee for the venue** (was 49¢ guest plus 25¢ venue). It is set in `src/domain.mjs` (`pricing`).
 - The check shows it as its own line, **Rounds service fee**, never inside tax. Tips are still calculated on the drinks only. Prices stay immutable snapshots, so orders placed before the change keep 49¢.

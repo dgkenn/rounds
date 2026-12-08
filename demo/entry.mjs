@@ -104,10 +104,10 @@ setInterval(async () => {
 // ---- Sample service, so the staff pages open mid-shift ----
 const staff = (id) => ({ venueId, id, role: 'bartender' });
 const manager = { venueId, id: 'manager-local', role: 'manager' };
-// Sample guests order from the shorter lists, so tickets read like a real round.
+// Sample guests mostly order from Popular, as the menu encourages, so tickets read like a real round.
 const simpleItems = () => {
   const items = service.catalog(venueId).filter((item) => item.available && !item.requiredModifier);
-  const usual = items.filter((item) => ['Cocktails', 'Draft', 'Cans', 'Zero proof'].includes(item.category));
+  const usual = items.filter((item) => item.popular);
   return usual.length ? usual : items;
 };
 let guestIndex = Math.floor(Math.random() * guests.length);
@@ -174,7 +174,7 @@ async function seed() {
     const { id } = await service.importMenu(manager);
     service.publishMenuImport(manager, id);
     for (const item of service.menuSource(manager).items) {
-      if (!['Cocktails', 'Draft', 'Cans', 'Zero proof'].includes(item.category)) continue;
+      if (!['Mixed drinks', 'Cocktails', 'Draft', 'Cans', 'Zero proof'].includes(item.category)) continue;
       try { service.setItemEnabled(manager, { itemId: item.itemId, enabled: true }); } catch { /* Blocked items stay off, with their reason. */ }
     }
     service.updateConfig(manager, { posRoute: 'toast_closeout', taxBps: 700, capacitySeconds: 3600 });

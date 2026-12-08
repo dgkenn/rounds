@@ -468,3 +468,6 @@ dialog::backdrop { background: #0d0b09d0; }
 .claim-row.is-big-tip { box-shadow: inset 3px 0 0 #F2B33D; padding-left: 8px; }
 .claim-guest { display: grid; gap: 4px; justify-items: start; min-width: 0; }
 .ticket-heading .chip-big-tip { margin-top: 4px; }
+
+/* Popular tab: one line that says why these come first. */
+.popular-lead { margin: 0 0 4px; color: var(--muted); font-size: .95rem; }

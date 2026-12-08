@@ -55,7 +55,7 @@ const state = {
   session: null, sessionExpired: false, loading: true, busy: false, durable: false,
   menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
   account: null, signIn: false, signInError: '', signInName: '',
-  customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'All', search: '',
+  customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
 };
@@ -408,10 +408,22 @@ function categoryIcon(category) {
   return 'cocktail';
 }
 
+// Popular is the first tab: the drinks that reach the guest fastest, in the bar's order.
+const hasPopular = () => state.menu.some(item => item.popular);
+const currentCategory = () => (state.category === 'Popular' && !hasPopular() ? 'All' : state.category);
+
+function popularRows(row) {
+  const items = state.menu.filter(item => item.popular).sort((a, b) => Number(b.available) - Number(a.available) || a.popular.rank - b.popular.rank);
+  const sections = new Map();
+  for (const item of items) sections.set(item.popular.section, [...(sections.get(item.popular.section) ?? []), item]);
+  return `<p class="popular-lead">Mixed drinks and cans reach you fastest.</p>${[...sections].map(([section, list]) => `<section class="menu-group"><h3 class="menu-group-title">${icon(categoryIcon(section === 'Cans from the cooler' ? 'beer' : 'cocktail'))} ${escape(section)} <span>${list.length}</span></h3>${list.map(row).join('')}</section>`).join('')}`;
+}
+
 function menuPanel() {
-  const categories = ['All', ...new Set(state.menu.map(item => item.category))];
+  const categories = [...(hasPopular() ? ['Popular'] : []), 'All', ...new Set(state.menu.map(item => item.category))];
+  const selected = currentCategory();
   return `<section class="menu-section" aria-labelledby="menu-title"><div class="menu-heading"><div><h2 id="menu-title" class="sr-only">Drink menu</h2><p>${state.menu.some(item => item.source === 'toast') ? 'Toast menu' : 'Prototype menu'}, prices in USD</p></div><div class="search-field">${icon('search')}<input id="menu-search" type="search" value="${escape(state.search)}" placeholder="Search names or ingredients" aria-label="Search names or ingredients" autocomplete="off"></div></div>
-    <div class="category-strip" aria-label="Menu categories">${categories.map(category => option(escape(category), 'category', category, { className: `category${state.category === category ? ' selected' : ''}`, pressed: state.category === category })).join('')}</div>
+    <div class="category-strip" aria-label="Menu categories">${categories.map(category => option(escape(category), 'category', category, { className: `category${selected === category ? ' selected' : ''}`, pressed: selected === category })).join('')}</div>
     <div class="menu-grid" id="menu-grid">${menuRows()}</div></section>`;
 }
 
@@ -419,14 +431,17 @@ function menuRows() {
   if (!state.menu.length) return empty('Menu unavailable', 'Connect to the local server to load the menu.', 'cocktail');
   const search = clean(state.search);
   const words = search.split(/\s+/u).filter(Boolean);
-  const visibleItems = state.menu.filter(item => (state.category === 'All' || item.category === state.category) && words.every(word => clean(`${item.name} ${item.category} ${item.description}`).includes(word)));
+  // A search from Popular looks through the whole menu.
+  const category = currentCategory() === 'Popular' && words.length ? 'All' : currentCategory();
+  const visibleItems = state.menu.filter(item => (['All', 'Popular'].includes(category) || item.category === category) && words.every(word => clean(`${item.name} ${item.category} ${item.description}`).includes(word)));
   if (!visibleItems.length) return empty('No matching drinks', 'Try a different category, name, or ingredient.', 'search');
   const sorted = visibleItems.sort((a, b) => Number(b.available) - Number(a.available) || Number(clean(b.name).startsWith(search)) - Number(clean(a.name).startsWith(search)));
   const row = item => `<article class="menu-card"><div class="menu-card-copy"><h3>${escape(item.name)}</h3>${item.description ? `<p>${escape(item.description)}</p>` : ''}</div>
       <span class="price">${money(item.price)}</span>${item.available
         ? option(item.modifiers?.length ? 'Options' : '+ Add', 'add', item.id, { className: 'btn btn-small add-button', disabled: prohibited() || Boolean(state.config?.paused || state.basket.pending), ariaLabel: `Add ${item.name}` })
         : chip('Unavailable')}</article>`;
-  if (words.length || state.category !== 'All') return sorted.map(row).join('');
+  if (category === 'Popular') return popularRows(row);
+  if (words.length || category !== 'All') return sorted.map(row).join('');
   const groups = new Map();
   for (const item of sorted) groups.set(item.category, [...(groups.get(item.category) ?? []), item]);
   // Only very long categories fold (a whole shelf of whiskey); every cocktail stays visible.
