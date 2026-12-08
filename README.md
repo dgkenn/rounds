@@ -70,10 +70,21 @@ npm run test:browser
 | `src/bridge/` | Rounds Bridge: adapter contracts and capability levels, business dates, the close-out sheet and verifier, the read-only Toast client, mapping and simulator, and the CLI |
 | `src/square*.mjs` | Sandbox-only Square contract scaffold. Not connected to the order flow |
 | `public/` | Browser app: no framework, IndexedDB persistence, app-shell service worker |
+| `demo/` | Builds the three stand-alone demo pages (see below) |
 | `docs/` | Specs, invariants, failure-mode matrix, runbooks and review records |
 | `reference/` | The original prototype and specifications. These are product input, not verified facts |
 
 Engineering rules for contributors and agents are in [AGENTS.md](AGENTS.md).
+
+## Stand-alone demo pages (simulation only)
+
+`npm run demo:build` writes three single-file pages to `demo/dist/`: `guest.html`, `bartender.html` and `manager.html`. Each page runs the real app and the real `RoundsService` in the browser. SQLite comes from sql.js (pure JavaScript, no WebAssembly), and the payment, POS and Toast simulators come along. Nothing reaches a network.
+
+- Each page is locked to one role and keeps its own data in that browser's IndexedDB. The three pages do not share orders.
+- The bartender and manager pages open mid-shift with sample orders, and have a **New guest order** button. The manager page also has the venue on the Toast close-out route, with a menu imported from simulated Toast.
+- **Reset demo** (tap twice) wipes the page's data.
+- The venue shows as "The Demo Bar". The build fails if any text it replaces in the app has changed.
+- `demo/browser-api.mjs` mirrors the routes in `src/server.mjs`. There is no server boundary in these pages, so they say nothing about access control. Keep the two in step when routes change.
 
 ## Hosting the demo on Render (simulation only)
 

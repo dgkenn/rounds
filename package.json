@@ -17,7 +17,8 @@
     "square:check": "node --env-file-if-exists=.env src/square-check.mjs",
     "square:smoke": "node --env-file=.env src/square-smoke.mjs",
     "bridge": "node --env-file-if-exists=.env src/bridge/cli.mjs",
-    "owner:hash": "node src/owner-hash.mjs"
+    "owner:hash": "node src/owner-hash.mjs",
+    "demo:build": "node demo/build.mjs"
   },
   "dependencies": {
     "qrcode": "1.5.4"
@@ -26,6 +27,8 @@
     "@fontsource/big-shoulders-display": "^5.3.1",
     "@fontsource/instrument-sans": "^5.3.1",
     "@playwright/test": "1.65.2",
-    "fast-check": "^4.11.0"
+    "esbuild": "0.25.12",
+    "fast-check": "^4.11.0",
+    "sql.js": "1.13.0"
   }
 }

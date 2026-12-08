@@ -1,0 +1,107 @@
+// Demo pages only: answers the app's /api requests inside the browser with the real RoundsService,
+// following the routes in src/server.mjs. There is no network boundary here, so this is never a security model.
+import QRCode from 'qrcode';
+import { RoundsService } from '../src/domain.mjs';
+import { SessionStore } from '../src/sessions.mjs';
+import { businessDate } from '../src/bridge/business-date.mjs';
+import { capabilityMatrix } from '../src/bridge/capabilities.mjs';
+import { ToastClient } from '../src/bridge/toast/client.mjs';
+import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
+import { entryMistakes, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../src/bridge/toast/simulator.mjs';
+
+const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
+  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
+const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
+const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
+const mode = 'simulation';
+
+export function createDemoApi() {
+  const simulator = new ToastSimulator('toast-sim.sqlite');
+  const toast = { mode: 'simulated', simulator, adapter: createToastAdapter(new ToastClient({ ...SIMULATED_TOAST_CREDENTIALS, fetchImpl: (url, init) => simulator.fetch(url, init) })) };
+  const service = new RoundsService({ dbPath: 'rounds.sqlite', providerPath: 'provider.sqlite', toast: toast.adapter, black: null });
+  const sessions = new SessionStore('sessions.sqlite');
+
+  async function route(method, path, token, body) {
+    if (method === 'GET' && path === '/api/health') return { data: { mode, productionEnabled: false, toastMode: toast.mode } };
+    if (method === 'GET' && path === '/api/account') return { data: { username: null, required: false } };
+    if (method === 'GET' && path === '/api/menu') return { data: { items: service.catalog('small-victories'), config: service.config('small-victories'), mode } };
+    if (method === 'POST' && path === '/api/session') {
+      const session = sessions.create(body.role, body.staffId);
+      if (!session) throw fail(400, 'INVALID_ROLE', 'Choose a supported local role.');
+      return { status: 201, data: session };
+    }
+    const actor = sessions.get(token);
+    if (!actor) throw fail(401, 'SESSION_REQUIRED', 'Your local session has expired. Reopen this workspace.');
+    const requireManager = () => { if (actor.role !== 'manager') throw fail(403, 'forbidden', 'Manager access is required.'); };
+    if (method === 'GET' && path === '/api/orders') return { data: service.listOrders(actor) };
+    if (method === 'GET' && path === '/api/dashboard') return { data: service.dashboard(actor) };
+    if (method === 'POST' && path === '/api/orders') return { status: 201, data: await service.checkout(actor, body) };
+    if (method === 'POST' && path === '/api/menu/availability') return { data: service.setItemAvailability(actor, body) };
+    if (method === 'POST' && path === '/api/config') return { data: service.updateConfig(actor, body) };
+    if (method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
+      if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
+      return { data: await service.reconcile(actor) };
+    }
+    if (method === 'GET' && path === '/api/bridge/status') { requireManager(); return { data: { toastMode: toast.mode, capabilities: capabilityMatrix() } }; }
+    if (method === 'GET' && path === '/api/menu/source') return { data: service.menuSource(actor) };
+    if (method === 'POST' && path === '/api/menu/import') { requireManager(); return { data: await service.importMenu(actor) }; }
+    if (method === 'POST' && path === '/api/menu/enabled') return { data: service.setItemEnabled(actor, body) };
+    if (method === 'POST' && path === '/api/menu/prep') return { data: service.setItemPrepSeconds(actor, body) };
+    const publish = /^\/api\/menu\/imports\/([a-zA-Z0-9_-]+)\/publish$/.exec(path);
+    if (method === 'POST' && publish) return { data: service.publishMenuImport(actor, publish[1]) };
+    if (method === 'GET' && path === '/api/closeouts') {
+      requireManager();
+      return { data: { businessDate: businessDate(Date.now(), service.config(actor.venueId)), closeouts: service.listCloseouts(actor) } };
+    }
+    const draft = /^\/api\/closeouts\/draft\/(\d{4}-\d{2}-\d{2})$/.exec(path);
+    if (method === 'GET' && draft) return { data: service.closeoutDraft(actor, draft[1]) };
+    const issue = /^\/api\/closeouts\/(\d{4}-\d{2}-\d{2})\/issue$/.exec(path);
+    if (method === 'POST' && issue) return { data: service.issueCloseout(actor, issue[1]) };
+    const closeout = /^\/api\/closeouts\/([a-zA-Z0-9_-]+)\/(entered|verify|waive)$/.exec(path);
+    if (method === 'POST' && closeout) return { data: await service[closeoutActions[closeout[2]]](actor, closeout[1], body) };
+    if (method === 'POST' && path === '/api/simulator/toast/enter') {
+      requireManager();
+      if (!entryMistakes.includes(body.mistake)) throw fail(422, 'invalid_mistake', 'Choose a supported simulated entry.');
+      const { sheet } = service.getCloseout(actor, body.closeoutId);
+      const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
+      if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
+      const entered = simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
+        mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice })) });
+      return { data: { entered: true, checkGuid: entered.guid } };
+    }
+    const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);
+    if (match) {
+      const [, id, action] = match;
+      if (method === 'GET' && !action) return { data: service.getOrder(actor, id) };
+      if (method === 'GET' && action === 'qr') {
+        if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
+        const order = service.getOrder(actor, id);
+        if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
+        return { svg: await QRCode.toString(`rounds:claim:${order.id}:${order.claimToken}`, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' }) };
+      }
+      if (method === 'POST' && action && action !== 'qr') return { data: await service[orderActions[action]](actor, id, body) };
+    }
+    throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+  }
+
+  // Same response shapes as the HTTP server, so the unchanged app code reads them.
+  async function handle(method, path, token, rawBody) {
+    try {
+      let body = {};
+      if (method === 'POST') {
+        try { body = JSON.parse(rawBody ?? ''); } catch { throw fail(400, 'INVALID_JSON', 'Request contains invalid JSON.'); }
+        if (!body || Array.isArray(body) || typeof body !== 'object') throw fail(400, 'INVALID_BODY', 'Request must be an object.');
+      } else if (method !== 'GET') throw fail(405, 'METHOD_DENIED', 'This method is not supported.');
+      const result = await route(method, path, token, body);
+      if (result.svg) return new Response(result.svg, { status: 200, headers: { 'Content-Type': 'image/svg+xml' } });
+      return json(result.status ?? 200, { data: result.data });
+    } catch (error) {
+      const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
+      if (status === 500) console.error('Demo request failed:', error);
+      return json(status, { error: { code: status === 500 ? 'INTERNAL_ERROR' : error.code, message: status === 500 ? 'Rounds could not complete that request. Existing records are preserved; refresh to check the outcome.' : error.message } });
+    }
+  }
+  const json = (status, value) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+
+  return { service, sessions, toast, handle };
+}
