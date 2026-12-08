@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
 import { RoundsService } from './domain.mjs';
 import { SessionStore } from './sessions.mjs';
+import { AccountSessions, LoginLimiter, readCookie, rememberSeconds, verifyPassword } from './accounts.mjs';
 import { businessDate } from './bridge/business-date.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
 import { ToastClient } from './bridge/toast/client.mjs';
@@ -63,13 +64,24 @@ async function bodyOf(req) {
   return body;
 }
 
-export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null } = {}) {
+// owner: { username, passwordHash } turns on sign-in for the whole app. publicHost: the one public host name
+// (behind the host's HTTPS proxy) the app answers to; it is refused unless the owner sign-in is on.
+export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
+  owner = null, publicHost = null } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
-  if (!['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Demo identities require a loopback listener.');
+  if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
+    throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
+  }
+  if (publicHost && !owner) throw new Error('A public address needs the owner sign-in (ROUNDS_OWNER_USERNAME and ROUNDS_OWNER_PASSWORD_HASH).');
+  if (publicHost && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(publicHost)) throw new Error('The public host must be a plain host name.');
+  if (!publicHost && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Demo identities require a loopback listener.');
   await mkdir(dataDir, { recursive: true });
   const toast = openToast(dataDir);
   const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black });
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
+  const accounts = new AccountSessions(sessions.db);
+  const limiter = new LoginLimiter();
+  const accountCookie = (value, remember) => `rounds_account=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${rememberSeconds}` : ''}`;
   const limits = new Map();
   let busy = false;
   let activeTick = Promise.resolve();
@@ -90,9 +102,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
     try {
       const expectedHosts = new Set([`127.0.0.1:${server.address()?.port}`, `localhost:${server.address()?.port}`, `[::1]:${server.address()?.port}`]);
-      if (!expectedHosts.has(req.headers.host)) throw fail(403, 'HOST_DENIED', 'Use the local Rounds address.');
+      const isPublic = Boolean(publicHost) && req.headers.host === publicHost;
+      if (!expectedHosts.has(req.headers.host) && !isPublic) throw fail(403, 'HOST_DENIED', 'Use the Rounds address.');
       const origin = req.headers.origin;
-      if (origin && origin !== `http://${req.headers.host}`) throw fail(403, 'ORIGIN_DENIED', 'Cross-origin requests are disabled.');
+      if (origin && origin !== (isPublic ? `https://${publicHost}` : `http://${req.headers.host}`)) throw fail(403, 'ORIGIN_DENIED', 'Cross-origin requests are disabled.');
       if (req.headers['sec-fetch-site'] === 'cross-site') throw fail(403, 'ORIGIN_DENIED', 'Cross-site requests are disabled.');
       const url = new URL(req.url, `http://${req.headers.host}`);
       const path = url.pathname;
@@ -105,6 +118,34 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
         if (limits.size > 1000) for (const [key, value] of limits) if (value.until < now) limits.delete(key);
         if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode, productionEnabled: false, toastMode: toast.mode } });
+        const accountToken = readCookie(req.headers.cookie, 'rounds_account');
+        const signedIn = owner ? accounts.get(accountToken) : null;
+        if (req.method === 'POST' && path === '/api/login') {
+          if (!owner) throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
+          // Behind the public proxy the client address is the last X-Forwarded-For entry, which the proxy itself adds.
+          const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
+          if (limiter.locked(address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+          const body = await bodyOf(req);
+          const name = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+          // The hash is always checked, so a wrong username takes as long as a wrong password.
+          const matches = await verifyPassword(typeof body.password === 'string' ? body.password : '', owner.passwordHash);
+          if (!matches || name !== owner.username.toLowerCase()) {
+            limiter.fail(address);
+            throw fail(401, 'SIGN_IN_FAILED', 'That username and password do not match.');
+          }
+          limiter.succeed(address);
+          const remember = body.remember === true;
+          res.setHeader('Set-Cookie', accountCookie(accounts.create(owner.username, remember), remember));
+          return json(200, { data: { username: owner.username, required: true } });
+        }
+        if (req.method === 'POST' && path === '/api/logout') {
+          await bodyOf(req);
+          accounts.revoke(accountToken);
+          res.setHeader('Set-Cookie', accountCookie('', null));
+          return json(200, { data: { username: null, required: Boolean(owner) } });
+        }
+        if (owner && !signedIn) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to use Rounds.');
+        if (req.method === 'GET' && path === '/api/account') return json(200, { data: { username: signedIn, required: Boolean(owner) } });
         if (req.method === 'GET' && path === '/api/menu') return json(200, { data: { items: service.catalog('small-victories'), config: service.config('small-victories'), mode } });
         if (req.method === 'POST' && path === '/api/session') {
           const body = await bodyOf(req);
@@ -207,11 +248,16 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const app = await createApplication({ mode: process.env.ROUNDS_MODE ?? 'simulation', host: process.env.HOST ?? '127.0.0.1', dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
+  // Owner sign-in: ROUNDS_OWNER_USERNAME and ROUNDS_OWNER_PASSWORD_HASH (from npm run owner:hash). On Render the public
+  // host name comes from RENDER_EXTERNAL_HOSTNAME; the app then listens on all interfaces behind Render's HTTPS proxy.
+  const owner = process.env.ROUNDS_OWNER_USERNAME ? { username: process.env.ROUNDS_OWNER_USERNAME, passwordHash: process.env.ROUNDS_OWNER_PASSWORD_HASH } : null;
+  const publicHost = process.env.ROUNDS_PUBLIC_HOST ?? process.env.RENDER_EXTERNAL_HOSTNAME ?? null;
+  const app = await createApplication({ mode: process.env.ROUNDS_MODE ?? 'simulation', host: publicHost ? '0.0.0.0' : process.env.HOST ?? '127.0.0.1',
+    owner, publicHost, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
     // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
     black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
-  console.log(`Rounds is ready at ${address}\nLOCAL SIMULATION — no real payments. Press Ctrl+C to stop.`);
+  console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (owner sign-in on)' : ''}\nLOCAL SIMULATION — no real payments. Press Ctrl+C to stop.`);
   console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');
   let closing = false;
   const stop = async () => { if (closing) return; closing = true; await app.close(); process.exit(0); };

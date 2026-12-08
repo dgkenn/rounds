@@ -8,7 +8,7 @@
     "node": ">=24.18.0 <25"
   },
   "scripts": {
-    "start": "node src/server.mjs",
+    "start": "node --env-file-if-exists=.env src/server.mjs",
     "dev": "node --watch src/server.mjs",
     "test": "node --test --test-concurrency=1 test/*.test.mjs",
     "test:simulation": "node --test test/simulation.test.mjs",
@@ -16,7 +16,8 @@
     "square:setup": "node src/square-setup.mjs",
     "square:check": "node --env-file-if-exists=.env src/square-check.mjs",
     "square:smoke": "node --env-file=.env src/square-smoke.mjs",
-    "bridge": "node --env-file-if-exists=.env src/bridge/cli.mjs"
+    "bridge": "node --env-file-if-exists=.env src/bridge/cli.mjs",
+    "owner:hash": "node src/owner-hash.mjs"
   },
   "dependencies": {
     "qrcode": "1.5.4"

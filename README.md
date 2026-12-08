@@ -74,3 +74,14 @@ npm run test:browser
 | `reference/` | The original prototype and specifications. These are product input, not verified facts |
 
 Engineering rules for contributors and agents are in [AGENTS.md](AGENTS.md).
+
+## Hosting the demo on Render (simulation only)
+
+The app can answer on one public address behind Render's HTTPS proxy, but only with the owner sign-in turned on. Payments and POS stay simulated.
+
+1. Create the owner sign-in locally: `npm run owner:hash -- <username>`, then type the password. Only a salted scrypt hash is saved, to the git-ignored `.env`.
+2. Render service type: **Web Service** (not Static Site). Build command `npm ci`, start command `npm start`. Node comes from `.node-version`. Leave the health check path empty: the app answers only to its own host name.
+3. Render environment variables: `ROUNDS_OWNER_USERNAME` and `ROUNDS_OWNER_PASSWORD_HASH`, copied from `.env`. Render sets `RENDER_EXTERNAL_HOSTNAME` itself, and the app uses it as its public host.
+4. "Remember me" keeps a sign-in for 30 days; without it the sign-in ends when the browser closes (and after 12 hours at most). Five wrong passwords lock sign-in from that address for 15 minutes.
+
+Limitation: Render's free disk is wiped on every deploy and restart, so demo orders and sign-ins reset then.

@@ -54,6 +54,7 @@ const state = {
   online: navigator.onLine, revalidated: false,
   session: null, sessionExpired: false, loading: true, busy: false, durable: false,
   menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
+  account: null, signIn: false, signInError: '', signInName: '',
   customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'All', search: '',
   lookup: '', scanToken: '', scanOrder: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -194,6 +195,7 @@ async function loadWorkspace() {
     await refresh({ quiet: false });
   } catch (error) {
     if (version !== workspaceVersion) return;
+    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn('Your sign-in has ended. Sign in again.');
     if (error.status === 0 || error.status >= 500) setConnection(false);
     state.loading = false;
     render();
@@ -216,7 +218,7 @@ async function restoreWorkspace(version, actor) {
 const activeRefreshes = new Set();
 async function refresh({ quiet = true, forceRender = false } = {}) {
   const version = workspaceVersion;
-  if (!navigator.onLine || activeRefreshes.has(version) || state.loading || state.sessionExpired || state.busy) return;
+  if (!navigator.onLine || activeRefreshes.has(version) || state.loading || state.sessionExpired || state.busy || state.signIn) return;
   if (!state.session) return loadWorkspace();
   activeRefreshes.add(version);
   const { token, actor } = state.session;
@@ -253,6 +255,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     if (version !== workspaceVersion) return;
     state.revalidated = false;
     rerender = true;
+    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn('Your sign-in has ended. Sign in again.');
     if (error.status === 401) {
       state.sessionExpired = true;
       rerender = true;
@@ -300,6 +303,14 @@ function render() {
   const focusAction = focus?.dataset.action;
   const focusValue = focus?.dataset.value;
   const previousPosition = focus instanceof HTMLInputElement && ['text', 'search'].includes(focus.type) ? [focus.selectionStart, focus.selectionEnd] : null;
+  $('#account').innerHTML = state.account?.username && !state.signIn ? option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' }) : '';
+  if (state.signIn) {
+    $('#roles').innerHTML = '';
+    $('#notices').innerHTML = '';
+    content.innerHTML = signInScreen();
+    if (!focus || !focus.isConnected || focus === document.body) $(state.signInName ? '#sign-in-password' : '#sign-in-username')?.focus();
+    return;
+  }
   $('#roles').innerHTML = Object.entries(roles).map(([key, label]) => option(`${icon({ customer: 'bag', bartender: 'board', manager: 'settings' }[key])}<span>${label}</span>`, 'role', key, { className: `role-button${state.role === key ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key })).join('');
   renderNotices();
   if (state.loading) content.innerHTML = '<div class="empty loading" role="status">Loading the workspace…</div>';
@@ -315,6 +326,58 @@ function render() {
     }
   }
   if (!state.loading && state.role === 'customer' && state.customerView === 'orders') loadQr();
+}
+
+// Owner sign-in. The browser keeps only an HttpOnly cookie; "Remember me" makes it last 30 days.
+function signInScreen() {
+  return `<section class="sign-in" aria-labelledby="sign-in-title">
+    <h1 id="sign-in-title">Sign in to Rounds</h1>
+    <p class="sign-in-note">Simulated payments and POS. No real charges.</p>
+    <form id="sign-in-form" class="sign-in-form" novalidate>
+      <div class="field"><label for="sign-in-username">Username</label>
+        <input id="sign-in-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${escape(state.signInName)}"></div>
+      <div class="field"><label for="sign-in-password">Password</label>
+        <input id="sign-in-password" name="password" type="password" autocomplete="current-password" required></div>
+      <label class="check-field"><input type="checkbox" name="remember" id="sign-in-remember"><span>Remember me on this device</span></label>
+      ${state.signInError ? `<p class="form-error" role="alert">${escape(state.signInError)}</p>` : ''}
+      <button class="btn btn-primary wide" type="submit"${state.busy ? ' disabled' : ''}>Sign in</button>
+    </form>
+  </section>`;
+}
+
+function showSignIn(message = '') {
+  workspaceVersion += 1;
+  Object.assign(state, { signIn: true, signInError: message, account: null, loading: false, session: null, busy: false });
+  render();
+}
+
+async function signIn(form) {
+  const fields = new FormData(form);
+  state.signInName = String(fields.get('username') ?? '').trim();
+  const body = { username: state.signInName, password: String(fields.get('password') ?? ''), remember: fields.get('remember') === 'on' };
+  state.busy = true;
+  render();
+  try {
+    const account = await request('/login', { method: 'POST', token: null, body });
+    Object.assign(state, { signIn: false, signInError: '', busy: false, account });
+    loadWorkspace();
+  } catch (error) {
+    showSignIn(error.message);
+  }
+}
+
+async function signOut() {
+  try { await request('/logout', { method: 'POST', body: {}, token: null }); } catch { /* The cookie expires on its own. */ }
+  showSignIn();
+}
+
+async function start() {
+  try {
+    state.account = await request('/account', { token: null });
+  } catch (error) {
+    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn();
+  }
+  loadWorkspace();
 }
 
 function panelHeading(title, detail = '') {
@@ -1248,6 +1311,7 @@ const actionHandlers = {
   'choose-order': id => { state.currentOrder = id; render(); },
   category: category => { state.category = category; render(); },
   add: addItem,
+  'sign-out': signOut,
   decrease: index => changeQuantity(Number(index), -1),
   increase: index => changeQuantity(Number(index), 1),
   tip: bps => mutateBasket(basket => ({ ...basket, tipBps: Number(bps) })),
@@ -1328,6 +1392,7 @@ document.addEventListener('change', event => {
 });
 
 document.addEventListener('submit', event => {
+  if (event.target.id === 'sign-in-form') { event.preventDefault(); if (!state.busy) signIn(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
   if (event.target.id === 'settings-form') {
     event.preventDefault();
@@ -1354,4 +1419,4 @@ document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!docum
 setInterval(() => { if (!document.hidden) refresh(); }, 3500);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
-loadWorkspace();
+start();

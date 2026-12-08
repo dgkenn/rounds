@@ -371,6 +371,16 @@ dialog::backdrop { background: #0d0b09d0; }
 .rehearsal summary { cursor: pointer; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .rehearsal[open] summary { margin-bottom: 12px; }
 
+/* Owner sign-in: one centred column that works the same on a phone and a laptop. */
+.header-end { display: flex; align-items: center; gap: 8px; }
+.sign-in { max-width: 420px; margin: clamp(24px, 8vh, 96px) auto; padding: 28px; border: 1px solid var(--grain-strong); border-radius: var(--r-control); }
+.sign-in h1 { margin: 0 0 6px; font-size: clamp(1.6rem, 5vw, 2.1rem); }
+.sign-in-note { margin: 0 0 22px; color: var(--muted); }
+.sign-in-form { display: grid; gap: 16px; }
+.sign-in-form input:not([type=checkbox]) { width: 100%; min-height: 48px; font-size: 16px; }
+.form-error { margin: 0; color: var(--danger); font-weight: 600; }
+@media (max-width: 490px) { .sign-in { margin: 16px auto; padding: 20px 16px; border: 0; } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
