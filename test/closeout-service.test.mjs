@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import fc from 'fast-check';
+import { RoundsService } from '../src/domain.mjs';
+import { ToastClient } from '../src/bridge/toast/client.mjs';
+import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
+import { SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../src/bridge/toast/simulator.mjs';
+
+const venueId = 'small-victories';
+const customer = { venueId, id: 'guest-a', role: 'customer' };
+const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
+const manager = { venueId, id: 'manager-a', role: 'manager' };
+const outsider = { venueId: 'other-venue', id: 'manager-b', role: 'manager' };
+const code = (expected) => (error) => error.code === expected;
+const at = (iso) => Date.parse(iso);
+
+function setup(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'rounds-closeout-service-'));
+  const paths = { dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite') };
+  const toastSim = new ToastSimulator(join(folder, 'toast.sqlite'));
+  const toast = createToastAdapter(new ToastClient({ ...SIMULATED_TOAST_CREDENTIALS, fetchImpl: (url, init) => toastSim.fetch(url, init) }));
+  const service = new RoundsService({ ...paths, toast });
+  const cleanup = () => { service.close(); toastSim.close(); rmSync(folder, { recursive: true, force: true }); };
+  t?.after(cleanup);
+  return { service, toastSim, paths, cleanup };
+}
+
+async function toastVenue(service, names = ['THE Espresso Marini', 'Negroni']) {
+  const { id } = await service.importMenu(manager);
+  service.publishMenuImport(manager, id);
+  const items = names.map((name) => service.menuSource(manager).items.find((entry) => entry.name === name).itemId);
+  for (const itemId of items) service.setItemEnabled(manager, { itemId, enabled: true });
+  // Test rounds are never served, so lift the per-bartender preparation limit.
+  service.updateConfig(manager, { posRoute: 'toast_closeout', taxBps: 700, capacitySeconds: 3600 });
+  return items;
+}
+
+async function sell(service, itemIds, actor = bartender) {
+  const placed = await service.checkout(customer, { items: itemIds.map((itemId) => ({ itemId, quantity: 1 })), tipBps: 2000,
+    customerName: 'Jamie Test', idempotencyKey: randomUUID() });
+  return await service.claim(actor, placed.id, { version: placed.version, eligible: true });
+}
+
+function enter(toastSim, service, closeout, mistake = 'none') {
+  const { sheet } = closeout;
+  toastSim.enterCheck({ businessDate: sheet.businessDate, roundsPaymentGuid: service.config(venueId).roundsPaymentGuid, taxBps: sheet.taxBps,
+    tip: sheet.tips, mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice })) });
+}
+
+async function closeNight(service, toastSim, date, mistake = 'none') {
+  const issued = service.issueCloseout(manager, date);
+  enter(toastSim, service, issued, mistake);
+  service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  return service.verifyCloseoutNow(manager, issued.id);
+}
+
+test('issue blocks on uncertain captures', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service } = setup(t);
+  const [espresso] = await toastVenue(service);
+  service.simulator.armFault('capture', 'lose_response');
+  const order = await sell(service, [espresso]);
+  assert.equal(order.payment.state, 'capture_outcome_unknown');
+  const draft = service.closeoutDraft(manager, '2026-12-08');
+  assert.deepEqual(draft.blockers.map((blocker) => blocker.orderId), [order.id]);
+  assert.throws(() => service.issueCloseout(manager, '2026-12-08'), code('closeout_blocked'));
+  await service.tick({ force: true });
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  assert.equal(issued.state, 'issued');
+  assert.equal(issued.revision, 1);
+  assert.deepEqual(issued.sheet.lines.map((line) => [line.name, line.quantity]), [['THE Espresso Marini', 1]]);
+  assert.throws(() => service.closeoutDraft(manager, '2026-02-30'), code('invalid_business_date'));
+  assert.throws(() => service.issueCloseout(manager, '2026-12-10'), code('future_business_date'));
+});
+
+test('full nightly cycle with a corrected mistake', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso, negroni] = await toastVenue(service);
+  const first = await sell(service, [espresso, espresso, negroni]);
+  await sell(service, [negroni], { ...bartender, id: 'bartender-b' });
+  t.mock.timers.setTime(at('2026-12-09T02:30:00-05:00'));
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  assert.deepEqual(Object.keys(issued.sheet.tipsByBartender).sort(), ['bartender-a', 'bartender-b']);
+  enter(toastSim, service, issued, 'wrong_quantity');
+  const entered = service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  assert.equal(entered.state, 'entered');
+  const flagged = await service.verifyCloseoutNow(manager, issued.id);
+  assert.equal(flagged.state, 'discrepancy');
+  assert.ok(flagged.findings.some((finding) => finding.code === 'quantity_mismatch'));
+  assert.equal(service.getOrder(manager, first.id).pos.state, 'closeout_pending');
+  enter(toastSim, service, issued);
+  const verified = await service.verifyCloseoutNow(manager, issued.id);
+  assert.equal(verified.state, 'verified');
+  assert.deepEqual(verified.findings, []);
+  assert.equal(service.getOrder(manager, first.id).pos.state, 'closeout_verified');
+  assert.equal((await service.verifyCloseoutNow(manager, issued.id)).state, 'verified', 'verifying again is harmless');
+  const types = service.dashboard(manager).events.map((event) => event.type);
+  assert.ok(types.includes('closeout_issued') && types.includes('closeout_entered') && types.includes('closeout_verified') && types.includes('closeout_discrepancy'));
+});
+
+test('double mark-entered is idempotent and stale revision rejected', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service } = setup(t);
+  const [espresso] = await toastVenue(service);
+  await sell(service, [espresso]);
+  const firstIssue = service.issueCloseout(manager, '2026-12-08');
+  await sell(service, [espresso]);
+  const reissued = service.issueCloseout(manager, '2026-12-08');
+  assert.equal(reissued.revision, 2);
+  assert.equal(service.getCloseout(manager, firstIssue.id).state, 'draft', 'the earlier revision is superseded but kept');
+  assert.throws(() => service.markCloseoutEntered(manager, firstIssue.id, { revision: 1 }), code('stale_version'));
+  assert.throws(() => service.markCloseoutEntered(manager, reissued.id, { revision: 1 }), code('stale_version'));
+  const entered = service.markCloseoutEntered(manager, reissued.id, { revision: 2 });
+  const again = service.markCloseoutEntered(manager, reissued.id, { revision: 2 });
+  assert.deepEqual(again, entered);
+  assert.throws(() => service.issueCloseout(manager, '2026-12-08'), code('closeout_frozen'));
+});
+
+test('late refund carries forward and never double counts', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim, paths } = setup(t);
+  const [espresso] = await toastVenue(service);
+  const order = await sell(service, [espresso]);
+  t.mock.timers.setTime(at('2026-12-09T02:00:00-05:00'));
+  assert.equal((await closeNight(service, toastSim, '2026-12-08')).state, 'verified');
+  t.mock.timers.setTime(at('2026-12-09T21:00:00-05:00'));
+  const current = service.getOrder(manager, order.id);
+  await service.refund(manager, order.id, { version: current.version, amount: 500, idempotencyKey: randomUUID() });
+  const next = service.closeoutDraft(manager, '2026-12-09');
+  assert.deepEqual(next.refunds.map((refund) => [refund.orderId, refund.amount, refund.businessDate]), [[order.id, 500, '2026-12-09']]);
+  assert.deepEqual(next.carriedForward, []);
+  assert.deepEqual(next.lines, [], 'the sale is not counted again');
+  const exported = service.dashboard(manager).closeoutExport;
+  assert.deepEqual(exported.refundsNotInToast.map((refund) => [refund.orderId, refund.amount, refund.businessDate]), [[order.id, 500, '2026-12-09']]);
+  assert.equal(exported.toastGrossExceedsNetBy, 500);
+  assert.throws(() => service.issueCloseout(manager, '2026-12-08'), code('closeout_frozen'));
+  const raw = new DatabaseSync(paths.dbPath);
+  try {
+    const member = raw.prepare(`SELECT * FROM closeout_members WHERE kind = 'sale'`).get();
+    assert.throws(() => raw.prepare('INSERT INTO closeout_members(venue_id, kind, ref, closeout_id) VALUES (?, ?, ?, ?)')
+      .run(member.venue_id, 'sale', member.ref, member.closeout_id), /UNIQUE|PRIMARY KEY/);
+    assert.throws(() => raw.prepare('DELETE FROM closeout_members').run(), /close-out membership is immutable/);
+    assert.throws(() => raw.prepare(`UPDATE closeouts SET sheet = '{}'`).run(), /close-out sheet is immutable/);
+  } finally {
+    raw.close();
+  }
+});
+
+test('a stale sheet cannot be entered after an overlapping one', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service } = setup(t);
+  const [espresso] = await toastVenue(service);
+  await sell(service, [espresso]);
+  t.mock.timers.setTime(at('2026-12-09T21:00:00-05:00'));
+  const older = service.issueCloseout(manager, '2026-12-08');
+  const newer = service.issueCloseout(manager, '2026-12-09');
+  assert.equal(newer.sheet.carriedForward.length, 1);
+  service.markCloseoutEntered(manager, newer.id, { revision: newer.revision });
+  assert.throws(() => service.markCloseoutEntered(manager, older.id, { revision: older.revision }), code('closeout_stale'));
+});
+
+test('waive requires a manager and a reason', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  const order = await sell(service, [espresso]);
+  const flagged = await closeNight(service, toastSim, '2026-12-08', 'wrong_tip');
+  assert.equal(flagged.state, 'discrepancy');
+  assert.throws(() => service.waiveCloseout(bartender, flagged.id, { revision: flagged.revision, reason: 'Tip typo fixed on paper log' }), code('forbidden'));
+  assert.throws(() => service.waiveCloseout(manager, flagged.id, { revision: flagged.revision, reason: 'x' }), code('invalid_reason'));
+  const waived = service.waiveCloseout(manager, flagged.id, { revision: flagged.revision, reason: '  Tip typo fixed on paper log  ' });
+  assert.equal(waived.state, 'waived');
+  assert.equal(waived.waiveReason, 'Tip typo fixed on paper log');
+  assert.equal(service.getOrder(manager, order.id).pos.state, 'closeout_waived');
+  assert.throws(() => service.waiveCloseout(manager, flagged.id, { revision: flagged.revision, reason: 'Tip typo fixed on paper log' }), code('waive_blocked'));
+});
+
+test('venue isolation', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service } = setup(t);
+  const [espresso] = await toastVenue(service);
+  await sell(service, [espresso]);
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  assert.throws(() => service.getCloseout(outsider, issued.id), code('closeout_not_found'));
+  assert.throws(() => service.markCloseoutEntered(outsider, issued.id, { revision: 1 }), code('closeout_not_found'));
+  await assert.rejects(service.verifyCloseoutNow(outsider, issued.id), code('closeout_not_found'));
+  assert.deepEqual(service.listCloseouts(outsider), []);
+  assert.equal(service.closeoutDraft(outsider, '2026-12-08').orderCount, 0);
+  assert.throws(() => service.listCloseouts(bartender), code('forbidden'));
+});
+
+test('reconciliation flags an overdue close-out', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  const order = await sell(service, [espresso]);
+  t.mock.timers.setTime(at('2026-12-10T22:00:00-05:00'));
+  const overdue = (await service.reconcile(manager)).reconciliation.filter((finding) => finding.code === 'closeout_overdue');
+  assert.deepEqual(overdue.map((finding) => [finding.severity, finding.orderId]), [['warning', order.id]]);
+  assert.equal((await closeNight(service, toastSim, '2026-12-08')).state, 'verified');
+  assert.deepEqual((await service.reconcile(manager)).reconciliation, []);
+});
+
+test('the worker re-verifies entered close-outs', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  await sell(service, [espresso]);
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  await service.tick();
+  assert.equal(service.getCloseout(manager, issued.id).state, 'discrepancy', 'not entered in Toast yet');
+  enter(toastSim, service, issued);
+  await service.tick();
+  assert.equal(service.getCloseout(manager, issued.id).state, 'discrepancy', 'the worker waits between checks');
+  t.mock.timers.setTime(at('2026-12-08T22:06:00-05:00'));
+  await service.tick();
+  assert.equal(service.getCloseout(manager, issued.id).state, 'verified');
+});
+
+test('an empty night closes out with nothing to enter', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  await toastVenue(service);
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  assert.equal(issued.sheet.empty, true);
+  service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  assert.equal((await service.verifyCloseoutNow(manager, issued.id)).state, 'verified');
+  void toastSim;
+});
+
+test('property: random nights never double count', async (t) => {
+  const base = at('2026-12-08T12:00:00-05:00');
+  t.mock.timers.enable({ apis: ['Date'], now: base });
+  const nightDate = (index) => `2026-12-${String(8 + index).padStart(2, '0')}`;
+  const local = (date, time) => at(`${date}T${time}-05:00`);
+  const orderSpec = fc.record({ items: fc.integer({ min: 1, max: 3 }), lose: fc.boolean(),
+    refund: fc.constantFrom('none', 'full_same_night', 'partial_same_night', 'full_next_night', 'partial_next_night') });
+  await fc.assert(fc.asyncProperty(fc.array(fc.array(orderSpec, { maxLength: 3 }), { minLength: 2, maxLength: 3 }), async (nights) => {
+    t.mock.timers.setTime(base);
+    const { service, toastSim, cleanup } = setup();
+    try {
+      const [espresso, negroni] = await toastVenue(service, ['Miller Lite · can', 'Narragansett Lager · pint']);
+      let lateRefunds = [];
+      const sales = [];
+      for (let index = 0; index < nights.length; index += 1) {
+        const date = nightDate(index);
+        t.mock.timers.setTime(local(date, '21:00:00'));
+        for (const { order, amount } of lateRefunds) {
+          const current = service.getOrder(manager, order.id);
+          await service.refund(manager, order.id, { version: current.version, amount, idempotencyKey: randomUUID() });
+        }
+        lateRefunds = [];
+        for (const spec of nights[index]) {
+          if (spec.lose) service.simulator.armFault('capture', 'lose_response');
+          const order = await sell(service, Array.from({ length: spec.items }, (_, n) => (n % 2 ? negroni : espresso)));
+          await service.tick({ force: true });
+          const settled = service.getOrder(manager, order.id);
+          sales.push(settled);
+          const amount = spec.refund.startsWith('full') ? settled.money.total : 100;
+          if (spec.refund.endsWith('same_night')) await service.refund(manager, order.id, { version: settled.version, amount, idempotencyKey: randomUUID() });
+          else if (spec.refund !== 'none') lateRefunds.push({ order: settled, amount });
+        }
+        t.mock.timers.setTime(local(nightDate(index + 1), '03:00:00'));
+        await service.tick({ force: true });
+        const result = await closeNight(service, toastSim, date);
+        assert.equal(result.state, 'verified', JSON.stringify(result.findings));
+      }
+      const closeouts = service.listCloseouts(manager).filter((closeout) => closeout.state === 'verified');
+      const seen = new Map();
+      for (const closeout of closeouts) {
+        for (const orderId of [...closeout.sheet.orders, ...closeout.sheet.excludedOrders]) seen.set(orderId, (seen.get(orderId) ?? 0) + 1);
+      }
+      assert.ok([...seen.values()].every((count) => count === 1), 'no sale is in two close-outs');
+      assert.equal(seen.size, sales.length, 'every sale is accounted for');
+      const excluded = new Set(closeouts.flatMap((closeout) => closeout.sheet.excludedOrders));
+      const counted = closeouts.reduce((total, closeout) => total + closeout.sheet.subtotal, 0);
+      assert.equal(counted, sales.filter((sale) => !excluded.has(sale.id)).reduce((total, sale) => total + sale.money.subtotal, 0));
+      const listedRefunds = closeouts.flatMap((closeout) => closeout.sheet.refunds.map((refund) => refund.key));
+      assert.equal(new Set(listedRefunds).size, listedRefunds.length, 'no refund is listed twice');
+      const expectedRefunds = sales.filter((sale) => !excluded.has(sale.id)).flatMap((sale) => service.refundsFor(manager, sale.id))
+        .filter((refund) => refund.state === 'succeeded').map((refund) => refund.key);
+      assert.deepEqual([...listedRefunds].sort(), expectedRefunds.sort());
+    } finally {
+      cleanup();
+    }
+  }), { numRuns: 25, verbose: 1 });
+});
+
+test('a skipped night closed after the next night carried it forward verifies empty', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso, negroni] = await toastVenue(service);
+  await sell(service, [espresso]);
+  t.mock.timers.setTime(at('2026-12-09T22:00:00-05:00'));
+  await sell(service, [negroni]);
+  const next = await closeNight(service, toastSim, '2026-12-09');
+  assert.equal(next.state, 'verified');
+  assert.equal(next.sheet.carriedForward.length, 1);
+  const skipped = service.issueCloseout(manager, '2026-12-08');
+  assert.equal(skipped.sheet.empty, true);
+  service.markCloseoutEntered(manager, skipped.id, { revision: skipped.revision });
+  const result = await service.verifyCloseoutNow(manager, skipped.id);
+  assert.deepEqual([result.state, result.findings.map((f) => f.code)], ['verified', []]);
+});
+
+test('a night rung in on the wrong date does not spoil the next night’s correct check', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso, negroni] = await toastVenue(service);
+  await sell(service, [espresso]);
+  const late = await closeNight(service, toastSim, '2026-12-08', 'next_day');
+  assert.deepEqual(late.findings.map((f) => f.code), ['entered_on_wrong_date']);
+  t.mock.timers.setTime(at('2026-12-09T22:00:00-05:00'));
+  await sell(service, [negroni]);
+  const issued = service.issueCloseout(manager, '2026-12-09');
+  const { sheet } = issued;
+  // A second, correct check on 12-09; the earlier night's late check stays live in Toast (it cannot be moved back).
+  toastSim.enterCheck({ businessDate: sheet.businessDate, roundsPaymentGuid: service.config(venueId).roundsPaymentGuid, taxBps: sheet.taxBps,
+    tip: sheet.tips, mistake: 'none', replace: false,
+    lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice })) });
+  service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  const result = await service.verifyCloseoutNow(manager, issued.id);
+  assert.deepEqual([result.state, result.findings.map((f) => f.code)], ['verified', []]);
+  const again = await service.verifyCloseoutNow(manager, late.id);
+  assert.deepEqual(again.findings.map((f) => f.code), ['entered_on_wrong_date'], 'the late night keeps its own finding');
+});
+
+test('a background check that cannot reach Toast is recorded and shown, then cleared', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  await sell(service, [espresso]);
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  enter(toastSim, service, issued);
+  service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  toastSim.rejectAllTokens = true;
+  await service.tick();
+  const failed = service.getCloseout(manager, issued.id);
+  assert.equal(failed.state, 'entered', 'a failed read never changes the verdict');
+  assert.deepEqual(failed.lastError, { code: 'toast_credentials', at: at('2026-12-08T22:00:00-05:00') });
+  assert.doesNotMatch(JSON.stringify(failed), /secret|token/i);
+  toastSim.rejectAllTokens = false;
+  t.mock.timers.setTime(at('2026-12-08T22:06:00-05:00'));
+  await service.tick();
+  const recovered = service.getCloseout(manager, issued.id);
+  assert.equal(recovered.state, 'verified');
+  assert.equal(recovered.lastError, null);
+});

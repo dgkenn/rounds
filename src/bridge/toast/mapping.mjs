@@ -1,0 +1,91 @@
+import { fromToastDate } from '../business-date.mjs';
+import { ToastError } from './errors.mjs';
+
+// Field names follow Toast's published OpenAPI specs (doc.toasttab.com/toast-api-specifications/):
+//   Menus V2  GET /menus/v2/menus → { restaurantGuid, menus: [{ guid, name, menuGroups: [{ guid, name, menuGroups, menuItems:
+//     [{ guid, name, description, price, pricingStrategy, modifierGroupReferences: [int], taxInfo: [guid], visibility }] }] }],
+//     modifierGroupReferences: { [referenceId]: { guid, name, requiredMode?, minSelections?, pricingStrategy,
+//     modifierOptionReferences: [int] } }, modifierOptionReferences: { [referenceId]: { guid, name, price } } }
+//   Orders    GET /orders/v2/ordersBulk → [{ guid, businessDate: yyyyMMdd, voided, deleted, checks: [{ guid, amount,
+//     taxAmount, totalAmount, voided, deleted, selections: [{ item: { guid }, displayName, quantity, price, voided }],
+//     payments: [{ type, otherPayment: { guid }, amount, tipAmount, paymentStatus, voidInfo }] }] }]
+// Money is decimal dollars. Selection price is the line total (quantity applied). Unverified against a live venue:
+// modifier requiredMode/minSelections, and payment voiding fields. Everything here is mock_verified only.
+
+const schema = (message) => new ToastError('schema', `Toast returned an unexpected shape: ${message}.`);
+
+export function toCents(value) {
+  if (value === null || value === undefined) return 0;
+  const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  if (typeof number !== 'number' || !Number.isFinite(number) || Math.abs(number) >= 1e13) throw schema(`invalid amount ${value}`);
+  // toFixed rounds the exact binary value to two decimals; the digits are then read as an integer.
+  const [whole, fraction] = Math.abs(number).toFixed(2).split('.');
+  const cents = Number(whole) * 100 + Number(fraction);
+  return number < 0 && cents !== 0 ? -cents : cents;
+}
+
+const list = (value) => (Array.isArray(value) ? value : []);
+
+function modifierFlags(item, raw) {
+  let required = false;
+  let priced = false;
+  for (const reference of list(item.modifierGroupReferences)) {
+    const group = raw.modifierGroupReferences?.[reference];
+    if (!group) continue;
+    if (group.requiredMode === 'REQUIRED' || Number(group.minSelections) > 0) required = true;
+    const options = list(group.modifierOptionReferences).map((id) => raw.modifierOptionReferences?.[id]).filter(Boolean);
+    if ((group.pricingStrategy && group.pricingStrategy !== 'NONE') || options.some((option) => toCents(option.price) !== 0)) priced = true;
+  }
+  return { hasRequiredModifiers: required, hasPricedModifiers: priced };
+}
+
+export function mapMenu(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.menus)) throw schema('menus are missing');
+  const items = new Map();
+  const visit = (group, menu) => {
+    for (const item of list(group.menuItems)) {
+      if (typeof item?.guid !== 'string' || typeof item.name !== 'string') throw schema('a menu item lacks a guid or name');
+      if (items.has(item.guid)) continue;
+      items.set(item.guid, {
+        externalId: item.guid, name: item.name.trim(), description: typeof item.description === 'string' ? item.description : '',
+        group: group.name ?? '', menu: menu.name ?? '', price: item.price === null || item.price === undefined ? null : toCents(item.price),
+        pricingStrategy: item.pricingStrategy ?? 'BASE_PRICE', ...modifierFlags(item, raw),
+        taxRateGuids: list(item.taxInfo).map(String).sort(), visible: !Array.isArray(item.visibility) || item.visibility.length > 0,
+        // Only items shown on the Toast register (POS visibility) can be rung in at close-out.
+        onPos: !Array.isArray(item.visibility) || item.visibility.includes('POS'),
+      });
+    }
+    for (const child of list(group.menuGroups)) visit(child, menu);
+  };
+  for (const menu of raw.menus) for (const group of list(menu?.menuGroups)) visit(group, menu);
+  return [...items.values()];
+}
+
+const paymentVoided = (payment) => payment.paymentStatus === 'VOIDED' || Boolean(payment.voidInfo) || payment.voided === true;
+
+export function mapChecks(rawOrders, { roundsPaymentGuid }) {
+  if (!Array.isArray(rawOrders)) throw schema('orders are not a list');
+  const checks = [];
+  for (const order of rawOrders) {
+    for (const check of list(order?.checks)) {
+      const roundsPayments = list(check.payments)
+        .filter((payment) => payment?.type === 'OTHER' && payment.otherPayment?.guid === roundsPaymentGuid)
+        .map((payment) => ({ amount: toCents(payment.amount), tip: toCents(payment.tipAmount), voided: paymentVoided(payment) }));
+      if (!roundsPayments.length) continue;
+      const lines = new Map();
+      for (const selection of list(check.selections)) {
+        if (selection.voided) continue;
+        const externalId = selection.item?.guid;
+        if (typeof externalId !== 'string') throw schema('a selection lacks an item guid');
+        const line = lines.get(externalId) ?? { externalId, name: selection.displayName ?? '', quantity: 0, amount: 0 };
+        line.quantity += Number(selection.quantity ?? 1);
+        line.amount += toCents(selection.price);
+        lines.set(externalId, line);
+      }
+      checks.push({ guid: check.guid, businessDate: fromToastDate(order.businessDate),
+        voided: Boolean(order.voided || order.deleted || check.voided || check.deleted), lines: [...lines.values()],
+        subtotal: toCents(check.amount), tax: toCents(check.taxAmount), total: toCents(check.totalAmount), roundsPayments });
+    }
+  }
+  return checks;
+}

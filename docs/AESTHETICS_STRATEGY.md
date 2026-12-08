@@ -1,0 +1,143 @@
+# Rounds aesthetics strategy
+
+**Status:** direction B (Last call) chosen by the owner on 2026-12-08; being built. It sits on top of [UI_STRATEGY.md](UI_STRATEGY.md), which covers structure and flows; this document covers how Rounds looks and sounds. Nothing here is built yet.
+
+## The brief
+
+- **Who:** guests aged 21–25, many of them college students, ordering at a busy Boston bar, plus the bartenders and the manager serving them.
+- **Where:** a dim, loud room, one-handed, often in a group. The screen is glanced at, not read.
+- **Feel:** professional enough that people trust it with a card, and fun enough that they show a friend.
+- **The one thing to remember:** the pickup ticket. A colored ticket with a big number and a word is the product's core idea, and it is what the bartender looks for across the bar. Spend the boldness there and keep everything else quiet.
+
+## Why it reads as AI-made today
+
+Measured in `public/styles.css` and `public/app.js` on 2026-12-08:
+
+| Tell | Where |
+| --- | --- |
+| Near-black background with one acid-lime accent (`#131511` + `#dcfa69`): one of the most common generated looks | Whole app |
+| System font only (Segoe UI), plus a monospace face for small data | Whole app |
+| All-caps, letter-spaced labels | Category titles ("COCKTAILS 16"), the venue eyebrow |
+| Meta text joined with middle dots ("Small Victories · South Boston") | 29 strings in `app.js` |
+| An arrow appended to button text ("Review demo order →") | Checkout and other buttons |
+| Ten different corner radii (7–16 px, 99 px, 100 px) with no scale | `styles.css` |
+| Every section is a rounded bordered panel, with boxes inside boxes | Close-out steps, manager panels |
+| A lime square with a dot as the logo | Header |
+
+What already works: tabular numbers on prices, no gradients, and real copy instead of filler.
+
+## What the design-rule projects agree on
+
+I reviewed the open-source rule sets agents use to avoid generic UI:
+- [pbakaus/impeccable](https://github.com/pbakaus/impeccable) (built on Anthropic's frontend-design skill);
+- [leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill);
+- [vercel-labs/web-interface-guidelines](https://github.com/vercel-labs/web-interface-guidelines);
+- [ibelick/skills](https://github.com/ibelick/skills) (`baseline-ui`).
+
+Two or more of them agree on these rules, and Rounds adopts all of them:
+
+1. One accent idea per screen. No purple or blue-purple gradients, no glow.
+2. No cards inside cards; at most two levels of boxes. Lists are rows split by hairlines.
+3. Tap targets of at least 44 px. Input text at least 16 px, so iPhone doesn't zoom. Respect safe-area insets.
+4. Animate only `transform` and `opacity`. Honour reduced motion. Nothing loops longer than 5 s.
+5. Errors sit next to the field and say how to fix the problem. Never block paste.
+6. Every empty state has one clear next action.
+7. Buttons say verb plus object ("Add drink", "Place order"). No arrows appended.
+8. Tabular numbers for money and counts. Confirm or allow undo for destructive actions.
+
+For places such as bars and cafés, taste-skill adds: flat backgrounds, photos instead of generated art, and one main action per screen.
+
+## Three directions (mockups shown in the conversation, 2026-12-08)
+
+| | A. Ticket stub | B. Last call | C. Sticker sheet |
+| --- | --- | --- | --- |
+| Look | White, crisp, ink-black type. Color appears only in the pickup ticket and the selected tab. | Warm dark wood tone, condensed signage type like a menu board. | Cobalt screens, thick black outlines, offset solid shadows, a tilted ticket. |
+| Strength | Trustworthy at checkout, playful at pickup. Screenshots well. | No glare in a dark bar; the ticket glows across the room. | Loudest and most shareable. |
+| Risk | A full-brightness white screen in a dark room. | Can tip into "dive bar"; dark mode is close to today's look. | Tiring after a minute; looks less trustworthy with a card. |
+
+**Chosen: B (Last call).** The owner compared all three across the menu, pickup and bartender screens (2026-12-08). Rounds is dark everywhere, which suits a dim bar and the staff behind it. The pickup fills the screen with the order colour and huge signage type, so a bartender can read it across the room.
+
+## Token system (direction B, Last call)
+
+### Colour
+
+| Name | Value | Use |
+| --- | --- | --- |
+| Wood | `#1D1815` | Page |
+| Bar top | `#28211D` | Raised rows, sheets, dialogs |
+| Grain | `#3A322C` | Hairlines and borders |
+| Foam | `#F3ECE4` | Text |
+| Smoke | `#B9AEA4` | Secondary text |
+| Amber | `#E8A33D` with `#2B1A04` text | The one primary action per screen, and the selected tab |
+| Danger | `#FF8A73` | Errors and destructive actions |
+
+The pickup colours appear only on the pickup screen, the bartender's order stripe and order chips:
+
+| Name | Colour | Text on it |
+| --- | --- | --- |
+| Blue | `#3B6BFF` | `#061338` |
+| Green | `#2FD39A` | `#03301F` |
+| Coral | `#FF6A4D` | `#2A0A02` |
+| Lilac | `#B794FF` | `#1E0F3D` |
+| White | `#F3ECE4` | `#1D1815` |
+
+Lilac stays until the domain rename step, which replaces it with Yellow (`#FFD23F` with `#2B2000` text).
+
+### Type
+
+- **[Big Shoulders Display](https://fonts.google.com/specimen/Big+Shoulders+Display)** at weight 800, for screen titles, category names, totals and the pickup identity: menu-board signage.
+- **[Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans)** at 400 and 600, for everything else.
+- Both are under the SIL Open Font License and are served by Rounds itself, copied from the `@fontsource` npm packages, so the page makes no font requests to Google.
+- Scale (px): 12, 14, 16 (body), 20, 28, 40, and 120 (pickup only). No all caps and no letter-spaced labels.
+
+### Shape, space, depth
+
+- **Radii:** 6 px for controls and chips, 10 px for sheets, dialogs and order cards, 0 for list rows.
+- **Spacing** on a 4 px grid.
+- **Shadows:** one, under dialogs. Order cards carry a 6 px left stripe in the order colour instead.
+
+### Motion
+
+- **The one moment:** the pickup identity scales in once, over 300 ms, when an order is placed.
+- **Everything else:** press feedback under 150 ms. Reduced motion turns both off.
+
+## Voice
+
+Plain and confident. Wit is allowed in exactly three places: the menu greeting, empty states, and the "order ready" moment. It is never allowed near money, errors or ID checks.
+
+| Moment | Write | Not |
+| --- | --- | --- |
+| Menu title | "What are we drinking?" | "Drink menu" |
+| Empty bag | "Nothing yet. Pick a drink to start a round." | "Your bag is empty" |
+| Pickup | "Show this at the bar" | "Show the bartender this code →" |
+| Ready | "Your round is up" | "Order status: ready" |
+| Card held | "Your card is held, not charged, until the bartender starts your order." | (keep as is) |
+| Payment problem | "We couldn't confirm your payment. Don't pay again. A bartender will sort it out." | anything jokey |
+
+Meta strings use commas or separate lines, never middle dots. Buttons never end in arrows.
+
+## Brand marks
+
+- Wordmark: "Rounds" in Big Shoulders Display 800, no dot and no badge.
+- App icon: an amber R on wood.
+- Icons: Lucide, as already planned in UI_STRATEGY.
+
+## How we keep it from drifting
+
+- A short rule list goes into `AGENTS.md`: the banned tells above, the radius scale and the color roles. Every agent and every contributor sees it.
+- Before each UI change ships, review against [Vercel's guidelines](https://github.com/vercel-labs/web-interface-guidelines). Impeccable's command-line scanner checks for generated-design patterns; try it on `public/` and keep it if its findings are useful. It is not verified here.
+- Keep a phone and a desk screenshot for every screen, in light and dark, and compare them before and after each change.
+
+## Rollout
+
+This follows UI_STRATEGY's phases and keeps every test green:
+
+1. Tokens, self-hosted fonts, the radius scale, and removing the tells (middle dots, arrows, all caps, the lime). Restyle only.
+2. Guest menu, bag, review and the pickup ticket, including the print-in moment and the full-screen pickup view.
+3. New pickup colors (domain plus tests).
+4. Bartender board in the dark version, with the ticket shown as the bartender's order header.
+5. Manager screens: rows instead of panels, and one accent per screen.
+
+## Open questions for the owner
+
+- Can we use real photos of the bar's drinks? Photos beat any illustration for a bar menu, but they need the bar's permission and decent shots.

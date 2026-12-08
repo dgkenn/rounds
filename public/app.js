@@ -1,0 +1,1357 @@
+import { hasDurableStorage, read, update, write } from './storage.js';
+
+const $ = selector => document.querySelector(selector);
+const roles = { customer: 'Customer', bartender: 'Bartender', manager: 'Manager' };
+const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const money = cents => currency.format((cents ?? 0) / 100);
+const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const human = value => String(value ?? '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+const say = value => human(String(value ?? '').toLowerCase());
+const clean = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
+const timestamp = value => value ? new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+const count = (quantity, noun) => `${quantity} ${noun}${quantity === 1 ? '' : 's'}`;
+const basketDefault = { items: [], tipBps: 0, firstName: '', lastName: '', pending: null };
+const content = $('#content');
+const dialog = $('#dialog');
+
+const symbols = {
+  bag: '<path d="M5 8h14l1 13H4L5 8Zm4 2V6a3 3 0 0 1 6 0v4"/>',
+  scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M4 12h16"/>',
+  cocktail: '<path d="M4 4h16l-8 9-8-9Zm8 9v7m-4 0h8M8 8h8"/>',
+  beer: '<path d="M6 7h10v13H6zM16 9h3a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-3M9 11v5m4-5v5M6 7a2 2 0 0 1 4-1 2 2 0 0 1 4 0 1 1 0 0 1 2 1"/>',
+  wine: '<path d="M8 3h8l1 6a5 5 0 0 1-10 0l1-6Zm4 12v6m-4 0h8M8 8h8"/>',
+  food: '<path d="M4 12a8 8 0 0 1 16 0m-18 1h20M4 17h16m-8-13V2"/>',
+  drop: '<path d="M12 3s6 7 6 12a6 6 0 0 1-12 0c0-5 6-12 6-12Z"/>',
+  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/>',
+  arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
+  orders: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Zm3 5h6m-6 4h6"/>',
+  board: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v16m5-16v16"/>',
+  settings: '<path d="M5 4v16m7-16v16m7-16v16M3 9h4m3 6h4m3-7h4"/>',
+};
+const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${symbols[name] ?? symbols.drop}</svg>`;
+const option = (label, action, value = '', { className = '', disabled = false, pressed, ariaLabel } = {}) =>
+  `<button type="button" class="${className}" data-action="${action}" data-value="${escape(value)}"${disabled ? ' disabled' : ''}${pressed === undefined ? '' : ` aria-pressed="${pressed}"`}${ariaLabel ? ` aria-label="${escape(ariaLabel)}"` : ''}>${label}</button>`;
+const empty = (heading, note, name = 'orders') => `<div class="empty"><span class="empty-icon">${icon(name)}</span><strong>${heading}</strong><p>${note}</p></div>`;
+const chip = (label, type = '') => `<span class="chip${type ? ` chip-${type}` : ''}">${escape(label)}</span>`;
+const prohibited = () => !state.online || !state.revalidated || !state.session || state.sessionExpired || state.busy;
+const sessionKey = (role = state.role, staff = state.staff) => `session:${role}${role === 'bartender' ? `:${staff}` : ''}`;
+const accountKey = (purpose, actor = state.session?.actor) => `${purpose}:${actor?.role}:${actor?.id}`;
+const normalizedBasket = previous => ({ ...basketDefault, ...previous });
+
+function preference(key, fallback) {
+  try { return sessionStorage.getItem(`rounds:${key}`) ?? fallback; } catch { return fallback; }
+}
+
+function savePreference(key, value) {
+  try { sessionStorage.setItem(`rounds:${key}`, value); } catch { /* Tab preferences are optional. */ }
+}
+
+const initialRole = preference('role', 'customer');
+const state = {
+  role: Object.hasOwn(roles, initialRole) ? initialRole : 'customer',
+  staff: preference('staff', 'bartender-a') === 'bartender-b' ? 'bartender-b' : 'bartender-a',
+  online: navigator.onLine, revalidated: false,
+  session: null, sessionExpired: false, loading: true, busy: false, durable: false,
+  menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
+  customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'All', search: '',
+  lookup: '', scanToken: '', scanOrder: '', currentOrder: '', qrUrls: new Map(), refunds: {},
+  bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
+};
+
+class ApiError extends Error {
+  constructor(status, error, message) {
+    super(error?.message ?? message ?? 'The server response could not be confirmed.');
+    this.status = status;
+    this.code = error?.code;
+  }
+}
+
+async function request(path, { method = 'GET', body, token = state.session?.token, format = 'json' } = {}) {
+  const headers = { Accept: format === 'blob' ? 'image/svg+xml' : 'application/json' };
+  if (token) headers['X-Rounds-Session'] = token;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let response;
+  try {
+    response = await fetch(`/api${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body), headers, cache: 'no-store', signal: AbortSignal.timeout(8000) });
+  } catch {
+    throw new ApiError(0, null, 'Connection unavailable. The request outcome could not be confirmed.');
+  }
+  if (format === 'blob' && response.ok) return response.blob();
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload || !Object.hasOwn(payload, 'data')) throw new ApiError(response.status, payload?.error);
+  return payload.data;
+}
+
+let toastTimer;
+// Browsers only play sound and vibrate after the person has touched the page, so the first tap unlocks audio.
+// iPhone Safari has no vibration API; there the sound carries the signal.
+let audio = null;
+function unlockAudio() {
+  try {
+    audio ??= new AudioContext();
+    if (audio.state === 'suspended') audio.resume();
+  } catch { /* No Web Audio here: the visible message still shows. */ }
+}
+document.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+document.addEventListener('keydown', unlockAudio, { capture: true });
+
+function feedback(kind) {
+  try { navigator.vibrate?.(kind === 'scan' ? 50 : [70, 90, 70]); } catch { /* Vibration is optional. */ }
+  try {
+    audio ??= new AudioContext();
+    const notes = kind === 'scan' ? [880, 1320] : [660, 880, 1320];
+    const start = audio.currentTime + 0.01;
+    notes.forEach((frequency, index) => {
+      const at = start + index * 0.09;
+      const tone = audio.createOscillator();
+      const level = audio.createGain();
+      tone.type = 'sine';
+      tone.frequency.value = frequency;
+      level.gain.setValueAtTime(0.0001, at);
+      level.gain.exponentialRampToValueAtTime(0.3, at + 0.01);
+      level.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+      tone.connect(level).connect(audio.destination);
+      tone.start(at);
+      tone.stop(at + 0.18);
+    });
+  } catch { /* Sound is optional. */ }
+}
+
+function toast(message, type = '') {
+  const element = $('#toast');
+  element.className = `toast${type ? ` toast-${type}` : ''}`;
+  element.textContent = message;
+  clearTimeout(toastTimer);
+  if (message) toastTimer = setTimeout(() => { element.textContent = ''; }, 6200);
+}
+
+function setConnection(online) {
+  if (!online) state.revalidated = false;
+  if (state.online === online) return false;
+  state.online = online;
+  return true;
+}
+
+function staffName(id) {
+  return id === 'bartender-a' ? 'Bartender A' : id === 'bartender-b' ? 'Bartender B' : id;
+}
+
+function selectRole(role) {
+  if (!Object.hasOwn(roles, role) || state.role === role || state.busy) return;
+  state.role = role;
+  savePreference('role', role);
+  loadWorkspace();
+}
+
+async function getSession(role, staff) {
+  const key = sessionKey(role, staff);
+  async function loadOrCreate() {
+    const savedSession = await read(key);
+    if (savedSession || !navigator.onLine) return savedSession;
+    const body = role === 'bartender' ? { role, staffId: staff } : { role };
+    const session = await request('/session', { method: 'POST', body, token: null });
+    await write(key, session);
+    return session;
+  }
+  return navigator.locks?.request(`rounds:${key}`, loadOrCreate) ?? loadOrCreate();
+}
+
+let workspaceVersion = 0;
+async function loadWorkspace() {
+  const version = ++workspaceVersion;
+  const { role, staff } = state;
+  state.loading = true;
+  state.revalidated = false;
+  state.session = null;
+  state.sessionExpired = false;
+  state.orders = [];
+  state.basket = { ...basketDefault };
+  state.dashboard = null;
+  Object.assign(state, { menuSource: null, closeouts: null, closeoutDraft: null });
+  state.lookup = '';
+  state.scanToken = '';
+  state.scanOrder = '';
+  render();
+  try {
+    const key = sessionKey(role, staff);
+    const [savedSession, menu] = await Promise.all([read(key), read('catalog')]);
+    if (version !== workspaceVersion) return;
+    if (menu) [state.menu, state.config] = [menu.items, menu.config];
+    state.session = savedSession;
+    if (savedSession) await restoreWorkspace(version, savedSession.actor);
+    if (version !== workspaceVersion) return;
+    state.durable = await hasDurableStorage();
+    if (!state.session && navigator.onLine) {
+      const session = await getSession(role, staff);
+      if (version !== workspaceVersion) return;
+      state.session = session;
+      if (session) await restoreWorkspace(version, session.actor);
+    }
+    if (version !== workspaceVersion) return;
+    state.loading = false;
+    render();
+    await refresh({ quiet: false });
+  } catch (error) {
+    if (version !== workspaceVersion) return;
+    if (error.status === 0 || error.status >= 500) setConnection(false);
+    state.loading = false;
+    render();
+    toast(error.message, 'warning');
+  }
+}
+
+async function restoreWorkspace(version, actor) {
+  const [orders, local] = await Promise.all([
+    read(accountKey('orders', actor), []),
+    read(accountKey(actor.role === 'customer' ? 'basket' : 'dashboard', actor)),
+  ]);
+  const refunds = actor.role === 'manager' ? await read(accountKey('refunds', actor), {}) : {};
+  if (version !== workspaceVersion) return;
+  state.orders = orders;
+  if (actor.role === 'customer') state.basket = normalizedBasket(local);
+  if (actor.role === 'manager') [state.dashboard, state.refunds] = [local, refunds];
+}
+
+const activeRefreshes = new Set();
+async function refresh({ quiet = true, forceRender = false } = {}) {
+  const version = workspaceVersion;
+  if (!navigator.onLine || activeRefreshes.has(version) || state.loading || state.sessionExpired || state.busy) return;
+  if (!state.session) return loadWorkspace();
+  activeRefreshes.add(version);
+  const { token, actor } = state.session;
+  let rerender = forceRender;
+  try {
+    const tasks = [request('/menu', { token: null }), request('/orders', { token })];
+    if (actor.role === 'manager') tasks.push(request('/dashboard', { token }));
+    const [catalog, orders, dashboard] = await Promise.all(tasks);
+    if (version !== workspaceVersion || state.busy) return;
+    rerender = setConnection(true) || rerender;
+    const changes = { menu: catalog.items, config: catalog.config, orders };
+    if (dashboard) changes.dashboard = dashboard;
+    const needsUpdate = key => JSON.stringify(state[key]) !== JSON.stringify(changes[key]);
+    const saves = [];
+    if (needsUpdate('menu') || needsUpdate('config')) saves.push(write('catalog', catalog));
+    if (needsUpdate('orders')) saves.push(write(accountKey('orders', actor), orders));
+    if (dashboard && needsUpdate('dashboard')) saves.push(write(accountKey('dashboard', actor), dashboard));
+    if (actor.role === 'customer') changes.basket = normalizedBasket(await read(accountKey('basket', actor)));
+    if (actor.role === 'manager') changes.refunds = await read(accountKey('refunds', actor), {});
+    if (version !== workspaceVersion || state.busy) return;
+    rerender = Object.keys(changes).some(needsUpdate) || rerender;
+    // The guest's phone answers the bartender taking the order, which follows the scan and the ID check.
+    if (actor.role === 'customer' && state.revalidated && orders.some(order => order.ownerId && state.orders.some(previous => previous.id === order.id && !previous.ownerId))) {
+      feedback('claimed');
+      toast('Your bartender has your order.');
+    }
+    Object.assign(state, changes);
+    await Promise.all(saves);
+    if (version !== workspaceVersion) return;
+    rerender = !state.revalidated || rerender;
+    state.revalidated = true;
+    loadExtras();
+  } catch (error) {
+    if (version !== workspaceVersion) return;
+    state.revalidated = false;
+    rerender = true;
+    if (error.status === 401) {
+      state.sessionExpired = true;
+      rerender = true;
+    } else if (error.status === 0 || error.status >= 500) {
+      rerender = setConnection(false) || rerender;
+    }
+    if (!quiet) toast(error.message, 'warning');
+  } finally {
+    activeRefreshes.delete(version);
+    if (version === workspaceVersion && rerender && !state.busy) render();
+  }
+}
+
+function openDialog(title, html, onSubmit, trigger = document.activeElement) {
+  $('#dialog-title').textContent = title;
+  const body = $('#dialog-content');
+  body.innerHTML = html;
+  const form = body.querySelector('form');
+  if (form && onSubmit) form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (state.busy) return;
+    await onSubmit(new FormData(form));
+  });
+  dialog.addEventListener('close', () => { if (trigger?.isConnected) trigger.focus(); }, { once: true });
+  dialog.showModal();
+}
+
+function renderNotices() {
+  const notices = [];
+  if (state.sessionExpired) {
+    const actions = state.role === 'customer' && state.basket.pending ? '' : option('Start a new demo session', 'new-session', '', { className: 'btn btn-small', disabled: !navigator.onLine });
+    notices.push(`<div class="notice warning"><div><strong>Demo session expired</strong><p>Saved information is read-only. A new session has its own order history.</p></div>${actions}</div>`);
+  } else if (!state.online) {
+    notices.push(`<div class="notice warning"><div><strong>Connection unavailable</strong><p>Showing last saved information. Ordering and service actions are paused until the server reconnects.</p></div>${option('Reconnect', 'reconnect', '', { className: 'btn btn-small' })}</div>`);
+  }
+  if (state.online && state.session && !state.revalidated && !state.sessionExpired) notices.push('<div class="notice"><p>Checking current order ownership and payment status. Saved information is read-only.</p></div>');
+  if (state.config?.paused && state.role === 'customer') notices.push('<div class="notice warning"><div><strong>New orders are paused</strong><p>Already claimed orders can finish service. Waiting orders cannot be claimed until intake resumes.</p></div></div>');
+  if (state.config?.rushMode && state.role === 'customer') notices.push('<div class="notice"><div><strong>Rush mode</strong><p>The bar is busy. Watch your order status before coming to the pickup point.</p></div></div>');
+  $('#notices').innerHTML = notices.join('');
+}
+
+function render() {
+  const focus = document.activeElement;
+  const focusId = focus?.id;
+  const focusAction = focus?.dataset.action;
+  const focusValue = focus?.dataset.value;
+  const previousPosition = focus instanceof HTMLInputElement && ['text', 'search'].includes(focus.type) ? [focus.selectionStart, focus.selectionEnd] : null;
+  $('#roles').innerHTML = Object.entries(roles).map(([key, label]) => option(`${icon({ customer: 'bag', bartender: 'board', manager: 'settings' }[key])}<span>${label}</span>`, 'role', key, { className: `role-button${state.role === key ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key })).join('');
+  renderNotices();
+  if (state.loading) content.innerHTML = '<div class="empty loading" role="status">Loading the workspace…</div>';
+  else if (state.role === 'customer') content.innerHTML = customerWorkspace();
+  else if (state.role === 'bartender') content.innerHTML = bartenderWorkspace();
+  else content.innerHTML = managerWorkspace();
+  syncWakeLock();
+  if (!dialog.open && focus && !focus.isConnected) {
+    const replacement = focusId ? document.getElementById(focusId) : [...document.querySelectorAll('[data-action]')].find(element => element.dataset.action === focusAction && element.dataset.value === focusValue && !element.disabled);
+    if (replacement) {
+      replacement.focus({ preventScroll: true });
+      if (previousPosition && replacement instanceof HTMLInputElement) replacement.setSelectionRange(...previousPosition);
+    }
+  }
+  if (!state.loading && state.role === 'customer' && state.customerView === 'orders') loadQr();
+}
+
+function panelHeading(title, detail = '') {
+  return `<div class="panel-heading"><h2>${title}</h2>${detail}</div>`;
+}
+
+function subnav(actions, name) {
+  return `<nav aria-label="${name}" class="subnav">${actions.map(([label, action, value, active]) => option(label, action, value, { className: `subnav-button${active ? ' selected' : ''}`, pressed: active })).join('')}</nav>`;
+}
+
+function customerWorkspace() {
+  const ordersSelected = state.customerView === 'orders';
+  const liveCount = state.orders.filter(order => !['served', 'cancelled'].includes(order.fulfillment)).length;
+  const links = subnav([
+    [`${icon('cocktail')} Menu`, 'customer-view', 'menu', !ordersSelected],
+    [`${icon('orders')} My orders${liveCount ? ` <span class="tab-count">${liveCount}</span>` : ''}`, 'customer-view', 'orders', ordersSelected],
+  ], 'Customer views');
+  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : '<header class="venue-bar"><p class="venue-name">Small Victories, South Boston</p><h1>What are we drinking?</h1></header>';
+  return `${header}
+    ${links}${ordersSelected ? customerOrders() : `<div class="customer-layout">${menuPanel()}${basketPanel()}</div>`}`;
+}
+
+function categoryIcon(category) {
+  if (/wine/i.test(category)) return 'wine';
+  if (/beer|cider|seltzer|draft/i.test(category)) return 'beer';
+  if (/food|snack|sandwich|side/i.test(category)) return 'food';
+  if (/soft|zero|non-alco/i.test(category)) return 'drop';
+  return 'cocktail';
+}
+
+function menuPanel() {
+  const categories = ['All', ...new Set(state.menu.map(item => item.category))];
+  return `<section class="menu-section" aria-labelledby="menu-title"><div class="menu-heading"><div><h2 id="menu-title" class="sr-only">Drink menu</h2><p>${state.menu.some(item => item.source === 'toast') ? 'Toast menu' : 'Prototype menu'}, prices in USD</p></div><div class="search-field">${icon('search')}<input id="menu-search" type="search" value="${escape(state.search)}" placeholder="Search names or ingredients" aria-label="Search names or ingredients" autocomplete="off"></div></div>
+    <div class="category-strip" aria-label="Menu categories">${categories.map(category => option(escape(category), 'category', category, { className: `category${state.category === category ? ' selected' : ''}`, pressed: state.category === category })).join('')}</div>
+    <div class="menu-grid" id="menu-grid">${menuRows()}</div></section>`;
+}
+
+function menuRows() {
+  if (!state.menu.length) return empty('Menu unavailable', 'Connect to the local server to load the menu.', 'cocktail');
+  const search = clean(state.search);
+  const words = search.split(/\s+/u).filter(Boolean);
+  const visibleItems = state.menu.filter(item => (state.category === 'All' || item.category === state.category) && words.every(word => clean(`${item.name} ${item.category} ${item.description}`).includes(word)));
+  if (!visibleItems.length) return empty('No matching drinks', 'Try a different category, name, or ingredient.', 'search');
+  const sorted = visibleItems.sort((a, b) => Number(b.available) - Number(a.available) || Number(clean(b.name).startsWith(search)) - Number(clean(a.name).startsWith(search)));
+  const row = item => `<article class="menu-card"><div class="menu-card-copy"><h3>${escape(item.name)}</h3>${item.description ? `<p>${escape(item.description)}</p>` : ''}</div>
+      <span class="price">${money(item.price)}</span>${item.available
+        ? option(item.modifiers?.length ? 'Options' : '+ Add', 'add', item.id, { className: 'btn btn-small add-button', disabled: prohibited() || Boolean(state.config?.paused || state.basket.pending), ariaLabel: `Add ${item.name}` })
+        : chip('Unavailable')}</article>`;
+  if (words.length || state.category !== 'All') return sorted.map(row).join('');
+  const groups = new Map();
+  for (const item of sorted) groups.set(item.category, [...(groups.get(item.category) ?? []), item]);
+  // Only very long categories fold (a whole shelf of whiskey); every cocktail stays visible.
+  const folds = items => items.length > 20;
+  return [...groups].map(([category, items]) => `<section class="menu-group"><h3 class="menu-group-title">${icon(categoryIcon(category))} ${escape(category)} <span>${items.length}</span></h3>
+    ${(folds(items) ? items.slice(0, 10) : items).map(row).join('')}
+    ${folds(items) ? option(`See all ${items.length} ${escape(category.toLowerCase())}`, 'category', category, { className: 'btn btn-quiet see-all' }) : ''}</section>`).join('');
+}
+
+function cartEstimate(basket = state.basket) {
+  const subtotal = basket.items.reduce((sum, row) => sum + (state.menu.find(item => item.id === row.itemId)?.price ?? 0) * row.quantity, 0);
+  const round = bps => Math.floor((subtotal * bps + 5000) / 10000);
+  const tax = round(state.config?.taxBps ?? 0);
+  const tip = round(basket.tipBps);
+  const customerFee = state.config?.customerFee ?? 0;
+  return { subtotal, tax, tip, customerFee, total: subtotal + tax + tip + customerFee };
+}
+
+function priceLines(amounts, estimated = false) {
+  return `<dl class="price-lines"><div><dt>Subtotal</dt><dd>${money(amounts.subtotal)}</dd></div><div><dt>Tax</dt><dd>${money(amounts.tax)}</dd></div><div><dt>Tip</dt><dd>${money(amounts.tip)}</dd></div><div><dt>Service fee</dt><dd>${money(amounts.customerFee)}</dd></div><div class="total"><dt>${estimated ? 'Estimated total' : 'Order total'}</dt><dd>${money(amounts.total)}</dd></div></dl>`;
+}
+
+function basketPanel() {
+  const { items, pending, tipBps, firstName, lastName } = state.basket;
+  const quantity = items.reduce((sum, row) => sum + row.quantity, 0);
+  const canEdit = !prohibited() && !pending;
+  const header = panelHeading(`${icon('bag')} Your bag`, chip(count(quantity, 'item')));
+  if (!quantity && !pending) return `<aside class="panel basket" aria-label="Your bag">${header}${empty('Your bag is empty', 'Add a drink from the menu to start your order.', 'bag')}</aside>`;
+  const rows = items.map((row, index) => {
+    const item = state.menu.find(candidate => candidate.id === row.itemId);
+    const name = item?.name ?? row.itemId;
+    return `<div class="bag-row"><div><strong>${escape(name)}</strong><p>${row.modifier ? `${escape(row.modifier)}, ` : ''}${item ? money(item.price * row.quantity) : 'Price unavailable'}</p></div><div class="stepper">${option('−', 'decrease', index, { disabled: !canEdit, ariaLabel: `Remove one ${name}` })}<span>${row.quantity}</span>${option('+', 'increase', index, { disabled: !canEdit, ariaLabel: `Add one ${name}` })}</div></div>`;
+  }).join('');
+  const tips = [0, 1500, 1800, 2000].map(bps => option(`${bps / 100}%`, 'tip', bps, { className: `category${tipBps === bps ? ' selected' : ''}`, disabled: !canEdit, pressed: tipBps === bps })).join('');
+  const needsReview = items.some(row => !state.menu.find(item => item.id === row.itemId)?.available);
+  const note = pending ? '<p class="inline-warning">Authorization outcome needs confirmation. Retry sends the original request.</p>' : needsReview ? '<p class="inline-warning">Remove unavailable items to continue.</p>' : '';
+  const button = pending ? option('Retry authorization', 'retry-checkout', '', { className: 'btn btn-primary wide', disabled: prohibited() || !state.durable })
+    : option('Review demo order', 'checkout', '', { className: 'btn btn-primary wide', disabled: !canEdit || Boolean(state.config?.paused) || needsReview || !state.durable });
+  return `<aside class="panel basket" id="bag" aria-label="Your bag">${header}<div class="panel-body stack">${rows}<fieldset><legend>Add a tip</legend><div class="tip-grid">${tips}</div></fieldset>
+    <fieldset class="name-fields"><legend>Name for pickup</legend><div class="name-grid"><div class="field"><label for="guest-first">First name</label><input type="text" id="guest-first" maxlength="40" autocomplete="given-name" value="${escape(firstName)}"${!canEdit ? ' disabled' : ''}></div><div class="field"><label for="guest-last">Last name</label><input type="text" id="guest-last" maxlength="40" autocomplete="family-name" value="${escape(lastName)}" placeholder="As on your ID"${!canEdit ? ' disabled' : ''}></div></div><p class="fine-print">The bartender may ask for your last name.</p></fieldset>
+    ${priceLines(cartEstimate(), true)}${note}${!state.durable ? '<p class="inline-warning">Enable browser storage to authorize an order.</p>' : ''}${button}<p class="fine-print">Demo authorization. Capture follows staff eligibility and claim checks.</p></div></aside>
+    <div class="mobile-bag">${option(`${icon('bag')} Your bag <span>${count(quantity, 'item')}, ${money(cartEstimate().total)}</span>`, 'jump-bag', '', { className: 'btn btn-primary wide' })}</div>`;
+}
+
+const paymentLabels = {
+  authorization_confirmed: 'Authorization confirmed', authorization_pending: 'Authorization pending', authorization_failed: 'Authorization failed', authorization_outcome_unknown: 'Authorization outcome unknown',
+  capture_confirmed: 'Capture confirmed', capture_pending: 'Capture pending', capture_in_progress: 'Capture in progress', capture_outcome_unknown: 'Capture outcome unknown', capture_failed: 'Capture failed',
+  void_outcome_unknown: 'Void outcome unknown', voided: 'Authorization voided', partially_refunded: 'Partially refunded', fully_refunded: 'Fully refunded', refund_outcome_unknown: 'Refund outcome unknown',
+};
+const issueLabels = { customer_absent: 'Guest not at pickup', item_unavailable: 'Drink unavailable', unable_to_serve: 'Unable to serve' };
+const issueGuidance = {
+  customer_absent: 'The bartender is holding your order. Come to the pickup point and show your word, color, and number.',
+  item_unavailable: 'A drink in this order is unavailable. Staff will follow up: they can continue the order or refund it to your original payment.',
+  unable_to_serve: 'Staff could not complete this order. A manager will follow up. You have not been charged again.',
+};
+const issueChip = order => order.issue ? chip(issueLabels[order.issue.reason] ?? human(order.issue.reason), 'warning') : '';
+const statusWords = {
+  waiting: 'Awaiting bartender', preparing: 'Preparing your order', ready: 'Ready for pickup', served: 'Handed off', cancelled: 'Cancelled', held: 'On hold',
+};
+
+function paymentChip(order) {
+  const payment = order.payment.state;
+  const type = payment === 'capture_confirmed' ? 'success' : /unknown|failed|pending/.test(payment) ? 'warning' : '';
+  return chip(paymentLabels[payment] ?? human(payment), type);
+}
+
+const colorClass = order => { const color = clean(order.color); return ['blue', 'green', 'lilac', 'coral', 'white'].includes(color) ? color : 'neutral'; };
+
+function identity(order, className = '') {
+  const color = clean(order.color);
+  const known = colorClass(order);
+  return `<div class="identity c-${known} ${className}" aria-label="${escape(`${order.color} ${order.number}, ${order.word}`)}"><span>${escape(human(color))}</span><strong>${escape(order.number)}</strong><span>${escape(say(order.word))}</span></div>`;
+}
+
+// The bartender asks "what's the last name on the order?", so the last name leads.
+function guestCard(order, extra = '') {
+  const [lead, second] = order.lastName ? [order.lastName, order.firstName] : [order.firstName || order.customerName, ''];
+  return `<div class="guest-card"><span class="guest-last">${escape(lead)}</span>${second ? `<span class="guest-first">${escape(second)}</span>` : ''}<p>${escape(say(order.color))} ${escape(order.number)}, ${escape(say(order.word))}${extra}</p></div>`;
+}
+
+function handoffHero(order, ready) {
+  const number = String(order.number);
+  const black = order.recognition === 'black';
+  return `<section class="pickup-hero is-handoff c-${colorClass(order)}${black ? ' is-black' : ''}" aria-label="Show this screen to collect your drinks">${black ? '<p class="black-mark">Rounds Black</p>' : ''}<p class="handoff-status">${ready ? 'Ready. Hold this up at the bar.' : 'Being made. Hold this up so the bartender can find you.'}</p><p class="handoff-color">${escape(say(order.color))}</p><p class="handoff-number${number.length > 2 ? ' long' : ''}">${escape(number)}</p><p class="handoff-word">${escape(say(order.word))}</p><p class="handoff-tip">Turn your screen brightness up.</p></section>`;
+}
+
+// Keep the phone awake while it is being used as a sign. Browsers drop the lock when the tab is hidden, so it is taken again on return.
+let wakeLock = null;
+let wakeRequest = null;
+async function syncWakeLock() {
+  const wanted = document.visibilityState === 'visible' && Boolean(document.querySelector('.pickup-hero.is-handoff'));
+  if (wanted && !wakeLock && !wakeRequest && navigator.wakeLock) {
+    wakeRequest = navigator.wakeLock.request('screen')
+      .then(lock => { wakeLock = lock; lock.addEventListener?.('release', () => { if (wakeLock === lock) wakeLock = null; }); })
+      .catch(() => { /* Not allowed here (battery saver, no permission): the screen still shows. */ })
+      .finally(() => { wakeRequest = null; });
+  } else if (!wanted && wakeLock) {
+    const lock = wakeLock;
+    wakeLock = null;
+    lock.release().catch(() => {});
+  }
+}
+
+function customerOrders() {
+  const ordered = [...state.orders].sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
+  const current = ordered.find(order => order.id === state.currentOrder) ?? ordered[0];
+  if (!current) return `<section class="panel orders-empty">${panelHeading('My orders')}${empty('No orders yet', 'Your pickup instructions and receipts appear here after checkout.')}</section>`;
+  const status = statusWords[current.fulfillment] ?? human(current.fulfillment);
+  const allowQr = !current.ownerId && current.payment.state === 'authorization_confirmed' && current.fulfillment === 'waiting';
+  let lead = 'Show this word, color, and number to the bartender at pickup.';
+  if (allowQr) lead = 'Your card is held, not charged, until the bartender starts your order.';
+  if (current.fulfillment === 'served') lead = current.confirmed ? 'You confirmed receipt of this order.' : 'The bartender marked your order as handed off.';
+  if (current.fulfillment === 'cancelled') lead = 'This order has been cancelled.';
+  if (current.fulfillment === 'held' || /unknown|pending|failed/.test(current.payment.state)) lead = 'Ask staff for an update. This order stays blocked while its payment state is unresolved.';
+  if (current.issue && current.fulfillment === 'held' && current.payment.state === 'capture_confirmed') lead = issueGuidance[current.issue.reason] ?? 'Staff paused this order. Ask a bartender for an update.';
+  if (['partially_refunded', 'fully_refunded'].includes(current.payment.state) && current.fulfillment !== 'served') lead = `This order was closed with a ${money(current.payment.refunded)} refund to your original payment. Ask staff if you have questions.`;
+  const ready = current.fulfillment === 'ready' && current.payment.state === 'capture_confirmed';
+  // Once the bartender has taken a paid order, the phone becomes a sign: the order colour edge to edge and the number huge.
+  const handoff = Boolean(current.ownerId) && current.payment.state === 'capture_confirmed' && ['preparing', 'ready'].includes(current.fulfillment) && !current.issue;
+  const availableQr = allowQr && state.online && !state.sessionExpired;
+  const qr = availableQr ? `<div class="qr-box" id="pickup-qr" data-order="${escape(current.id)}">${state.qrUrls.has(current.id)
+    ? `<img width="320" height="320" src="${escape(state.qrUrls.get(current.id))}" alt="Pickup QR for the bartender">`
+    : '<span>Loading pickup QR…</span>'}</div>` : '';
+  const actions = [
+    allowQr ? option('Cancel order', 'cancel-order', current.id, { className: 'btn btn-danger', disabled: prohibited() }) : '',
+    current.fulfillment === 'served' && !current.confirmed ? option('Confirm receipt', 'confirm-receipt', current.id, { className: 'btn btn-primary', disabled: prohibited() }) : '',
+  ].join('');
+  return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : ''}" aria-labelledby="pickup-title"><h2 id="pickup-title" class="sr-only">Order status</h2>${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}<div aria-label="${escape(`${current.color} ${current.number}, ${current.word}`)}" role="img"><p class="pickup-name">${escape(say(current.color))} ${escape(current.number)}</p><p class="pickup-word">${escape(say(current.word))}</p></div>${qr ? '<p class="pickup-fallback">QR code not working? Give the bartender this code and your last name.</p>' : ''}<div class="pickup-status"><strong>${escape(status)}</strong>${paymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</section>`}
+    <aside class="panel receipt">${panelHeading('Order details', chip(`#${String(current.number)}`))}<div class="panel-body stack"><p class="fine-print">${escape(timestamp(current.createdAt))}, Simulated transaction</p>${current.items.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${line.quantity} × ${money(line.unitPrice)}</span></div>`).join('')}${priceLines(current.money)}${current.payment.refunded ? `<div class="receipt-line"><strong>Confirmed refunds</strong><span>${money(current.payment.refunded)}</span></div>` : ''}</div></aside>
+    ${ordered.length > 1 ? `<section class="panel history">${panelHeading('Order history')}<div class="panel-body history-list">${ordered.map(order => option(`<strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><span>${escape(timestamp(order.createdAt))}, ${money(order.money.total)}</span>`, 'choose-order', order.id, { className: `history-button${order.id === current.id ? ' selected' : ''}`, pressed: order.id === current.id })).join('')}</div></section>` : ''}</div>`;
+}
+
+const qrLoading = new Set();
+async function loadQr() {
+  const box = $('#pickup-qr');
+  const id = box?.dataset.order;
+  if (!id || state.qrUrls.has(id) || qrLoading.has(id)) return;
+  const token = state.session?.token;
+  if (!token) return;
+  qrLoading.add(id);
+  try {
+    const image = await request(`/orders/${encodeURIComponent(id)}/qr`, { format: 'blob', token });
+    if (state.session?.token !== token) return;
+    const url = URL.createObjectURL(image);
+    state.qrUrls.set(id, url);
+    const target = $('#pickup-qr');
+    if (target?.dataset.order === id) target.innerHTML = `<img width="320" height="320" src="${escape(url)}" alt="Pickup QR for the bartender">`;
+  } catch {
+    const target = $('#pickup-qr');
+    if (target?.dataset.order === id) target.textContent = 'QR unavailable. Show the order word, color, and number.';
+  } finally {
+    qrLoading.delete(id);
+  }
+}
+
+function metric(label, value, accent = '') {
+  return `<div class="metric${accent ? ` metric-${accent}` : ''}"><span>${label}</span><strong>${escape(value)}</strong></div>`;
+}
+
+function bartenderWorkspace() {
+  const mine = state.orders.filter(order => order.ownerId === state.session?.actor.id && !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
+  const captured = mine.filter(order => order.payment.state === 'capture_confirmed' && ['preparing', 'ready'].includes(order.fulfillment));
+  const held = mine.filter(order => !captured.includes(order));
+  const remaining = captured.flatMap(order => order.items).filter(item => !item.prepared).reduce((sum, item) => sum + item.quantity, 0);
+  const ready = captured.filter(order => order.fulfillment === 'ready').length;
+  const metrics = metric('Orders in my queue', captured.length) + metric('Drinks to prepare', remaining) + metric('Ready for handoff', ready, 'lime');
+  const tabs = subnav([
+    [`${icon('orders')} By order`, 'bar-view', 'tickets', state.barView === 'tickets'],
+    [`${icon('cocktail')} By drink`, 'bar-view', 'drinks', state.barView === 'drinks'],
+  ], 'Production views');
+  const staffSwitch = `<div class="station-switch" aria-label="Demo bartender">${['bartender-a', 'bartender-b'].map(id => option(escape(staffName(id)), 'staff', id, { className: `category${state.staff === id ? ' selected' : ''}`, disabled: state.busy, pressed: state.staff === id })).join('')}</div>`;
+  return `<h1 class="sr-only">Service board</h1>
+    <div class="workspace-heading"><div><h2>${escape(staffName(state.staff))}’s queue</h2><p>Orders assigned to this station</p></div>${staffSwitch}</div>
+    <div class="metric-grid bartender-metrics">${metrics}</div>
+    <div class="service-layout${captured.length || held.length ? ' has-queue' : ''}"><section class="panel production">${panelHeading('Production', chip(count(captured.length, 'order')))}${tabs}<div class="panel-body stack">${state.barView === 'drinks' ? groupedDrinks(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.', 'board')}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}</div></section>${claimPanel()}</div>`;
+}
+
+function resumable(order) {
+  return Boolean(order.issue) && order.fulfillment === 'held' && order.payment.state === 'capture_confirmed';
+}
+
+function heldRow(order) {
+  const detail = order.issue ? `Reported ${timestamp(order.issue.reportedAt)}, ${statusWords.held}` : statusWords[order.fulfillment] ?? human(order.fulfillment);
+  const actions = resumable(order) ? `<div class="button-row">${option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() })}${option('Resume', 'resume', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited(), ariaLabel: `Resume order ${order.word} ${order.number}` })}</div>` : '';
+  return `<div class="list-row held-row"><div><strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><p>${escape(detail)}</p><div class="chip-row">${paymentChip(order)}${issueChip(order)}</div></div>${actions}</div>`;
+}
+
+function waitingOrders() {
+  return state.orders.filter(order => !order.ownerId && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting');
+}
+
+function claimPanel() {
+  const scannerSupported = Boolean(window.BarcodeDetector && navigator.mediaDevices?.getUserMedia);
+  const scanner = scannerSupported
+    ? option(`${icon('scan')} Scan pickup QR`, 'scan', '', { className: 'btn wide', disabled: prohibited() })
+    : '';
+  const demo = `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><div class="scanner-view" aria-hidden="true"><span class="scanner-frame"></span><span class="scanner-line"></span></div><div class="scanner-copy"><p class="scanner-title">Demo scanner</p><p class="fine-print">Stands in for the bar tablet’s camera. It reads the pickup QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-small', disabled: prohibited() })}<p class="fine-print" id="demo-scan-note" role="status"></p></div></section>`;
+  const scanned = state.scanToken ? `<p class="inline-success">Pickup QR detected. Select the order that matches the guest’s word and number.</p>${option('Use manual matching', 'clear-scan', '', { className: 'btn btn-small' })}` : '';
+  return `<aside class="panel claim" aria-label="Find an order">${panelHeading(`${icon('scan')} Find an order`, chip(count(waitingOrders().length, 'waiting order')))}<div class="panel-body stack">${demo}${scanner}${scanned}<div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by word, color, number or last name" placeholder="Code or last name" autocomplete="off"></div><div id="waiting-orders" class="waiting-orders">${claimRows()}</div></div></aside>`;
+}
+
+function claimRows() {
+  const search = clean(state.lookup);
+  const words = search.split(/\s+/u).filter(Boolean);
+  const matches = waitingOrders().filter(order => words.every(word => clean(`${order.word} ${order.color} ${order.number} ${order.customerName}`).includes(word)));
+  if (!matches.length) return empty(search ? 'No matching orders' : 'No orders waiting', search ? 'Check the code or last name with the guest.' : 'Authorized orders appear here when guests check out.', 'scan');
+  return matches.map(order => `<div class="claim-row">${identity(order)}${guestCard(order, `, ${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${option('Review', 'claim', order.id, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Review order ${order.word} ${order.number}` })}</div>`).join('');
+}
+
+function ticket(order) {
+  const ready = order.fulfillment === 'ready';
+  const prepared = order.items.filter(line => line.prepared).length;
+  return `<article class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))}, ${escape(timestamp(order.createdAt))}</p></div>${chip(ready ? 'Ready' : `${prepared}/${order.items.length} prepared`, ready ? 'success' : '')}</div>
+    <div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div><div class="button-row ticket-actions">${option('Report issue', 'issue', order.id, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Report issue for order ${order.word} ${order.number}` })}${option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() })}${option('Handoff', 'serve', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited() || !ready || !order.items.every(line => line.prepared) })}</div></article>`;
+}
+
+function lineTask(order, line) {
+  return `<div class="prep-row"><div><strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div>${option(line.prepared ? `${icon('check')} Prepared` : 'Mark prepared', 'prepare', `${order.id}/${line.id}`, { className: `btn btn-small${line.prepared ? ' btn-done' : ''}`, disabled: prohibited(), pressed: line.prepared, ariaLabel: `${line.prepared ? 'Undo preparation of' : 'Mark prepared'} ${line.name} for order ${order.word} ${order.number}` })}</div>`;
+}
+
+function groupedDrinks(orders) {
+  const groups = new Map();
+  for (const order of orders) {
+    for (const line of order.items) {
+      if (line.prepared) continue;
+      const key = JSON.stringify([line.itemId, line.modifier]);
+      if (!groups.has(key)) groups.set(key, { name: line.name, modifier: line.modifier, lines: [] });
+      groups.get(key).lines.push({ order, line });
+    }
+  }
+  const list = [...groups.values()].map(group => `<article class="ticket"><div class="drink-group-head"><span class="item-icon">${icon('cocktail')}</span><div><h3>${escape(group.name)}</h3>${group.modifier ? `<p>${escape(group.modifier)}</p>` : ''}</div>${chip(count(group.lines.reduce((sum, { line }) => sum + line.quantity, 0), 'drink'))}</div>
+    ${group.lines.map(({ order, line }) => `<div class="prep-row"><span>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</span>${option('Mark prepared', 'prepare', `${order.id}/${line.id}`, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Mark ${line.name} prepared for order ${order.word} ${order.number}` })}</div>`).join('')}</article>`).join('');
+  const ready = orders.filter(order => order.fulfillment === 'ready');
+  return `${list || empty('No drinks to prepare', 'Ready orders remain visible for handoff.', 'cocktail')}${ready.length ? `<section class="held-queue"><h3>Ready for handoff</h3>${ready.map(ticket).join('')}</section>` : ''}`;
+}
+
+function managerWorkspace() {
+  const overview = state.managerView === 'overview';
+  const activity = state.managerView === 'activity';
+  const menuView = state.managerView === 'menu';
+  const closeoutView = state.managerView === 'closeout';
+  const dashboard = state.dashboard;
+  const metrics = dashboard?.metrics;
+  const tabs = subnav([
+    [`${icon('settings')} Overview`, 'manager-view', 'overview', overview],
+    [`${icon('check')} Close out`, 'manager-view', 'closeout', closeoutView],
+    [`${icon('orders')} Orders & refunds`, 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView],
+    [`${icon('cocktail')} Menu availability`, 'manager-view', 'menu', menuView],
+    [`${icon('board')} Sync & event log`, 'manager-view', 'activity', activity],
+  ], 'Manager views');
+  const metricGrid = metrics && overview ? `<div class="metric-grid manager-metrics">${metric('Orders', metrics.orders)}${metric('Charged', money(metrics.captured), 'lime')}${metric('Refunded', money(metrics.refunded))}${metric('Waiting for POS', metrics.pendingPos, metrics.pendingPos ? 'amber' : '')}${metric('Payments to check', metrics.uncertainPayments, metrics.uncertainPayments ? 'amber' : '')}${metric('Books', metrics.ledgerBalance ? money(metrics.ledgerBalance) : 'Balanced', metrics.ledgerBalance ? 'amber' : '')}</div>` : '';
+  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : refundPanel();
+  return `<h1 class="sr-only">Venue operations</h1>${tabs}${metricGrid}${panel}`;
+}
+
+function controlsPanel() {
+  if (!state.config) return `<section class="panel">${panelHeading('Service controls')}${empty('Controls unavailable', 'Connect to the local server to load venue settings.', 'settings')}</section>`;
+  const toggle = ([key, label, detail]) => `<div class="control-row"><div><strong>${label}</strong><p>${detail}</p></div><button type="button" class="switch" role="switch" aria-label="${label}" aria-checked="${Boolean(state.config[key])}" data-action="config-toggle" data-value="${key}"${prohibited() ? ' disabled' : ''}><span></span></button></div>`;
+  const service = [
+    ['paused', 'Pause new orders', 'Already claimed orders can finish service. New claims are paused.'],
+    ['rushMode', 'Rush mode', 'Show a rush notice in the customer menu.'],
+  ];
+  const rehearsal = [
+    ['posOffline', 'Simulate POS outage', 'Keep POS work in the durable sync queue.'],
+    ['captureFailure', 'Fail next capture', 'Trigger one simulated capture failure.'],
+  ];
+  const tools = `<details class="rehearsal"><summary>Rehearsal tools <span class="chip">Simulation only</span></summary><div class="stack">${rehearsal.map(toggle).join('')}</div></details>`;
+  return `<section class="panel">${panelHeading('Service controls')}<div class="panel-body stack">${service.map(toggle).join('')}${tools}
+    <form id="capacity-form" class="capacity-form"><label for="capacity">Queue capacity, estimated seconds</label><div><input id="capacity" name="seconds" type="number" inputmode="numeric" min="30" max="600" value="${escape(state.config.capacitySeconds)}" required${prohibited() ? ' disabled' : ''}><button class="btn"${prohibited() ? ' disabled' : ''}>Save</button></div></form>${settingsForm()}</div></section>`;
+}
+
+function availabilityPanel() {
+  if (!state.menu.length) return `<section class="panel">${panelHeading('Menu availability')}${empty('Menu unavailable', 'Connect to the local server to load the menu.', 'cocktail')}</section>`;
+  const off = state.menu.filter(item => !item.available).length;
+  const rows = [...state.menu].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name)).map(item => `<div class="control-row"><div><strong>${escape(item.name)}</strong><p>${escape(item.category)}, ${money(item.price)}</p></div><button type="button" class="switch" role="switch" aria-label="${escape(`${item.name} available`)}" aria-checked="${Boolean(item.available)}" data-action="item-toggle" data-value="${escape(item.id)}"${prohibited() ? ' disabled' : ''}><span></span></button></div>`).join('');
+  return `<section class="panel">${panelHeading('Menu availability', chip(off ? `${off} unavailable` : 'All available', off ? 'warning' : ''))}<div class="panel-body stack"><p class="fine-print">Turning a drink off blocks new checkouts for it. Orders already authorized keep their items; bartenders see a warning when they review them.</p><div class="availability-list">${rows}</div></div></section>`;
+}
+
+function integrationPanel(dashboard) {
+  const integrations = dashboard?.integrations ?? [];
+  const reconciliation = dashboard?.reconciliation ?? [];
+  return `<section class="panel">${panelHeading('Integrations & reconciliation')}<div class="panel-body stack">
+    ${integrations.length ? integrations.map(item => `<div class="list-row"><div><strong>${escape(item.name)}</strong><p>${escape(item.detail)}</p></div>${chip(human(item.state))}</div>`).join('') : '<p class="fine-print">Integration status is unavailable.</p>'}
+    <div class="reconcile-action"><p>Compare simulator records with the local ledger and review unresolved operations.</p>${option('Run reconciliation', 'reconcile', '', { className: 'btn btn-primary', disabled: prohibited() })}</div>
+    ${reconciliation.length ? `<div class="stack issues">${reconciliation.map(issue => `<div class="issue"><div>${chip(human(issue.severity ?? 'Review'), 'warning')}<strong>${escape(human(issue.code))}</strong></div><p>${escape(issue.message)}</p>${issue.orderId ? `<p class="id-text">${escape(issue.orderId)}</p>` : ''}</div>`).join('')}</div>` : '<p class="fine-print">Settlement remains unverified.</p>'}</div></section>`;
+}
+
+function refundPanel() {
+  if (!state.orders.length) return `<section class="panel">${panelHeading('Venue orders')}${empty('No venue orders', 'Orders appear here after customers authorize them.')}</section>`;
+  const orders = [...state.orders].sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
+  return `<section class="panel">${panelHeading('Venue orders', chip(count(orders.length, 'order')))}<div class="panel-body manager-orders">${orders.map(order => {
+    const payment = order.payment.state;
+    const refundable = ['capture_confirmed', 'partially_refunded'].includes(payment) && order.money.total > (order.payment.refunded ?? 0);
+    const pending = state.refunds[order.id];
+    const cancelable = payment === 'authorization_confirmed' && !order.ownerId && order.fulfillment === 'waiting';
+    const transferable = order.ownerId && payment === 'capture_confirmed' && (['preparing', 'ready'].includes(order.fulfillment) || resumable(order));
+    const actions = [cancelable ? option('Cancel', 'cancel-order', order.id, { className: 'btn btn-small btn-danger', disabled: prohibited() }) : '', transferable ? option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() }) : '',
+      resumable(order) ? option('Resume', 'resume', order.id, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Resume order ${order.word} ${order.number}` }) : '',
+      pending || refundable ? option(pending ? 'Retry refund' : 'Refund', 'refund', order.id, { className: 'btn btn-small', disabled: prohibited() || !state.durable }) : ''].join('');
+    return `<article class="manager-order">${identity(order)}<div class="manager-order-info"><h3>${escape(order.customerName)}, ${escape(say(order.word))}</h3><p>${escape(timestamp(order.createdAt))}, ${escape(staffName(order.ownerId) ?? 'Unassigned')}</p><div class="chip-row">${paymentChip(order)}${chip(human(order.fulfillment))}${issueChip(order)}${chip(`POS ${human(order.pos.state).toLowerCase()}`)}</div></div>
+      <div class="manager-order-actions"><strong>${money(order.money.total)}</strong>${order.payment.refunded ? `<p>${money(order.payment.refunded)} refunded</p>` : ''}${actions ? `<div class="button-row">${actions}</div>` : ''}</div></article>`;
+  }).join('')}</div></section>`;
+}
+
+function syncPanel(dashboard) {
+  const outbox = dashboard?.outbox ?? [];
+  const events = dashboard?.events ?? [];
+  return `<div class="manager-layout"><section class="panel">${panelHeading('POS sync queue', chip(count(outbox.length, 'record')))}<div class="panel-body stack"><div class="button-row">${option('Run sync', 'sync', '', { className: 'btn btn-primary', disabled: prohibited() })}</div>
+    ${outbox.length ? `<div class="scroll-list">${outbox.map(entry => `<div class="list-row"><div><strong>${escape(human(entry.type))}</strong><p>${count(entry.attempts ?? 0, 'attempt')}, ${escape(timestamp(entry.lastAttemptAt ?? entry.createdAt))}</p>${entry.lastError ? `<p class="inline-warning">${escape(entry.lastError)}</p>` : ''}${entry.orderId ? `<p class="id-text">${escape(entry.orderId)}</p>` : ''}</div>${chip(human(entry.state), /blocked|retry|failed/.test(entry.state) ? 'warning' : '')}</div>`).join('')}</div>` : empty('No sync records', 'Captured orders create POS records for the local simulator.', 'board')}</div></section>
+    <section class="panel">${panelHeading('Event log', chip(count(events.length, 'event')))}<div class="panel-body">${events.length ? `<div class="scroll-list">${events.map(event => `<div class="list-row"><div><strong>${escape(human(event.type))}</strong><p>${escape(event.actorId ? staffName(event.actorId) : 'System')}, ${escape(timestamp(event.createdAt))}</p>${event.orderId ? `<p class="id-text">${escape(event.orderId)}</p>` : ''}</div>${event.version === undefined || event.version === null ? '' : chip(`v${event.version}`)}</div>`).join('')}</div>` : empty('No events yet', 'Order and venue changes will appear here.', 'orders')}</div></section></div>`;
+}
+
+// Toast menu source and nightly close-out (manager only). Live data; nothing here is cached for offline use.
+const routeLabels = { simulator: 'Simulator', toast_closeout: 'Toast nightly close-out' };
+const blockedLabels = {
+  hidden_on_pos: 'Hidden from the Toast register, so it can’t be rung in at close-out',
+  variable_price: 'Price varies by size or is entered at the register', time_based_price: 'Happy-hour or time-based price',
+  required_modifiers: 'Needs a required modifier choice', priced_modifiers: 'Has modifiers that change the price', tax_rate_differs: 'Uses a different tax rate',
+};
+const closeoutStateLabels = { draft: 'Superseded', issued: 'Issued', entered: 'Entered', verified: 'Verified', discrepancy: 'Discrepancy', waived: 'Waived' };
+const simulatedEntries = [['none', 'Correct entry'], ['wrong_quantity', 'Wrong quantity'], ['missing_item', 'Missing item'], ['wrong_tip', 'Wrong tip'], ['duplicate', 'Entered twice'], ['next_day', 'Entered next day']];
+const findingLabels = {
+  not_found: 'Check not found', voided_check: 'Check voided', entered_on_wrong_date: 'Wrong business date', duplicate_check: 'Entered twice',
+  missing_item: 'Missing item', quantity_mismatch: 'Wrong quantity', price_mismatch: 'Wrong price', unexpected_item: 'Extra item',
+  amount_mismatch: 'Amount differs', tip_mismatch: 'Wrong tip',
+};
+const checkErrors = {
+  toast_credentials: 'Toast refused the credentials or scope', toast_rate_limit: 'Toast rate limit reached', toast_outcome_unknown: 'Toast did not respond',
+  toast_rejected: 'Toast rejected the request', toast_schema: 'Toast sent an unreadable response', toast_unavailable: 'No Toast connection is set up',
+  payment_type_missing: 'No Rounds payment type ID is set',
+};
+const frozenStates = new Set(['entered', 'verified', 'discrepancy', 'waived']);
+
+let extrasVersion = 0;
+async function loadExtras({ redraw = true } = {}) {
+  if (state.session?.actor.role !== 'manager' || !['menu', 'closeout'].includes(state.managerView) || !navigator.onLine) return;
+  const version = ++extrasVersion;
+  const workspace = workspaceVersion;
+  try {
+    const changes = {};
+    if (!state.bridge) changes.bridge = await request('/bridge/status');
+    if (state.managerView === 'menu') changes.menuSource = await request('/menu/source');
+    if (state.managerView === 'closeout') {
+      const list = await request('/closeouts');
+      const date = state.closeoutDate || list.businessDate;
+      changes.closeouts = list;
+      changes.closeoutDate = date;
+      changes.closeoutDraft = await request(`/closeouts/draft/${date}`);
+    }
+    if (version !== extrasVersion || workspace !== workspaceVersion) return;
+    const changed = Object.keys(changes).some(key => JSON.stringify(state[key]) !== JSON.stringify(changes[key]));
+    Object.assign(state, changes);
+    if (changed && redraw && !state.busy) render();
+  } catch (error) {
+    if (version !== extrasVersion) return;
+    if (error.status === 401) state.sessionExpired = true;
+    if (redraw) toast(error.message, 'warning');
+  }
+}
+
+function extraAction(path, body, success, after) {
+  return perform(async () => {
+    const result = await request(`/${path}`, { method: 'POST', body });
+    if (Array.isArray(result)) {
+      state.menu = result;
+      await write('catalog', { items: result, config: state.config, mode: 'simulation' });
+    }
+    after?.(result);
+    await loadExtras({ redraw: false });
+    return result;
+  }, success);
+}
+
+function settingsForm() {
+  const config = state.config;
+  const off = prohibited() ? ' disabled' : '';
+  const routes = Object.entries(routeLabels).map(([value, label]) => `<option value="${value}"${config.posRoute === value ? ' selected' : ''}>${label}</option>`).join('');
+  return `<form id="settings-form" class="settings-form stack">
+    <div class="field"><label for="pos-route">POS route</label><select id="pos-route" name="posRoute"${off}>${routes}</select></div>
+    <div class="field"><label for="tax-rate">Tax rate (%)</label><input id="tax-rate" name="taxRate" type="number" inputmode="decimal" min="0" max="25" step="0.01" value="${escape((config.taxBps ?? 0) / 100)}" required${off}></div>
+    <div class="field"><label for="payment-type">Rounds payment type ID</label><input id="payment-type" name="roundsPaymentGuid" type="text" autocomplete="off" spellcheck="false" placeholder="Set by the Toast menu import" value="${escape(config.roundsPaymentGuid ?? '')}"${off}></div>
+    <p class="fine-print">Switching to the Toast close-out needs an empty bar: no open rounds and no sales yet tonight.</p>
+    <button class="btn"${off}>Save settings</button></form>`;
+}
+
+function menuSourcePanel() {
+  const source = state.menuSource;
+  if (!source) return `<section class="panel">${panelHeading('Menu source')}<div class="empty loading" role="status">Loading the menu source…</div></section>`;
+  const toastMenu = source.source === 'toast';
+  const pending = source.pendingImport;
+  const off = prohibited();
+  const diff = pending?.diff;
+  const review = diff ? `<div class="import-review stack"><h3>Review the Toast import</h3><div class="chip-row">${chip(`${diff.added.length} added`)}${chip(`${diff.changed.length} changed`)}${chip(`${diff.removed.length} removed`, diff.removed.length ? 'warning' : '')}${chip(`${diff.blocked.length} blocked`, diff.blocked.length ? 'warning' : '')}</div>
+    <ul class="diff-list">${[
+      ...diff.added.map(item => `<li><strong>Added</strong> ${escape(item.name)}, ${item.price === null ? 'no fixed price' : money(item.price)}</li>`),
+      ...diff.changed.map(item => `<li><strong>Changed</strong> ${escape(item.name)}: ${escape(item.field)} ${escape(item.field === 'price' && Number.isInteger(item.from) ? money(item.from) : item.from ?? '—')} → ${escape(item.field === 'price' && Number.isInteger(item.to) ? money(item.to) : item.to ?? '—')}</li>`),
+      ...diff.removed.map(item => `<li><strong>Removed</strong> ${escape(item.name)}</li>`),
+      ...diff.blocked.map(item => `<li><strong>Blocked</strong> ${escape(item.name)}: ${escape(blockedLabels[item.reason] ?? human(item.reason))}</li>`),
+    ].join('')}</ul><p class="fine-print">Publishing replaces the Rounds menu with Toast’s names and prices. New items start switched off; turn on the drinks Rounds should sell.</p>
+    <div class="button-row">${option('Publish menu changes', 'publish-import', pending.id, { className: 'btn btn-primary', disabled: off })}</div></div>` : '';
+  const items = toastMenu ? `<div class="search-field">${icon('search')}<input id="source-search" type="search" value="${escape(state.sourceSearch)}" placeholder="Find a Toast item" aria-label="Find a Toast item" autocomplete="off"></div><div class="availability-list" id="source-items">${sourceRows()}</div>` : '';
+  return `<section class="panel">${panelHeading('Menu source', chip(toastMenu ? 'Toast menu' : 'Prototype menu', toastMenu ? 'success' : ''))}<div class="panel-body stack">
+    <p class="fine-print">Last import ${escape(timestamp(source.lastImportAt))}, Last published ${escape(timestamp(source.lastPublishedAt))}. Rounds only reads the Toast menu; it never changes Toast.</p>
+    <div class="button-row">${option('Import from Toast', 'import-menu', '', { className: `btn${pending ? '' : ' btn-primary'}`, disabled: off })}</div>${review}${items}</div></section>`;
+}
+
+function sourceRows() {
+  const source = state.menuSource;
+  const off = prohibited();
+  const words = clean(state.sourceSearch).split(/\s+/u).filter(Boolean);
+  const matches = source.items.filter(item => words.every(word => clean(`${item.name} ${item.category}`).includes(word)));
+  if (!matches.length) return empty('No matching items', 'Try another name or group.', 'search');
+  return `${matches.map(item => {
+    const blocked = item.blockedReason || item.price === null;
+    const reason = item.blockedReason ? blockedLabels[item.blockedReason] ?? human(item.blockedReason) : 'No fixed price';
+    return `<div class="control-row"><div><strong>${escape(item.name)}</strong><p>${escape(item.category)}, ${item.price === null ? 'no fixed price' : money(item.price)}</p>${blocked ? `<p class="inline-warning">${escape(reason)}</p>` : ''}</div><button type="button" class="switch" role="switch" aria-label="${escape(`${item.name} offered in Rounds`)}" aria-checked="${Boolean(item.enabled)}" data-action="item-enable" data-value="${escape(item.itemId)}"${off || blocked ? ' disabled' : ''}><span></span></button></div>`;
+  }).join('')}`;
+}
+
+const totalRow = (label, value) => `<div class="receipt-line"><span>${label}</span><strong>${value}</strong></div>`;
+
+function sheetView(sheet) {
+  if (sheet.empty && !sheet.refunds.length) return empty('Nothing to ring in', 'No Rounds sales on the Toast close-out route are waiting for this business date.', 'orders');
+  const groups = new Map();
+  for (const line of sheet.lines) {
+    const key = [line.menu, line.group].filter(Boolean).join(', ') || 'Other';
+    groups.set(key, [...(groups.get(key) ?? []), line]);
+  }
+  const lines = [...groups].map(([group, rows]) => `<div class="sheet-group"><h4>${escape(group)}</h4>${rows.map(line => `<div class="sheet-line"><span class="sheet-qty">×${line.quantity}</span><span class="sheet-name">${escape(line.name)}</span><span class="sheet-price">${money(line.unitPrice)} each</span></div>`).join('')}</div>`).join('');
+  const tips = Object.entries(sheet.tipsByBartender).filter(([, cents]) => cents).map(([id, cents]) => totalRow(escape(staffName(id) ?? id), money(cents))).join('');
+  const refunds = sheet.refunds.map(refund => totalRow(`Refund for ${escape(refund.businessDate)}`, `−${money(refund.amount)}`)).join('');
+  const carried = sheet.carriedForward.map(item => `<li>${item.kind === 'refund' ? 'Refund' : 'Sale'} from ${escape(item.businessDate)} <span class="id-text">${escape(item.orderId)}</span></li>`).join('');
+  return `<div class="sheet stack">${lines}
+    <div class="price-lines">${totalRow('Subtotal', money(sheet.subtotal))}${totalRow(`Tax at ${escape(sheet.taxBps / 100)}%`, money(sheet.expectedTax))}${totalRow('Tips', money(sheet.tips))}${totalRow('Orders', String(sheet.orderCount))}</div>
+    ${tips ? `<div class="stack"><h4>Tips by bartender</h4><div class="price-lines">${tips}</div></div>` : ''}
+    ${sheet.excludedCustomerFees ? `<p class="fine-print">Rounds service fees of ${money(sheet.excludedCustomerFees)} stay out of Toast.</p>` : ''}
+    ${sheet.excludedOrders.length ? `<p class="fine-print">${count(sheet.excludedOrders.length, 'order')} fully refunded tonight ${sheet.excludedOrders.length === 1 ? 'is' : 'are'} left off the sheet.</p>` : ''}
+    ${refunds ? `<div class="stack"><h4>Refunds — not entered in Toast</h4><p class="fine-print">Listed for the accountant. Do not refund these in Toast.</p><div class="price-lines">${refunds}</div></div>` : ''}
+    ${carried ? `<div class="stack"><h4>Carried forward from earlier nights</h4><ul class="carried-list">${carried}</ul></div>` : ''}</div>`;
+}
+
+function closeoutPanel() {
+  const list = state.closeouts;
+  const draft = state.closeoutDraft;
+  if (!list || !draft) return `<section class="panel">${panelHeading('Close out')}<div class="empty loading" role="status">Loading the close-out…</div></section>`;
+  const date = state.closeoutDate;
+  const current = list.closeouts.find(row => row.businessDate === date);
+  const live = current && current.state !== 'draft' ? current : null;
+  const sheet = live ? live.sheet : draft;
+  const off = prohibited();
+  const simulated = state.bridge?.toastMode === 'simulated';
+  const modeChip = chip(simulated ? 'Simulated Toast' : 'Live Toast read', simulated ? 'warning' : '');
+  const stateChip = live ? chip(closeoutStateLabels[live.state] ?? human(live.state), { verified: 'success', discrepancy: 'warning', waived: 'warning' }[live.state] ?? '') : '';
+  const frozen = live && frozenStates.has(live.state);
+  const blockers = !frozen && draft.blockers.length ? `<div class="notice warning"><div><strong>Resolve uncertain payments first</strong><ul class="blocker-list">${draft.blockers.map(blocker => `<li>${escape(blocker.word)}, ${escape(human(blocker.reason))}, ${escape(blocker.businessDate)}</li>`).join('')}</ul></div></div>` : '';
+  const canIssue = !frozen && !draft.blockers.length && date <= list.businessDate;
+  const issued = live?.state === 'issued';
+  const checkable = live && ['entered', 'discrepancy'].includes(live.state);
+  const entries = simulatedEntries.map(([value, label]) => `<option value="${value}"${state.simulatedEntry === value ? ' selected' : ''}>${label}</option>`).join('');
+  const simulator = simulated ? `<div class="simulated-entry"><label for="simulated-entry">Simulated entry</label><div class="button-row"><select id="simulated-entry">${entries}</select>${option('Enter in simulated Toast', 'simulate-entry', live?.id ?? '', { className: 'btn', disabled: off || !live || live.state === 'waived' || live.state === 'verified' })}</div><p class="fine-print">Stands in for a person ringing the sheet into Toast, with an optional mistake to rehearse.</p></div>` : '';
+  const findings = live?.findings?.length ? `<ul class="findings">${live.findings.map(item => `<li><strong>${escape(findingLabels[item.code] ?? human(item.code))}.</strong> ${escape(item.message)}</li>`).join('')}</ul>` : '';
+  const status = live?.state === 'verified' ? `<p class="inline-success">Toast matches the sheet. Checked ${escape(timestamp(live.verifiedAt))}.</p>`
+    : live?.state === 'waived' ? `<p class="inline-warning">Waived: ${escape(live.waiveReason)}</p>`
+    : live?.lastError ? `<p class="inline-warning">Couldn’t check Toast at ${escape(timestamp(live.lastError.at))}: ${escape(checkErrors[live.lastError.code] ?? human(live.lastError.code))}. Rounds keeps trying every few minutes; Verify now retries immediately.</p>`
+    : live?.lastCheckedAt ? `<p class="fine-print">Last checked ${escape(timestamp(live.lastCheckedAt))}. Rounds re-checks entered nights every few minutes.</p>` : '';
+  return `<section class="panel closeout">${panelHeading('Close out', `<div class="chip-row">${modeChip}${stateChip}</div>`)}<div class="panel-body stack">
+    <form id="closeout-date-form" class="closeout-date"><label for="closeout-date">Business date</label><input id="closeout-date" type="date" value="${escape(date)}" max="${escape(list.businessDate)}" required></form>
+    <ol class="closeout-steps">
+      <li class="closeout-step"><h3><span class="step-number">1</span>Review the sheet</h3>${blockers}${sheetView(sheet)}<div class="button-row">${option('Issue close-out', 'issue-closeout', date, { className: `btn${live ? '' : ' btn-primary'}`, disabled: off || !canIssue })}</div>${live ? `<p class="fine-print">Revision ${escape(live.revision)} issued ${escape(timestamp(live.createdAt))}. ${frozen ? 'This night is frozen; later changes go on the current night’s sheet.' : 'Issuing again replaces it.'}</p>` : ''}</li>
+      <li class="closeout-step"><h3><span class="step-number">2</span>Ring it into Toast</h3>${sheet.empty && !sheet.refunds.length ? '<p class="fine-print">Nothing to ring in tonight. Mark it entered so the night counts as closed; Rounds still checks Toast for stray Rounds checks.</p>' : `<p class="fine-print">Before Toast’s own close: open one check on this business date, ring each line at the sheet price (set the price in Toast if it differs), add the tax and tip shown, and pay it with the Other payment type “Rounds”.</p>`}${simulator}<div class="button-row">${option('Mark entered in Toast', 'mark-entered', live?.id ?? '', { className: `btn${issued ? ' btn-primary' : ''}`, disabled: off || !issued })}</div></li>
+      <li class="closeout-step"><h3><span class="step-number">3</span>Verify</h3>${status}${findings}<div class="button-row">${option('Verify now', 'verify-closeout', live?.id ?? '', { className: `btn${checkable ? ' btn-primary' : ''}`, disabled: off || !checkable })}${option('Waive…', 'waive-closeout', live?.id ?? '', { className: 'btn btn-quiet', disabled: off || !checkable })}</div></li>
+    </ol></div></section>`;
+}
+
+function liveCloseout(id) {
+  return state.closeouts?.closeouts.find(row => row.id === id);
+}
+
+function confirmEntered(id) {
+  const closeout = liveCloseout(id);
+  if (!closeout || prohibited()) return;
+  openDialog('Mark entered in Toast', `<form class="stack"><p>Confirm the ${escape(closeout.businessDate)} sheet is rung into Toast and paid with the Rounds payment type.</p><p class="fine-print">This freezes the night. Sales that arrive later go on the current night’s sheet.</p><button class="btn btn-primary">Mark entered</button></form>`, () => {
+    dialog.close();
+    return extraAction(`closeouts/${closeout.id}/entered`, { revision: closeout.revision }, 'Close-out marked entered. Verify once Toast shows the check.');
+  });
+}
+
+function waiveCloseout(id) {
+  const closeout = liveCloseout(id);
+  if (!closeout || prohibited()) return;
+  openDialog('Waive close-out', `<form class="stack"><p>Accept the ${escape(closeout.businessDate)} close-out with its open findings. The reason is kept in the event log.</p><label for="waive-reason">Reason</label><textarea id="waive-reason" name="reason" minlength="10" maxlength="500" rows="3" required></textarea><button class="btn btn-danger">Waive close-out</button></form>`, form => {
+    dialog.close();
+    return extraAction(`closeouts/${closeout.id}/waive`, { revision: closeout.revision, reason: String(form.get('reason') ?? '') }, 'Close-out waived.');
+  });
+}
+
+async function saveOrder(order) {
+  if (!order?.id || !order?.payment) return;
+  const actor = state.session.actor;
+  state.orders = [order, ...state.orders.filter(previous => previous.id !== order.id)];
+  await update(accountKey('orders', actor), previous => {
+    const orders = previous ?? [];
+    const current = orders.find(entry => entry.id === order.id);
+    if (current && current.version > order.version) return orders;
+    return [order, ...orders.filter(entry => entry.id !== order.id)];
+  });
+}
+
+async function perform(work, success) {
+  if (prohibited()) return;
+  state.busy = true;
+  render();
+  try {
+    const result = await work();
+    const message = typeof success === 'function' ? success(result) : success;
+    if (message) toast(message);
+  } catch (error) {
+    if (error.status === 0 || error.status >= 500) setConnection(false);
+    if (error.status === 401) state.sessionExpired = true;
+    toast(error.message, 'warning');
+  } finally {
+    state.busy = false;
+    render();
+    refresh();
+  }
+}
+
+async function mutateBasket(change, { redraw = true } = {}) {
+  if (prohibited() || state.basket.pending) return;
+  const session = state.session;
+  try {
+    const basket = await update(accountKey('basket', session.actor), previous => {
+      const current = normalizedBasket(previous);
+      if (current.pending) return current;
+      return change(current);
+    });
+    if (state.session === session) {
+      state.basket = basket;
+      if (redraw || basket.pending) render();
+    }
+  } catch (error) { toast(error.message, 'warning'); }
+}
+
+function addItem(id) {
+  const item = state.menu.find(entry => entry.id === id);
+  if (!item?.available || state.config?.paused || prohibited() || state.basket.pending) return;
+  const add = modifier => mutateBasket(basket => {
+    const existing = basket.items.find(row => row.itemId === id && row.modifier === modifier);
+    const items = existing
+      ? basket.items.map(row => row === existing ? { ...row, quantity: row.quantity + 1 } : row)
+      : [...basket.items, { itemId: id, quantity: 1, modifier }];
+    return { ...basket, items };
+  });
+  if (!item.modifiers?.length) return add('');
+  const choices = item.modifiers.map(modifier => `<option value="${escape(modifier)}">${escape(modifier)}</option>`).join('');
+  openDialog(item.name, `<form class="stack"><p>${escape(item.description)}</p><label for="modifier">Choose an option</label><select id="modifier" name="modifier"${item.requiredModifier ? ' required' : ''}><option value="">${item.requiredModifier ? 'Select an option' : 'Standard'}</option>${choices}</select><button class="btn btn-primary">Add to bag, ${money(item.price)}</button></form>`, data => {
+    dialog.close();
+    return add(data.get('modifier'));
+  });
+}
+
+function changeQuantity(index, amount) {
+  const target = state.basket.items[index];
+  if (!target) return;
+  return mutateBasket(basket => ({ ...basket, items: basket.items.map(row => row.itemId === target.itemId && row.modifier === target.modifier ? { ...row, quantity: row.quantity + amount } : row).filter(row => row.quantity > 0) }));
+}
+
+function checkoutReview() {
+  if (prohibited() || !state.durable || state.config?.paused || state.basket.pending || !state.basket.items.length) return;
+  const basket = state.basket;
+  const firstName = $('#guest-first')?.value.trim() ?? '';
+  const lastName = $('#guest-last')?.value.trim() ?? '';
+  const items = basket.items;
+  if (items.some(row => !state.menu.find(item => item.id === row.itemId)?.available)) return;
+  const named = Boolean(firstName || lastName);
+  const lines = items.map(row => { const item = state.menu.find(entry => entry.id === row.itemId); return `<li>${row.quantity} × ${escape(item?.name ?? row.itemId)}${row.modifier ? `, ${escape(row.modifier)}` : ''}</li>`; }).join('');
+  const black = state.config?.black;
+  const blackNote = !black ? '' : basket.tipBps >= black.minTipBps
+    ? '<p class="inline-success">Your pickup screen will show Rounds Black.</p>'
+    : `<p class="fine-print">Tips of ${black.minTipBps / 100}% or more show the Rounds Black pickup screen. This order will show the standard one.</p>`;
+  openDialog('Review demo order', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(cartEstimate(), true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
+    dialog.close();
+    return sendCheckout({ items, tipBps: basket.tipBps, firstName, lastName });
+  });
+}
+
+function confirmedRejection(error) {
+  // These domain responses prove no intent was created for this key. Transport,
+  // throttling and authentication failures say nothing about an earlier attempt.
+  return [400, 409, 422, 503].includes(error.status) && new Set([
+    'invalid_request', 'invalid_items', 'invalid_quantity', 'invalid_modifier',
+    'invalid_tip', 'invalid_customer_name', 'invalid_operation_key', 'venue_paused',
+    'item_unavailable', 'intake_capacity', 'stale_version', 'invalid_version',
+    'invalid_refund', 'refund_exceeds_balance', 'refund_blocked', 'refund_pending',
+  ]).has(error.code);
+}
+
+async function sendCheckout(reviewed) {
+  return perform(async () => {
+    const key = accountKey('basket');
+    const basket = await update(key, previous => {
+      const current = normalizedBasket(previous);
+      if (!reviewed) {
+        if (!current.pending) throw new Error('There is no pending authorization to retry.');
+        return current;
+      }
+      if (current.pending) throw new Error('An authorization is already recorded. Retry the original request from your bag.');
+      if (JSON.stringify(current.items) !== JSON.stringify(reviewed.items) || current.tipBps !== reviewed.tipBps) throw new Error('Your bag changed. Review the updated order.');
+      return { ...current, pending: { ...reviewed, idempotencyKey: crypto.randomUUID() } };
+    }, { durable: true });
+    state.basket = basket;
+    const payload = basket.pending;
+    try {
+      const order = await request('/orders', { method: 'POST', body: payload });
+      if (!order?.id || !order?.payment) throw new Error('Authorization response was incomplete. Retry the original request from your bag.');
+      await saveOrder(order);
+      state.basket = await update(key, previous => previous?.pending?.idempotencyKey === payload.idempotencyKey
+        ? { ...basketDefault, firstName: payload.firstName ?? '', lastName: payload.lastName ?? '' }
+        : normalizedBasket(previous), { durable: true });
+      state.currentOrder = order.id;
+      state.customerView = 'orders';
+      window.scrollTo({ top: 0 });
+      return order;
+    } catch (error) {
+      if (confirmedRejection(error)) {
+        state.basket = await update(key, previous => previous?.pending?.idempotencyKey === payload.idempotencyKey ? { ...previous, pending: null } : normalizedBasket(previous), { durable: true });
+      }
+      throw error;
+    }
+  }, order => paymentLabels[order.payment.state] ?? 'Order recorded.');
+}
+
+function mutateOrder(order, action, body, message) {
+  return perform(async () => {
+    const result = await request(`/orders/${encodeURIComponent(order.id)}/${action}`, { method: 'POST', body });
+    await saveOrder(result);
+    if (action === 'claim') {
+      state.scanToken = '';
+      state.scanOrder = '';
+      state.lookup = '';
+    }
+    return result;
+  }, message);
+}
+
+function orderDialog(order, action) {
+  if (!order || prohibited()) return;
+  const data = { version: order.version };
+  const matched = action === 'claim' && state.scanOrder === order.id && state.scanToken ? '<p class="inline-success">QR matched this order. If in doubt, ask for the last name.</p>' : '';
+  const heading = `${matched}<div class="dialog-order">${identity(order)}${guestCard(order)}</div>`;
+  if (action === 'claim' || action === 'serve') {
+    const claim = action === 'claim';
+    const itemList = order.items.map(line => `<li>${line.quantity} × ${escape(line.name)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</li>`).join('');
+    const scanToken = state.scanToken;
+    const unavailable = claim ? [...new Set(order.items.filter(line => state.menu.find(item => item.id === line.itemId)?.available === false).map(line => line.name))] : [];
+    const warning = unavailable.length ? `<p class="inline-warning">Marked unavailable on the menu: ${unavailable.map(escape).join(', ')}. Confirm you can make it before claiming.</p>` : '';
+    openDialog(claim ? 'Check eligibility & claim' : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label><p class="fine-print">${claim ? 'Claiming attempts a simulated capture. Prepare the order after the capture is confirmed.' : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary">${claim ? 'Claim & capture demo payment' : 'Mark handed off'}</button></form>`, form => {
+      dialog.close();
+      return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? (paymentLabels[result.payment.state] ?? human(result.payment.state)) : 'Handoff recorded.');
+    });
+  }
+  if (action === 'transfer') {
+    const destination = order.ownerId === 'bartender-a' ? 'bartender-b' : 'bartender-a';
+    openDialog('Transfer order', `<form class="stack">${heading}<p>Assign this order to <strong>${escape(staffName(destination))}</strong>. Their station will own preparation and handoff.</p><button class="btn btn-primary">Confirm transfer</button></form>`, () => {
+      dialog.close();
+      return mutateOrder(order, action, { ...data, ownerId: destination }, 'Transfer recorded.');
+    });
+  }
+  if (action === 'cancel') openDialog('Cancel order', `<form class="stack">${heading}<p>Cancel this waiting order and request a simulated authorization void?</p><button class="btn btn-danger">Confirm cancellation</button></form>`, () => {
+    dialog.close();
+    return mutateOrder(order, action, data, result => paymentLabels[result.payment.state] ?? 'Cancellation recorded.');
+  });
+  if (action === 'issue') {
+    const choices = Object.entries(issueLabels).map(([value, label], index) => `<label class="check-field"><input type="radio" name="reason" value="${value}"${index ? '' : ' required'}><span>${escape(label)}</span></label>`).join('');
+    openDialog('Report a service issue', `<form class="stack">${heading}<fieldset class="stack"><legend>What happened?</legend>${choices}</fieldset><p class="fine-print">The order moves to your hold list. No payment changes. Resume when it can continue, or a manager can refund it.</p><button class="btn btn-primary">Hold order</button></form>`, form => {
+      dialog.close();
+      return mutateOrder(order, 'issue', { ...data, reason: form.get('reason') }, 'Order held for follow-up.');
+    });
+  }
+  if (action === 'resume') openDialog('Resume order', `<form class="stack">${heading}<p>Return this order to production. Drinks already marked prepared stay prepared.</p><button class="btn btn-primary">Resume service</button></form>`, () => {
+    dialog.close();
+    return mutateOrder(order, 'resume', data, 'Order resumed.');
+  });
+  if (action === 'confirm') openDialog('Confirm receipt', `<form class="stack">${heading}<p>Confirm after you have received the order. This records your acknowledgment.</p><button class="btn btn-primary">I received my order</button></form>`, () => {
+    dialog.close();
+    return mutateOrder(order, action, {}, 'Receipt confirmed.');
+  });
+}
+
+function asCents(value) {
+  const text = String(value).trim();
+  if (!/^\d{1,7}(?:\.\d{1,2})?$/.test(text)) return NaN;
+  const [whole, fraction = ''] = text.split('.');
+  return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+}
+
+function refundReview(order) {
+  if (!order || prohibited() || !state.durable) return;
+  const pending = state.refunds[order.id];
+  const max = order.money.total - (order.payment.refunded ?? 0);
+  const form = pending ? `<p>Retry the original ${money(pending.amount)} simulated refund request.</p>`
+    : `<p>Refund up to ${money(max)} of the simulated payment. Refunding blocks further fulfillment for this order.</p><label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" value="${(max / 100).toFixed(2)}" required pattern="[0-9]+([.][0-9]{1,2})?">`;
+  openDialog(pending ? 'Retry refund' : 'Confirm refund', `<form class="stack"><p><strong>${escape(order.customerName)}, ${escape(say(order.word))} ${escape(order.number)}</strong></p>${form}<button class="btn btn-danger">${pending ? 'Retry same refund' : 'Confirm demo refund'}</button></form>`, fields => {
+    const amount = pending ? pending.amount : asCents(fields.get('amount'));
+    if (!pending && (!Number.isSafeInteger(amount) || amount < 1 || amount > max)) {
+      const input = $('#refund-amount');
+      input.setCustomValidity(`Enter an amount between $0.01 and ${money(max)}.`);
+      input.reportValidity();
+      return;
+    }
+    dialog.close();
+    return sendRefund(order, amount, Boolean(pending));
+  });
+  $('#refund-amount')?.addEventListener('input', event => event.target.setCustomValidity(''));
+}
+
+async function sendRefund(order, amount, retry) {
+  return perform(async () => {
+    const key = accountKey('refunds');
+    state.refunds = await update(key, previous => {
+      const operations = previous ?? {};
+      if (retry) {
+        if (!operations[order.id]) throw new Error('The previous refund has already been resolved.');
+        return operations;
+      }
+      if (operations[order.id]) throw new Error('A pending refund already exists for this order. Retry the original request.');
+      return { ...operations, [order.id]: { version: order.version, amount, idempotencyKey: crypto.randomUUID() } };
+    }, { durable: true });
+    const body = state.refunds[order.id];
+    async function clearRefund() {
+      state.refunds = await update(key, previous => {
+        const operations = { ...previous };
+        if (operations[order.id]?.idempotencyKey === body.idempotencyKey) delete operations[order.id];
+        return operations;
+      }, { durable: true });
+    }
+    try {
+      const result = await request(`/orders/${encodeURIComponent(order.id)}/refund`, { method: 'POST', body });
+      if (!result?.payment) throw new Error('Refund response was incomplete. Review the order or retry the original request.');
+      await saveOrder(result);
+      if (!/unknown|pending|requested/.test(result.payment.state)) await clearRefund();
+      return result;
+    } catch (error) {
+      if (confirmedRejection(error)) await clearRefund();
+      throw error;
+    }
+  }, order => paymentLabels[order.payment.state] ?? 'Refund state refreshed.');
+}
+
+async function managerAction(path, body, success) {
+  return perform(async () => {
+    const result = await request(`/${path}`, { method: 'POST', body });
+    if (path === 'menu/availability') {
+      state.menu = result;
+      await write('catalog', { items: result, config: state.config, mode: 'simulation' });
+    } else if (path === 'config') {
+      state.config = result;
+      await write('catalog', { items: state.menu, config: result, mode: 'simulation' });
+    } else if (result?.metrics) {
+      state.dashboard = result;
+      await write(accountKey('dashboard'), result);
+    }
+    return result;
+  }, success);
+}
+
+const scanPattern = /^rounds:claim:(?:([0-9a-f-]{36}):)?([A-Za-z0-9_-]+)$/;
+
+function applyScan(raw) {
+  const match = scanPattern.exec(raw ?? '');
+  if (!match) return false;
+  const [, id, token] = match;
+  const order = id ? waitingOrders().find(entry => entry.id === id) : undefined;
+  state.scanToken = token;
+  state.scanOrder = order?.id ?? '';
+  feedback('scan');
+  render();
+  if (order) orderDialog(order, 'claim');
+  else $('#lookup')?.focus();
+  return true;
+}
+
+// Demo only: stands in for the bar tablet's camera by reading the pickup QR shown on this browser's Customer tab.
+// The token goes from the guest's screen to the bartender the same way a camera would carry it; the server still checks it on claim.
+async function demoScan() {
+  if (prohibited()) return;
+  const view = $('#demo-scanner .scanner-view');
+  view?.classList.add('scanning');
+  let raw = '';
+  try {
+    const guest = await read(sessionKey('customer'));
+    if (guest?.token) {
+      const waiting = new Set(waitingOrders().map(order => order.id));
+      const showing = (await request('/orders', { token: guest.token }))
+        .filter(order => order.claimToken && waiting.has(order.id))
+        .sort((a, b) => b.createdAt - a.createdAt)[0];
+      if (showing) raw = `rounds:claim:${showing.id}:${showing.claimToken}`;
+    }
+  } catch { /* Nothing readable in view; the note below says so. */ }
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) await new Promise(resolve => setTimeout(resolve, 700));
+  view?.classList.remove('scanning');
+  if (!applyScan(raw)) {
+    const note = $('#demo-scan-note');
+    if (note) note.textContent = 'No guest QR in view. Place an order on the Customer tab first.';
+  }
+}
+
+async function scanPickup() {
+  if (!window.BarcodeDetector || !navigator.mediaDevices?.getUserMedia || prohibited()) return;
+  openDialog('Scan pickup QR', '<div class="stack"><p>Point the camera at the guest’s pickup QR.</p><video id="pickup-camera" autoplay muted playsinline></video><p id="scan-note" class="fine-print" role="status">Requesting camera access…</p></div>');
+  const video = $('#pickup-camera');
+  const note = $('#scan-note');
+  let stream;
+  let scanInterval;
+  let closed = false;
+  let detecting = false;
+  function stopCamera() {
+    clearInterval(scanInterval);
+    stream?.getTracks().forEach(track => track.stop());
+  }
+  dialog.addEventListener('close', () => { closed = true; stopCamera(); }, { once: true });
+  try {
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    if (closed) return stopCamera();
+    video.srcObject = stream;
+    await video.play();
+    note.textContent = 'Scanning for a Rounds pickup code.';
+    scanInterval = setInterval(async () => {
+      if (detecting || closed) return;
+      detecting = true;
+      try {
+        const results = await detector.detect(video);
+        if (closed) return;
+        const raw = results.find(match => scanPattern.test(match.rawValue))?.rawValue;
+        if (!raw) return;
+        dialog.close();
+        applyScan(raw);
+      } catch {
+        stopCamera();
+        note.textContent = 'Camera scanning stopped. Close this window and match the pickup details manually.';
+      } finally {
+        detecting = false;
+      }
+    }, 300);
+  } catch {
+    stopCamera();
+    if (!closed) note.textContent = 'Camera scanning is unavailable. Close this window and use the word, color, and number.';
+  }
+}
+
+function findOrder(id) { return state.orders.find(order => order.id === id); }
+
+function renewSession() {
+  if (!navigator.onLine || state.busy || (state.role === 'customer' && state.basket.pending)) return;
+  openDialog('Start a new demo session', '<form class="stack"><p>The new session will have its own saved workspace and order history.</p><button class="btn btn-primary">Start new session</button></form>', async () => {
+    dialog.close();
+    try {
+      await write(sessionKey(), null);
+      if (state.role === 'customer') {
+        for (const url of state.qrUrls.values()) URL.revokeObjectURL(url);
+        state.qrUrls.clear();
+        state.currentOrder = '';
+        state.customerView = 'menu';
+      }
+      await loadWorkspace();
+    } catch (error) { toast(error.message, 'warning'); }
+  });
+}
+
+const actionHandlers = {
+  role: selectRole,
+  staff: id => {
+    if (state.busy || state.staff === id) return;
+    state.staff = id;
+    savePreference('staff', id);
+    loadWorkspace();
+  },
+  'customer-view': view => { state.customerView = view; render(); },
+  'manager-view': view => { state.managerView = view; render(); loadExtras(); },
+  'bar-view': view => { state.barView = view; render(); },
+  'choose-order': id => { state.currentOrder = id; render(); },
+  category: category => { state.category = category; render(); },
+  add: addItem,
+  decrease: index => changeQuantity(Number(index), -1),
+  increase: index => changeQuantity(Number(index), 1),
+  tip: bps => mutateBasket(basket => ({ ...basket, tipBps: Number(bps) })),
+  checkout: checkoutReview,
+  'retry-checkout': () => sendCheckout(),
+  'jump-bag': () => $('#bag')?.scrollIntoView({ block: 'start' }),
+  reconnect: () => refresh({ quiet: false, forceRender: true }),
+  'new-session': renewSession,
+  scan: scanPickup,
+  'clear-scan': () => { state.scanToken = ''; state.scanOrder = ''; render(); },
+  'demo-scan': demoScan,
+  claim: id => orderDialog(findOrder(id), 'claim'),
+  serve: id => orderDialog(findOrder(id), 'serve'),
+  transfer: id => orderDialog(findOrder(id), 'transfer'),
+  'cancel-order': id => orderDialog(findOrder(id), 'cancel'),
+  'confirm-receipt': id => orderDialog(findOrder(id), 'confirm'),
+  issue: id => orderDialog(findOrder(id), 'issue'),
+  resume: id => orderDialog(findOrder(id), 'resume'),
+  'item-toggle': id => {
+    const item = state.menu.find(entry => entry.id === id);
+    if (item) return managerAction('menu/availability', { itemId: id, available: !item.available }, `${item.name} marked ${item.available ? 'unavailable' : 'available'}.`);
+  },
+  prepare: value => {
+    const [orderId, itemId] = value.split('/');
+    const order = findOrder(orderId);
+    const line = order?.items.find(item => item.id === itemId);
+    if (line) return mutateOrder(order, 'prepare', { version: order.version, itemId, prepared: !line.prepared }, line.prepared ? 'Preparation undone.' : 'Preparation recorded.');
+  },
+  refund: id => refundReview(findOrder(id)),
+  'config-toggle': key => {
+    if (['paused', 'rushMode', 'posOffline', 'captureFailure'].includes(key)) return managerAction('config', { [key]: !state.config[key] }, 'Venue settings updated.');
+  },
+  sync: () => managerAction('sync', {}, 'Sync queue refreshed.'),
+  'import-menu': () => extraAction('menu/import', {}, result => `Toast menu read: ${result.diff.added.length} added, ${result.diff.changed.length} changed, ${result.diff.removed.length} removed. Review before publishing.`),
+  'publish-import': id => extraAction(`menu/imports/${id}/publish`, {}, 'Menu published from Toast.'),
+  'item-enable': id => {
+    const item = state.menuSource?.items.find(entry => entry.itemId === id);
+    if (item) return extraAction('menu/enabled', { itemId: id, enabled: !item.enabled }, `${item.name} ${item.enabled ? 'removed from' : 'offered in'} Rounds.`);
+  },
+  'issue-closeout': date => extraAction(`closeouts/${date}/issue`, {}, 'Close-out issued. Ring it into Toast next.'),
+  'simulate-entry': id => extraAction('simulator/toast/enter', { closeoutId: id, mistake: state.simulatedEntry }, 'Entered in simulated Toast.'),
+  'mark-entered': confirmEntered,
+  'verify-closeout': id => extraAction(`closeouts/${id}/verify`, {}, result => result.state === 'verified' ? 'Toast matches the close-out.' : 'Toast differs from the close-out. Review the findings.'),
+  'waive-closeout': waiveCloseout,
+  reconcile: () => managerAction('reconcile', {}, 'Reconciliation refreshed.'),
+};
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]');
+  if (button && !button.disabled && Object.hasOwn(actionHandlers, button.dataset.action)) actionHandlers[button.dataset.action](button.dataset.value);
+});
+
+document.addEventListener('input', event => {
+  const { id, value } = event.target;
+  if (id === 'menu-search') {
+    state.search = value;
+    $('#menu-grid').innerHTML = menuRows();
+  }
+  if (id === 'source-search') {
+    state.sourceSearch = value;
+    const list = $('#source-items');
+    if (list) list.innerHTML = sourceRows();
+  }
+  if (id === 'lookup') {
+    state.lookup = value;
+    $('#waiting-orders').innerHTML = claimRows();
+  }
+});
+
+document.addEventListener('change', event => {
+  if (event.target.id === 'guest-first') mutateBasket(basket => ({ ...basket, firstName: event.target.value }), { redraw: false });
+  if (event.target.id === 'guest-last') mutateBasket(basket => ({ ...basket, lastName: event.target.value }), { redraw: false });
+  if (event.target.id === 'simulated-entry') state.simulatedEntry = event.target.value;
+  if (event.target.id === 'closeout-date' && /^d{4}-d{2}-d{2}$/.test(event.target.value)) {
+    state.closeoutDate = event.target.value;
+    loadExtras();
+  }
+});
+
+document.addEventListener('submit', event => {
+  if (event.target.id === 'closeout-date-form') return event.preventDefault();
+  if (event.target.id === 'settings-form') {
+    event.preventDefault();
+    const fields = new FormData(event.target);
+    const changes = {};
+    const route = fields.get('posRoute');
+    const taxBps = Math.round(Number(fields.get('taxRate')) * 100);
+    const guid = String(fields.get('roundsPaymentGuid') ?? '').trim();
+    if (route !== state.config.posRoute) changes.posRoute = route;
+    if (Number.isSafeInteger(taxBps) && taxBps !== state.config.taxBps) changes.taxBps = taxBps;
+    if (guid && guid !== state.config.roundsPaymentGuid) changes.roundsPaymentGuid = guid;
+    return Object.keys(changes).length ? managerAction('config', changes, 'Venue settings updated.') : toast('No setting changed.');
+  }
+  if (event.target.id !== 'capacity-form') return;
+  event.preventDefault();
+  const value = Number(new FormData(event.target).get('seconds'));
+  if (Number.isSafeInteger(value)) managerAction('config', { capacitySeconds: value }, 'Queue capacity updated.');
+});
+
+$('#close-dialog').addEventListener('click', () => dialog.close());
+window.addEventListener('offline', () => { setConnection(false); render(); });
+window.addEventListener('online', () => refresh({ forceRender: true }));
+document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) refresh(); }, 3500);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+loadWorkspace();

@@ -1,0 +1,274 @@
+import { existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+export function connect(path) {
+  const db = new DatabaseSync(path);
+  db.exec(`PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
+    PRAGMA foreign_keys = ON;`);
+  return db;
+}
+
+// Support tools only: never creates a file, migrates, or changes a pragma. SQLite may still add its WAL side files.
+export function connectReadOnly(path) {
+  if (!existsSync(path)) throw Object.assign(new Error(`No Rounds data at ${path}. Check ROUNDS_DATA_DIR.`), { code: 'data_missing' });
+  const db = new DatabaseSync(path, { readOnly: true });
+  db.exec('PRAGMA busy_timeout = 5000;');
+  return db;
+}
+
+export function openRoundsDbReadOnly(path) {
+  const db = connectReadOnly(path);
+  const has = (table, column) => db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column);
+  if (!has('closeouts', 'matched_checks') || !has('catalog_items', 'item_id')) {
+    db.close();
+    throw Object.assign(new Error('This Rounds database is from an older build. Start the server once to update it.'), { code: 'schema_out_of_date' });
+  }
+  return db;
+}
+
+export function transaction(db, operation) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = operation();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function openRoundsDb(path) {
+  const db = connect(path);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS venue_config (
+      venue_id TEXT PRIMARY KEY,
+      paused INTEGER NOT NULL DEFAULT 0,
+      rush_mode INTEGER NOT NULL DEFAULT 0,
+      pos_offline INTEGER NOT NULL DEFAULT 0,
+      capture_failure INTEGER NOT NULL DEFAULT 0,
+      capacity_seconds INTEGER NOT NULL DEFAULT 180
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS orders (
+      number INTEGER PRIMARY KEY,
+      id TEXT NOT NULL UNIQUE,
+      venue_id TEXT NOT NULL,
+      customer_id TEXT NOT NULL,
+      customer_name TEXT NOT NULL,
+      checkout_key TEXT NOT NULL,
+      checkout_request TEXT NOT NULL,
+      money TEXT NOT NULL CHECK(json_valid(money)),
+      currency TEXT NOT NULL CHECK(currency = 'USD'),
+      owner_id TEXT,
+      version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+      payment_state TEXT NOT NULL,
+      provider_id TEXT UNIQUE,
+      refunded INTEGER NOT NULL DEFAULT 0 CHECK(refunded >= 0),
+      fulfillment TEXT NOT NULL,
+      pos_state TEXT NOT NULL DEFAULT 'not_required',
+      pos_external_id TEXT UNIQUE,
+      settlement_state TEXT NOT NULL DEFAULT 'unverified',
+      word TEXT NOT NULL,
+      claim_token TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      closed_at INTEGER,
+      confirmed_at INTEGER,
+      UNIQUE(venue_id, customer_id, checkout_key)
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS active_order_word ON orders(venue_id, word) WHERE closed_at IS NULL;
+    CREATE INDEX IF NOT EXISTS venue_orders ON orders(venue_id, number);
+    CREATE INDEX IF NOT EXISTS expire_orders ON orders(expires_at) WHERE payment_state = 'authorization_confirmed';
+    CREATE TABLE IF NOT EXISTS order_lines (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES orders(id),
+      position INTEGER NOT NULL,
+      item_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      unit_price INTEGER NOT NULL CHECK(unit_price >= 0),
+      prep_seconds INTEGER NOT NULL CHECK(prep_seconds > 0),
+      modifier TEXT,
+      prepared INTEGER NOT NULL DEFAULT 0 CHECK(prepared IN (0, 1)),
+      UNIQUE(order_id, position)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS payment_operations (
+      key TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES orders(id),
+      kind TEXT NOT NULL CHECK(kind IN ('authorize','capture','void','refund')),
+      client_key TEXT,
+      params TEXT NOT NULL CHECK(json_valid(params)),
+      state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','unknown','succeeded','failed')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      UNIQUE(order_id, kind, client_key)
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS singular_payment_operation ON payment_operations(order_id, kind) WHERE kind != 'refund';
+    CREATE INDEX IF NOT EXISTS due_payment_operations ON payment_operations(next_attempt_at) WHERE state IN ('pending','unknown');
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY,
+      venue_id TEXT NOT NULL,
+      order_id TEXT REFERENCES orders(id),
+      type TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      version INTEGER,
+      created_at INTEGER NOT NULL,
+      detail TEXT NOT NULL CHECK(json_valid(detail))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS venue_events ON events(venue_id, id);
+    CREATE TABLE IF NOT EXISTS ledger (
+      operation_key TEXT NOT NULL REFERENCES payment_operations(key),
+      account TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      PRIMARY KEY(operation_key, account)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS outbox (
+      id INTEGER PRIMARY KEY,
+      key TEXT NOT NULL UNIQUE,
+      order_id TEXT NOT NULL REFERENCES orders(id),
+      type TEXT NOT NULL,
+      paid_revision INTEGER NOT NULL,
+      params TEXT NOT NULL CHECK(json_valid(params)),
+      state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','blocked','synced')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL,
+      last_attempt_at INTEGER,
+      last_error TEXT,
+      external_id TEXT,
+      created_at INTEGER NOT NULL,
+      UNIQUE(order_id, paid_revision)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS due_pos_operations ON outbox(next_attempt_at) WHERE state != 'synced';
+
+    CREATE TRIGGER IF NOT EXISTS immutable_order_snapshot BEFORE UPDATE OF id, venue_id, customer_id, customer_name, checkout_key, checkout_request, money, currency, word, claim_token, created_at, expires_at ON orders
+      BEGIN SELECT RAISE(ABORT, 'order snapshot is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_payment_request BEFORE UPDATE OF key, order_id, kind, client_key, params, created_at ON payment_operations
+      BEGIN SELECT RAISE(ABORT, 'payment request is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_pos_request BEFORE UPDATE OF key, order_id, type, paid_revision, params, created_at ON outbox
+      BEGIN SELECT RAISE(ABORT, 'POS request is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_ledger_update BEFORE UPDATE ON ledger BEGIN SELECT RAISE(ABORT, 'ledger is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_ledger_delete BEFORE DELETE ON ledger BEGIN SELECT RAISE(ABORT, 'ledger is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_event_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'event is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_event_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'event is immutable'); END;
+    CREATE TABLE IF NOT EXISTS item_availability (
+      venue_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      available INTEGER NOT NULL CHECK(available IN (0, 1)),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY(venue_id, item_id)
+    ) STRICT;
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS catalog_items (
+      venue_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      external_id TEXT,
+      source TEXT NOT NULL CHECK(source IN ('prototype','toast')),
+      position INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL,
+      menu_group TEXT NOT NULL DEFAULT '',
+      price INTEGER CHECK(price IS NULL OR price >= 0),
+      prep_seconds INTEGER NOT NULL CHECK(prep_seconds > 0),
+      prep_source TEXT NOT NULL CHECK(prep_source IN ('estimated','observed')),
+      modifiers TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(modifiers)),
+      required_modifier INTEGER NOT NULL DEFAULT 0 CHECK(required_modifier IN (0, 1)),
+      enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+      blocked_reason TEXT,
+      catalog_version INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY(venue_id, item_id),
+      CHECK(enabled = 0 OR (blocked_reason IS NULL AND price IS NOT NULL))
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS catalog_external_item ON catalog_items(venue_id, external_id) WHERE external_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS catalog_imports (
+      id TEXT PRIMARY KEY,
+      venue_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      created_by TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('pending_review','published','rejected')),
+      diff TEXT NOT NULL CHECK(json_valid(diff)),
+      items TEXT NOT NULL CHECK(json_valid(items)),
+      published_at INTEGER
+    ) STRICT;
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS closeouts (
+      id TEXT PRIMARY KEY,
+      venue_id TEXT NOT NULL,
+      business_date TEXT NOT NULL,
+      revision INTEGER NOT NULL CHECK(revision > 0),
+      state TEXT NOT NULL CHECK(state IN ('draft','issued','entered','verified','discrepancy','waived')),
+      sheet TEXT NOT NULL CHECK(json_valid(sheet)),
+      findings TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(findings)),
+      created_at INTEGER NOT NULL,
+      issued_by TEXT NOT NULL,
+      entered_at INTEGER,
+      entered_by TEXT,
+      verified_at INTEGER,
+      last_checked_at INTEGER,
+      waived_by TEXT,
+      waive_reason TEXT,
+      UNIQUE(venue_id, business_date, revision)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS closeout_members (
+      venue_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('sale','refund')),
+      ref TEXT NOT NULL,
+      closeout_id TEXT NOT NULL REFERENCES closeouts(id),
+      PRIMARY KEY(venue_id, kind, ref)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS immutable_closeout_sheet BEFORE UPDATE OF sheet, business_date, revision, venue_id ON closeouts
+      BEGIN SELECT RAISE(ABORT, 'close-out sheet is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_closeout_member_update BEFORE UPDATE ON closeout_members
+      BEGIN SELECT RAISE(ABORT, 'close-out membership is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_closeout_member_delete BEFORE DELETE ON closeout_members
+      BEGIN SELECT RAISE(ABORT, 'close-out membership is immutable'); END;
+  `);
+  // Additive, idempotent migrations for databases created by earlier builds.
+  const addColumn = (table, column, definition) => {
+    const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name));
+    if (!columns.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  };
+  addColumn('orders', 'service_issue', 'TEXT CHECK(service_issue IS NULL OR json_valid(service_issue))');
+  addColumn('order_lines', 'external_item_id', 'TEXT');
+  addColumn('venue_config', 'pos_route', "TEXT NOT NULL DEFAULT 'simulator'");
+  addColumn('venue_config', 'tax_bps', 'INTEGER NOT NULL DEFAULT 625 CHECK(tax_bps BETWEEN 0 AND 2500)');
+  addColumn('venue_config', 'time_zone', "TEXT NOT NULL DEFAULT 'America/New_York'");
+  addColumn('venue_config', 'closeout_hour', 'INTEGER NOT NULL DEFAULT 4 CHECK(closeout_hour BETWEEN 0 AND 23)');
+  addColumn('venue_config', 'rounds_payment_guid', 'TEXT');
+  addColumn('orders', 'business_date', 'TEXT');
+  addColumn('orders', 'pos_route', 'TEXT');
+  addColumn('payment_operations', 'business_date', 'TEXT');
+  // A process holds an operation while it waits on the provider, so two processes never send it at once.
+  addColumn('payment_operations', 'leased_until', 'INTEGER');
+  addColumn('closeouts', 'matched_checks', "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(matched_checks))");
+  addColumn('closeouts', 'last_error', 'TEXT');
+  addColumn('closeouts', 'last_error_at', 'INTEGER');
+  addColumn('orders', 'customer_first_name', "TEXT NOT NULL DEFAULT ''");
+  addColumn('orders', 'customer_last_name', "TEXT NOT NULL DEFAULT ''");
+  // Snapshot triggers are rebuilt so they always cover columns added by migrations.
+  transaction(db, () => db.exec(`
+    DROP TRIGGER IF EXISTS immutable_line_snapshot;
+    CREATE TRIGGER immutable_line_snapshot BEFORE UPDATE OF id, order_id, position, item_id, name, unit_price, prep_seconds, modifier, external_item_id ON order_lines
+      BEGIN SELECT RAISE(ABORT, 'price snapshot is immutable'); END;
+    DROP TRIGGER IF EXISTS immutable_order_routing;
+    CREATE TRIGGER immutable_order_routing BEFORE UPDATE OF business_date, pos_route ON orders
+      WHEN (OLD.business_date IS NOT NULL AND NEW.business_date IS NOT OLD.business_date)
+        OR (OLD.pos_route IS NOT NULL AND NEW.pos_route IS NOT OLD.pos_route)
+      BEGIN SELECT RAISE(ABORT, 'business date is immutable'); END;
+    DROP TRIGGER IF EXISTS immutable_customer_names;
+    CREATE TRIGGER immutable_customer_names BEFORE UPDATE OF customer_first_name, customer_last_name ON orders
+      BEGIN SELECT RAISE(ABORT, 'customer name is immutable'); END;
+    DROP TRIGGER IF EXISTS immutable_operation_date;
+    CREATE TRIGGER immutable_operation_date BEFORE UPDATE OF business_date ON payment_operations
+      WHEN OLD.business_date IS NOT NULL AND NEW.business_date IS NOT OLD.business_date
+      BEGIN SELECT RAISE(ABORT, 'business date is immutable'); END;
+  `));
+  return db;
+}

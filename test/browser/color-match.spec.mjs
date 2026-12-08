@@ -1,0 +1,62 @@
+import { test, expect } from '@playwright/test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApplication } from '../../src/server.mjs';
+import { orderColors } from '../../src/domain.mjs';
+
+// The colour a name promises on screen. A new server colour must be added here, and to the app, before this passes.
+const promised = { blue: 'rgb(110, 155, 255)', green: 'rgb(47, 211, 154)', lilac: 'rgb(183, 148, 255)', coral: 'rgb(255, 106, 77)', white: 'rgb(243, 236, 228)' };
+
+let app, address, directory;
+test.beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'rounds-browser-color-'));
+  app = await createApplication({ dataDir: directory, workerInterval: 1000 });
+  address = await app.listen(0);
+});
+test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+
+test('for every order colour, the colour named on screen is the colour shown, for guest and bartender', async ({ context }) => {
+  test.setTimeout(120000);
+  for (const name of orderColors) expect(Object.keys(promised), `${name} has no promised screen colour`).toContain(name.toLowerCase());
+  const guest = await context.newPage();
+  await guest.setViewportSize({ width: 390, height: 844 });
+  await guest.goto(address);
+  for (let i = 0; i < orderColors.length; i++) {
+    if (i) await guest.getByRole('button', { name: 'Menu', exact: true }).click();
+    await guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+    await guest.getByRole('button', { name: 'Review demo order' }).click();
+    await guest.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+    await expect(guest.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
+    // Guest pickup card while waiting.
+    const [word, fill] = await guest.locator('.pickup-hero').evaluate(node => [node.querySelector('.pickup-name').textContent.trim().split(/\s+/)[0].toLowerCase(), getComputedStyle(node).backgroundColor]);
+    expect(fill, `waiting card for ${word}`).toBe(promised[word]);
+  }
+
+  const bar = await context.newPage();
+  await bar.goto(address);
+  await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await expect(bar.locator('.claim-row')).toHaveCount(orderColors.length);
+  const tiles = await bar.locator('.claim-row .identity').evaluateAll(nodes => nodes.map(node => [node.querySelector('span').textContent.trim().toLowerCase(), getComputedStyle(node).backgroundColor]));
+  expect(new Set(tiles.map(([name]) => name))).toEqual(new Set(orderColors.map(name => name.toLowerCase())));
+  for (const [name, fill] of tiles) expect(fill, `bartender tile for ${name}`).toBe(promised[name]);
+  for (let i = 0; i < orderColors.length; i++) {
+    await bar.getByRole('button', { name: /^Review order / }).first().click();
+    await bar.getByRole('dialog').getByRole('checkbox').check();
+    await bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+    await expect(bar.locator('.claim-row')).toHaveCount(orderColors.length - i - 1);
+  }
+
+  const history = guest.locator('.history-button');
+  await expect(history).toHaveCount(orderColors.length);
+  const seen = new Set();
+  for (let i = 0; i < orderColors.length; i++) {
+    await history.nth(i).click();
+    const screen = guest.getByRole('region', { name: 'Show this screen to collect your drinks' });
+    await expect(screen).toBeVisible({ timeout: 10000 });
+    const [name, fill] = await screen.evaluate(node => [node.querySelector('.handoff-color').textContent.trim().toLowerCase(), getComputedStyle(node).backgroundColor]);
+    expect(fill, `handoff screen for ${name}`).toBe(promised[name]);
+    seen.add(name);
+  }
+  expect(seen.size).toBe(orderColors.length);
+});

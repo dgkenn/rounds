@@ -1,0 +1,1382 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { prototypeCatalog } from './catalog.mjs';
+import { BridgeError } from './bridge/errors.mjs';
+import { addDays, businessDate, isBusinessDate, nextDate } from './bridge/business-date.mjs';
+import { buildCloseout, matchChecks, verifyCloseout } from './bridge/closeout.mjs';
+import { openRoundsDb, openRoundsDbReadOnly, transaction } from './db.mjs';
+import { ProviderSimulator, SimulatorRetry } from './simulator.mjs';
+import { ProviderRetry } from './payments/provider.mjs';
+import { SimulatorPayments } from './payments/simulator-provider.mjs';
+
+const staffIds = new Set(['bartender-a', 'bartender-b']);
+const words = `ANCHOR BISON CACTUS DELTA EAGLE FALCON GUITAR HARBOR IGLOO JUNGLE KETTLE LEMON MANGO NEPTUNE ORBIT PIANO QUARTZ ROCKET SUNSET TIGER VELVET WALRUS YACHT ZEBRA BAMBOO COPPER DOLPHIN FOREST HAMMER JASPER KOALA MAPLE OCEAN PEPPER RAVEN SILVER TULIP VICTOR WILLOW YUKON`.split(' ');
+// Pickup colours, by order number. Every name here needs a matching screen colour in public/styles.css (.c-<name>).
+export const orderColors = ['BLUE', 'GREEN', 'LILAC', 'CORAL', 'WHITE'];
+const colors = orderColors;
+const authorizationWindow = 30 * 60 * 1000;
+// One process holds a payment operation while it talks to the provider. Longer than any provider timeout.
+const paymentLeaseMs = 60 * 1000;
+const pricing = Object.freeze({ taxBps: 625, customerFee: 49, merchantFee: 25 });
+const isBoolean = (value) => typeof value === 'boolean';
+// simulator: per-order outbox. toast_closeout: nightly verified close-out. The others are reserved and unsupported.
+const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);
+const supportedRoutes = new Set(['simulator', 'toast_closeout']);
+const integerBetween = (low, high) => (value) => Number.isSafeInteger(value) && value >= low && value <= high;
+const isTimeZone = (value) => {
+  if (typeof value !== 'string' || !value || value.length > 64) return false;
+  try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; }
+};
+const isPaymentGuid = (value) => value === null || (typeof value === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(value));
+// Manager-editable venue settings: API name → column, validator.
+const configFields = Object.freeze({
+  paused: { column: 'paused', valid: isBoolean }, rushMode: { column: 'rush_mode', valid: isBoolean },
+  posOffline: { column: 'pos_offline', valid: isBoolean }, captureFailure: { column: 'capture_failure', valid: isBoolean },
+  capacitySeconds: { column: 'capacity_seconds', valid: integerBetween(0, 3600) },
+  taxBps: { column: 'tax_bps', valid: integerBetween(0, 2500) },
+  timeZone: { column: 'time_zone', valid: isTimeZone },
+  closeoutHour: { column: 'closeout_hour', valid: integerBetween(0, 23) },
+  roundsPaymentGuid: { column: 'rounds_payment_guid', valid: isPaymentGuid },
+  posRoute: { column: 'pos_route', valid: (value) => posRoutes.includes(value) },
+});
+const encodeConfig = (value) => (typeof value === 'boolean' ? Number(value) : value);
+// Toast has no preparation times: estimates by category, editable by the manager, always labelled estimated.
+const prepDefaults = Object.freeze({ Cocktails: 180, Boilermakers: 60, Draft: 45, Cans: 20, Wine: 45, Whiskey: 30 });
+const reverifyInterval = 5 * 60 * 1000;
+const closedOutStates = new Set(['entered', 'verified', 'discrepancy', 'waived']);
+const blockedOrder = ['hidden_on_pos', 'variable_price', 'time_based_price', 'required_modifiers', 'priced_modifiers', 'tax_rate_differs'];
+const issueReasons = new Set(['customer_absent', 'item_unavailable', 'unable_to_serve']);
+const backoff =(attempt) => Math.min(60_000, 1000 * 2 ** Math.min(6, attempt - 1)) + Math.floor(Math.random() * 250);
+import { centsAtRate } from './money.mjs';
+const activePayments = new Set(['capture_requested', 'capture_outcome_unknown', 'capture_confirmed']);
+const capturedPayments = new Set(['capture_confirmed', 'partially_refunded', 'fully_refunded', 'refund_requested', 'refund_outcome_unknown']);
+
+export class DomainError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'DomainError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function requireCondition(allowed, status, code, message) {
+  if (!allowed) throw new DomainError(status, code, message);
+}
+
+function requireActor(actor, ...roles) {
+  requireCondition(actor && typeof actor.id === 'string' && actor.id && typeof actor.venueId === 'string' && actor.venueId,
+    401, 'session_required', 'An authenticated session is required.');
+  requireCondition(roles.includes(actor.role) && (actor.role !== 'bartender' || staffIds.has(actor.id)),
+    403, 'forbidden', 'This role cannot perform that action.');
+}
+
+function expectInput(value) {
+  requireCondition(value && typeof value === 'object' && !Array.isArray(value), 400, 'invalid_request', 'A request object is required.');
+}
+
+function expectKey(key) {
+  requireCondition(typeof key === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(key),
+    400, 'invalid_operation_key', 'A stable operation key is required.');
+}
+
+function expectVersion(order, version) {
+  requireCondition(Number.isSafeInteger(version) && version > 0, 400, 'invalid_version', 'An order version is required.');
+  requireCondition(order.version === version, 409, 'stale_version', 'The order changed. Refresh it and try again.');
+}
+
+function expectEligible(eligible) {
+  requireCondition(eligible === true, 422, 'eligibility_required', 'Confirm the guest and resolve service eligibility first.');
+}
+
+function checkoutDetails(request) {
+  expectInput(request);
+  const { items, tipBps, idempotencyKey } = request;
+  requireCondition(Array.isArray(items) && items.length > 0 && items.length <= 20,
+    422, 'invalid_items', 'Select between 1 and 20 menu items.');
+  requireCondition(Number.isSafeInteger(tipBps) && tipBps >= 0 && tipBps <= 10000,
+    422, 'invalid_tip', 'Gratuity must be between 0 and 100 percent.');
+  const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !/[\p{Cc}\p{Cf}]/u.test(value);
+  const split = request.firstName !== undefined || request.lastName !== undefined;
+  const firstName = request.firstName ?? '';
+  const lastName = request.lastName ?? '';
+  requireCondition(!split || (request.customerName === undefined && plainName(firstName, 40) && plainName(lastName, 40)),
+    422, 'invalid_customer_name', 'Enter a first and last name of up to 40 characters each.');
+  const customerName = split ? [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') : request.customerName === undefined ? 'Guest' : request.customerName;
+  requireCondition(typeof customerName === 'string' && customerName.trim().length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(customerName),
+    422, 'invalid_customer_name', 'Enter a customer name of up to 80 characters.');
+  expectKey(idempotencyKey);
+  let count = 0;
+  const selections = items.map((item) => {
+    expectInput(item);
+    const { itemId, quantity } = item;
+    const modifier = item.modifier === '' ? null : item.modifier ?? null;
+    requireCondition(typeof itemId === 'string' && Number.isSafeInteger(quantity) && quantity > 0 && quantity <= 20,
+      422, 'invalid_quantity', 'Select valid menu items and quantities.');
+    requireCondition(modifier === null || (typeof modifier === 'string' && modifier.length <= 100),
+      422, 'invalid_modifier', 'Select an available option for this item.');
+    count += quantity;
+    return { itemId, quantity, modifier };
+  });
+  requireCondition(count <= 20, 422, 'invalid_quantity', 'A round can contain at most 20 drinks.');
+  return { idempotencyKey, selections, customerName: customerName.trim() || 'Guest', firstName: firstName.trim(), lastName: lastName.trim(), tipBps };
+}
+
+function priceCheckout(selections, tipBps, lookup, taxBps) {
+  const lines = selections.flatMap(({ itemId, quantity, modifier }) => {
+    const item = lookup(itemId);
+    requireCondition(item?.available, 422, 'item_unavailable', 'A selected item is unavailable.');
+    requireCondition(modifier === null ? !item.requiredModifier : item.modifiers.includes(modifier),
+      422, 'invalid_modifier', `Select an available option for ${item.name}.`);
+    return Array.from({ length: quantity }, () => ({ ...item, modifier }));
+  });
+  const subtotal = lines.reduce((sum, item) => sum + item.price, 0);
+  const tax = centsAtRate(subtotal, taxBps);
+  const tip = centsAtRate(subtotal, tipBps);
+  return { lines, money: { subtotal, tax, tip, customerFee: pricing.customerFee, merchantFee: pricing.merchantFee,
+    total: subtotal + tax + tip + pricing.customerFee } };
+}
+
+function paymentPostings(kind, money, amount) {
+  if (kind === 'refund') return { provider_clearing: -amount, refunds_unallocated: amount };
+  return { provider_clearing: money.total, merchant_sales: -(money.subtotal - money.merchantFee),
+    merchant_tax: -money.tax, merchant_tips: -money.tip, rounds_customer_fee: -money.customerFee,
+    rounds_merchant_fee: -money.merchantFee };
+}
+
+export class RoundsService {
+  #db;
+  #toast;
+  // Rounds Black is experimental and off unless a demo switches it on (AGENTS.md). Recognition is display only.
+  #black = null;
+  #closed = false;
+  // In-process: a second attempt on a key joins the running one instead of calling the provider again.
+  #inflight = new Map();
+
+  // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
+  constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null,
+    payments = (simulator) => new SimulatorPayments(simulator) }) {
+    if (black) {
+      if (!Number.isSafeInteger(black.minTipBps) || black.minTipBps < 0 || black.minTipBps > 10000) throw new Error('Rounds Black needs a minimum tip between 0 and 10000 basis points');
+      this.#black = { minTipBps: black.minTipBps };
+    }
+    if (dbPath !== ':memory:' && resolve(dbPath).toLowerCase() === resolve(providerPath).toLowerCase()) {
+      throw new Error('App and simulator must use separate databases');
+    }
+    if (readOnly) {
+      this.#db = openRoundsDbReadOnly(dbPath);
+      this.simulator = null;
+      this.payments = null;
+      this.#toast = toast;
+      return;
+    }
+    this.#db = openRoundsDb(dbPath);
+    try {
+      this.simulator = new ProviderSimulator(providerPath);
+      this.payments = payments(this.simulator);
+    } catch (error) {
+      this.simulator?.close();
+      this.#db.close();
+      throw error;
+    }
+    this.#toast = toast;
+    this.#seedCatalog('small-victories');
+  }
+
+  #seedCatalog(venueId) {
+    transaction(this.#db, () => {
+      if (this.#db.prepare('SELECT 1 FROM catalog_items WHERE venue_id = ? LIMIT 1').get(venueId)) return;
+      const insert = this.#db.prepare(`INSERT INTO catalog_items(venue_id, item_id, external_id, source, position, name, description,
+        category, menu_group, price, prep_seconds, prep_source, modifiers, required_modifier, enabled)
+        VALUES (?, ?, NULL, 'prototype', ?, ?, ?, ?, 'Prototype', ?, ?, 'estimated', ?, ?, 1)`);
+      prototypeCatalog.forEach((item, index) => insert.run(venueId, item.id, index, item.name, item.description ?? '', item.category,
+        item.price, item.prepSeconds, JSON.stringify(item.modifiers), Number(Boolean(item.requiredModifier))));
+    });
+  }
+
+  close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.payments?.close?.();
+    this.simulator?.close();
+    this.#db.close();
+  }
+
+  #availability(venueId) {
+    return new Map(this.#db.prepare('SELECT item_id, available FROM item_availability WHERE venue_id = ?')
+      .all(venueId).map((row) => [row.item_id, Boolean(row.available)]));
+  }
+
+  catalog(venueId) {
+    const overrides = this.#availability(venueId);
+    return this.#db.prepare('SELECT * FROM catalog_items WHERE venue_id = ? AND enabled = 1 ORDER BY position, item_id').all(venueId)
+      .map((row) => ({ id: row.item_id, name: row.name, description: row.description, category: row.category, price: row.price,
+        prepSeconds: row.prep_seconds, available: overrides.get(row.item_id) ?? true, modifiers: JSON.parse(row.modifiers),
+        requiredModifier: Boolean(row.required_modifier), source: row.source, externalId: row.external_id }));
+  }
+
+  #venueItem(venueId, itemId) {
+    return typeof itemId === 'string' ? this.catalog(venueId).find((item) => item.id === itemId) : undefined;
+  }
+
+  setItemAvailability(actor, request) {
+    requireActor(actor, 'manager');
+    expectInput(request);
+    const { itemId, available } = request;
+    requireCondition(typeof available === 'boolean', 422, 'invalid_availability', 'Availability must be true or false.');
+    requireCondition(this.#venueItem(actor.venueId, itemId), 404, 'item_not_found', 'That menu item does not exist.');
+    transaction(this.#db, () => {
+      this.#db.prepare(`INSERT INTO item_availability(venue_id, item_id, available, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(venue_id, item_id) DO UPDATE SET available = excluded.available, updated_at = excluded.updated_at`)
+        .run(actor.venueId, itemId, Number(available), Date.now());
+      this.#event(actor.venueId, null, 'item_availability_updated', actor.id, null, { itemId, available });
+    });
+    return this.catalog(actor.venueId);
+  }
+
+  config(venueId) {
+    const row = this.#db.prepare('SELECT * FROM venue_config WHERE venue_id = ?').get(venueId);
+    return { name: venueId === 'small-victories' ? 'Small Victories' : venueId,
+      paused: Boolean(row?.paused), rushMode: Boolean(row?.rush_mode), posOffline: Boolean(row?.pos_offline),
+      captureFailure: Boolean(row?.capture_failure), capacitySeconds: row?.capacity_seconds ?? 180, ...pricing,
+      taxBps: row?.tax_bps ?? pricing.taxBps, posRoute: row?.pos_route ?? 'simulator', timeZone: row?.time_zone ?? 'America/New_York',
+      closeoutHour: row?.closeout_hour ?? 4, roundsPaymentGuid: row?.rounds_payment_guid ?? null, black: this.#black ? { ...this.#black } : null };
+  }
+
+  // Menu source: import from Toast into a reviewable diff, publish on approval, enable drinks one by one.
+  #catalogRows(venueId) {
+    return this.#db.prepare('SELECT * FROM catalog_items WHERE venue_id = ? ORDER BY position, item_id').all(venueId);
+  }
+
+  menuSource(actor) {
+    requireActor(actor, 'manager');
+    const rows = this.#catalogRows(actor.venueId);
+    const source = rows.some((row) => row.source === 'toast') ? 'toast' : 'prototype';
+    const overrides = this.#availability(actor.venueId);
+    const imports = this.#db.prepare(`SELECT MAX(created_at) AS imported, MAX(published_at) AS published FROM catalog_imports WHERE venue_id = ?`)
+      .get(actor.venueId);
+    const pending = this.#db.prepare(`SELECT id, diff FROM catalog_imports WHERE venue_id = ? AND state = 'pending_review'
+      ORDER BY created_at DESC LIMIT 1`).get(actor.venueId);
+    return { source, lastImportAt: imports.imported ?? null, lastPublishedAt: imports.published ?? null,
+      pendingImport: pending ? { id: pending.id, diff: JSON.parse(pending.diff) } : null,
+      items: rows.filter((row) => row.source === source).map((row) => ({ itemId: row.item_id, externalId: row.external_id, name: row.name,
+        category: row.category, menu: row.menu_group, price: row.price, enabled: Boolean(row.enabled), available: overrides.get(row.item_id) ?? true,
+        blockedReason: row.blocked_reason, prepSeconds: row.prep_seconds, prepSource: row.prep_source, catalogVersion: row.catalog_version })) };
+  }
+
+  async #fromToast(read) {
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof BridgeError) throw new DomainError(502, `toast_${error.code}`, error.message);
+      throw error;
+    }
+  }
+
+  // Reads Toast (menu, restaurant settings, payment types) and maps items; no writes.
+  async #readToastMenu() {
+    requireCondition(this.#toast, 409, 'toast_unavailable', 'No Toast connection is configured.');
+    const items = await this.#fromToast(() => this.#toast.fetchMenu());
+    const settings = await this.#fromToast(() => this.#toast.readConfig());
+    const paymentTypes = await this.#fromToast(() => this.#toast.listOtherPaymentTypes());
+    const taxCounts = new Map();
+    for (const item of items) taxCounts.set(item.taxRateGuids.join(','), (taxCounts.get(item.taxRateGuids.join(',')) ?? 0) + 1);
+    const standardTax = [...taxCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const imported = items.map((item) => {
+      const reasons = new Set();
+      if (item.onPos === false) reasons.add('hidden_on_pos');
+      if (item.price === null || ['SIZE_PRICE', 'OPEN_PRICE'].includes(item.pricingStrategy)) reasons.add('variable_price');
+      if (item.pricingStrategy === 'TIME_SPECIFIC_PRICE') reasons.add('time_based_price');
+      if (item.hasRequiredModifiers) reasons.add('required_modifiers');
+      if (item.hasPricedModifiers) reasons.add('priced_modifiers');
+      if (item.taxRateGuids.join(',') !== standardTax) reasons.add('tax_rate_differs');
+      return { externalId: item.externalId, name: item.name, description: item.description, group: item.group, menu: item.menu,
+        price: item.price, blockedReason: blockedOrder.find((reason) => reasons.has(reason)) ?? null };
+    });
+    const rounds = paymentTypes?.filter((type) => type.name.trim().toLowerCase() === 'rounds') ?? [];
+    const config = { timeZone: settings?.timeZone ?? null, closeoutHour: settings?.closeoutHour ?? null,
+      roundsPaymentGuid: rounds.length === 1 ? rounds[0].guid : null };
+    return { imported, config };
+  }
+
+  #importDiff(venueId, imported, config) {
+    const existing = new Map(this.#catalogRows(venueId).filter((row) => row.source === 'toast').map((row) => [row.external_id, row]));
+    const seen = new Set(imported.map((item) => item.externalId));
+    const fields = [['name', 'name'], ['price', 'price'], ['description', 'description'], ['group', 'category'], ['menu', 'menu_group'],
+      ['blockedReason', 'blocked_reason']];
+    const diff = { added: [], removed: [], changed: [], config,
+      blocked: imported.filter((item) => item.blockedReason).map(({ externalId, name, blockedReason }) => ({ externalId, name, reason: blockedReason })) };
+    for (const item of imported) {
+      const row = existing.get(item.externalId);
+      if (!row) { diff.added.push({ externalId: item.externalId, name: item.name, price: item.price }); continue; }
+      for (const [field, column] of fields) {
+        if (item[field] !== row[column]) diff.changed.push({ externalId: item.externalId, name: item.name, field, from: row[column], to: item[field] });
+      }
+    }
+    for (const row of existing.values()) if (!seen.has(row.external_id)) diff.removed.push({ externalId: row.external_id, name: row.name });
+    return diff;
+  }
+
+  // Dry run for the bridge CLI: the diff an import would produce, without recording an import.
+  async previewMenuImport(actor) {
+    requireActor(actor, 'manager');
+    const { imported, config } = await this.#readToastMenu();
+    return { diff: this.#importDiff(actor.venueId, imported, config), stored: false };
+  }
+
+  async importMenu(actor) {
+    requireActor(actor, 'manager');
+    const { imported, config } = await this.#readToastMenu();
+    return transaction(this.#db, () => {
+      const diff = this.#importDiff(actor.venueId, imported, config);
+      this.#db.prepare(`UPDATE catalog_imports SET state = 'rejected' WHERE venue_id = ? AND state = 'pending_review'`).run(actor.venueId);
+      const id = randomUUID();
+      this.#db.prepare(`INSERT INTO catalog_imports(id, venue_id, created_at, created_by, state, diff, items)
+        VALUES (?, ?, ?, ?, 'pending_review', ?, ?)`).run(id, actor.venueId, Date.now(), actor.id, JSON.stringify(diff), JSON.stringify(imported));
+      this.#event(actor.venueId, null, 'menu_import_created', actor.id, null,
+        { importId: id, added: diff.added.length, removed: diff.removed.length, changed: diff.changed.length, blocked: diff.blocked.length });
+      return { id, diff };
+    });
+  }
+
+  publishMenuImport(actor, importId) {
+    requireActor(actor, 'manager');
+    transaction(this.#db, () => {
+      const entry = typeof importId === 'string' && this.#db.prepare('SELECT * FROM catalog_imports WHERE id = ?').get(importId);
+      requireCondition(entry && entry.venue_id === actor.venueId, 404, 'import_not_found', 'That menu import does not exist.');
+      requireCondition(entry.state === 'pending_review', 409, 'import_not_pending', 'This menu import was already published or replaced.');
+      const items = JSON.parse(entry.items);
+      const existing = new Map(this.#catalogRows(actor.venueId).filter((row) => row.source === 'toast').map((row) => [row.external_id, row]));
+      const insert = this.#db.prepare(`INSERT INTO catalog_items(venue_id, item_id, external_id, source, position, name, description, category,
+        menu_group, price, prep_seconds, prep_source, enabled, blocked_reason) VALUES (?, ?, ?, 'toast', ?, ?, ?, ?, ?, ?, ?, 'estimated', 0, ?)`);
+      const update = this.#db.prepare(`UPDATE catalog_items SET position = ?, name = ?, description = ?, category = ?, menu_group = ?,
+        price = ?, blocked_reason = ?, enabled = ?, catalog_version = catalog_version + ? WHERE venue_id = ? AND item_id = ?`);
+      items.forEach((item, index) => {
+        const row = existing.get(item.externalId);
+        if (!row) {
+          insert.run(actor.venueId, item.externalId, item.externalId, index, item.name, item.description, item.group, item.menu, item.price,
+            prepDefaults[item.group] ?? 90, item.blockedReason);
+          return;
+        }
+        const changed = row.name !== item.name || row.price !== item.price || row.description !== item.description ||
+          row.category !== item.group || row.menu_group !== item.menu || row.blocked_reason !== item.blockedReason;
+        const enabled = row.enabled && !item.blockedReason && item.price !== null ? 1 : 0;
+        update.run(index, item.name, item.description, item.group, item.menu, item.price, item.blockedReason, enabled, Number(changed),
+          actor.venueId, row.item_id);
+      });
+      const kept = new Set(items.map((item) => item.externalId));
+      for (const row of existing.values()) {
+        if (!kept.has(row.external_id)) this.#db.prepare('DELETE FROM catalog_items WHERE venue_id = ? AND item_id = ?').run(actor.venueId, row.item_id);
+      }
+      this.#db.prepare(`UPDATE catalog_items SET enabled = 0 WHERE venue_id = ? AND source = 'prototype'`).run(actor.venueId);
+      const { config } = JSON.parse(entry.diff);
+      const settings = Object.entries(config).filter(([key, value]) => value !== null && configFields[key].valid(value));
+      if (settings.length) {
+        this.#db.prepare('INSERT INTO venue_config(venue_id) VALUES (?) ON CONFLICT(venue_id) DO NOTHING').run(actor.venueId);
+        this.#db.prepare(`UPDATE venue_config SET ${settings.map(([key]) => `${configFields[key].column} = ?`).join(', ')} WHERE venue_id = ?`)
+          .run(...settings.map(([, value]) => value), actor.venueId);
+      }
+      this.#db.prepare(`UPDATE catalog_imports SET state = 'published', published_at = ? WHERE id = ?`).run(Date.now(), entry.id);
+      this.#event(actor.venueId, null, 'menu_import_published', actor.id, null, { importId: entry.id, items: items.length });
+    });
+    return this.catalog(actor.venueId);
+  }
+
+  #catalogRow(actor, itemId) {
+    const row = typeof itemId === 'string' && this.#db.prepare('SELECT * FROM catalog_items WHERE venue_id = ? AND item_id = ?').get(actor.venueId, itemId);
+    requireCondition(row, 404, 'item_not_found', 'That menu item does not exist.');
+    return row;
+  }
+
+  setItemEnabled(actor, request) {
+    requireActor(actor, 'manager');
+    expectInput(request);
+    const { itemId, enabled } = request;
+    requireCondition(typeof enabled === 'boolean', 422, 'invalid_availability', 'Enabled must be true or false.');
+    transaction(this.#db, () => {
+      const row = this.#catalogRow(actor, itemId);
+      if (enabled) {
+        requireCondition(!row.blocked_reason && row.price !== null, 422, 'item_blocked', 'This item needs support Rounds does not have yet.');
+        const retired = row.source === 'prototype' && this.#db.prepare(`SELECT 1 FROM catalog_items WHERE venue_id = ? AND source = 'toast' LIMIT 1`).get(actor.venueId);
+        requireCondition(!retired, 422, 'item_blocked', 'This item is not on the Toast menu.');
+      }
+      this.#db.prepare('UPDATE catalog_items SET enabled = ? WHERE venue_id = ? AND item_id = ?').run(Number(enabled), actor.venueId, itemId);
+      this.#event(actor.venueId, null, 'menu_item_enabled', actor.id, null, { itemId, enabled });
+    });
+    return this.catalog(actor.venueId);
+  }
+
+  setItemPrepSeconds(actor, request) {
+    requireActor(actor, 'manager');
+    expectInput(request);
+    const { itemId, seconds } = request;
+    requireCondition(integerBetween(10, 900)(seconds), 422, 'invalid_configuration', 'Preparation time must be 10 to 900 seconds.');
+    transaction(this.#db, () => {
+      this.#catalogRow(actor, itemId);
+      this.#db.prepare(`UPDATE catalog_items SET prep_seconds = ?, prep_source = 'estimated' WHERE venue_id = ? AND item_id = ?`)
+        .run(seconds, actor.venueId, itemId);
+      this.#event(actor.venueId, null, 'menu_item_prep_updated', actor.id, null, { itemId, seconds });
+    });
+    return this.catalog(actor.venueId);
+  }
+
+  #order(id) { return this.#db.prepare('SELECT * FROM orders WHERE id = ?').get(id); }
+
+  #scopedOrder(actor, id) {
+    const row = typeof id === 'string' && this.#order(id);
+    requireCondition(row && row.venue_id === actor.venueId && (actor.role !== 'customer' || row.customer_id === actor.id),
+      404, 'order_not_found', 'Order not found.');
+    return row;
+  }
+
+  #lines(orderId) {
+    return this.#db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY position').all(orderId);
+  }
+
+  #view(row, actor) {
+    const customerToken = actor.role === 'customer' && actor.id === row.customer_id &&
+      row.payment_state === 'authorization_confirmed' && Date.now() < row.expires_at;
+    return { id: row.id, venueId: row.venue_id, customerId: row.customer_id, customerName: row.customer_name,
+      firstName: row.customer_first_name, lastName: row.customer_last_name,
+      items: this.#lines(row.id).map((line) => ({ id: line.id, itemId: line.item_id, name: line.name,
+        unitPrice: line.unit_price, quantity: 1, modifier: line.modifier, prepared: Boolean(line.prepared), externalItemId: line.external_item_id })),
+      money: JSON.parse(row.money), payment: { state: row.payment_state, providerId: row.provider_id, refunded: row.refunded },
+      ownerId: row.owner_id, version: row.version, fulfillment: row.fulfillment,
+      pos: { state: row.pos_state, externalId: row.pos_external_id }, settlement: { state: row.settlement_state },
+      word: row.word, color: colors[row.number % colors.length], number: row.number,
+      ...(customerToken && { claimToken: row.claim_token }), createdAt: row.created_at, updatedAt: row.updated_at,
+      expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
+      issue: row.service_issue ? JSON.parse(row.service_issue) : null, businessDate: row.business_date, posRoute: row.pos_route,
+      ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }) };
+  }
+
+  refundsFor(actor, id) {
+    requireActor(actor, 'manager');
+    const order = this.#scopedOrder(actor, id);
+    return this.#db.prepare(`SELECT * FROM payment_operations WHERE order_id = ? AND kind = 'refund' ORDER BY created_at`).all(order.id)
+      .map((op) => ({ key: op.key, amount: JSON.parse(op.params).amount, state: op.state, businessDate: op.business_date, createdAt: op.created_at }));
+  }
+
+  listOrders(actor) {
+    requireActor(actor, 'customer', 'bartender', 'manager');
+    const rows = actor.role === 'customer'
+      ? this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? AND customer_id = ? ORDER BY number DESC').all(actor.venueId, actor.id)
+      : this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? ORDER BY number DESC').all(actor.venueId);
+    return rows.map((row) => this.#view(row, actor));
+  }
+
+  getOrder(actor, id) {
+    requireActor(actor, 'customer', 'bartender', 'manager');
+    return this.#view(this.#scopedOrder(actor, id), actor);
+  }
+
+  #event(venueId, orderId, type, actorId, version, detail = {}) {
+    this.#db.prepare('INSERT INTO events(venue_id, order_id, type, actor_id, version, created_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(venueId, orderId, type, actorId, version, Date.now(), JSON.stringify(detail));
+  }
+
+  #advance(order, changes, type, actorId, detail) {
+    const assignments = Object.keys(changes).map((key) => `${key} = ?`);
+    assignments.push('version = version + 1', 'updated_at = ?');
+    const update = this.#db.prepare(`UPDATE orders SET ${assignments.join(', ')} WHERE id = ? AND version = ?`)
+      .run(...Object.values(changes), Date.now(), order.id, order.version);
+    if (update.changes !== 1) throw new Error('Order fencing invariant failed');
+    this.#event(order.venue_id, order.id, type, actorId, order.version + 1, detail);
+  }
+
+  #newPayment(order, kind, specifics = {}, clientKey = null, operationDate = null) {
+    const key = randomUUID();
+    const now = Date.now();
+    const params = { venueId: order.venue_id, orderId: order.id, providerId: order.provider_id,
+      currency: order.currency, amount: JSON.parse(order.money).total, requestedAt: now, ...specifics };
+    this.#db.prepare(`INSERT INTO payment_operations(key, order_id, kind, client_key, params, next_attempt_at, created_at, business_date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(key, order.id, kind, clientKey, JSON.stringify(params), now, now, operationDate);
+    return key;
+  }
+
+  async checkout(actor, request) {
+    requireActor(actor, 'customer');
+    const { idempotencyKey, selections, customerName, firstName, lastName, tipBps } = checkoutDetails(request);
+    const requestSnapshot = JSON.stringify({ selections, customerName, tipBps, ...(firstName || lastName ? { firstName, lastName } : {}) });
+    const { id, key } = transaction(this.#db, () => {
+      const existing = this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? AND customer_id = ? AND checkout_key = ?')
+        .get(actor.venueId, actor.id, idempotencyKey);
+      if (existing) {
+        requireCondition(existing.checkout_request === requestSnapshot, 409, 'idempotency_conflict', 'This checkout key belongs to a different round.');
+        return { id: existing.id, key: this.#db.prepare(`SELECT key FROM payment_operations WHERE order_id = ? AND kind = 'authorize'`).get(existing.id).key };
+      }
+      const config = this.config(actor.venueId);
+      requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
+      const { lines, money } = priceCheckout(selections, tipBps, (itemId) => this.#venueItem(actor.venueId, itemId), config.taxBps);
+      // A close-out venue can only sell drinks that map to a Toast item, or the sheet could not be rung in.
+      requireCondition(config.posRoute !== 'toast_closeout' || lines.every((line) => line.externalId), 422, 'item_unavailable',
+        'A selected item is not on this venue’s POS menu.');
+      requireCondition(actor.venueId === 'small-victories', 422, 'item_unavailable', 'No menu is configured for this venue.');
+      const occupied = new Set(this.#db.prepare('SELECT word FROM orders WHERE venue_id = ? AND closed_at IS NULL')
+        .all(actor.venueId).map((row) => row.word));
+      const word = words.find((candidate) => !occupied.has(candidate));
+      requireCondition(word, 503, 'intake_capacity', 'All order identifiers are in use. Try again when another round is complete.');
+      const now = Date.now();
+      const id = randomUUID();
+      const expiresAt = now + authorizationWindow;
+      this.#db.prepare(`INSERT INTO orders(id, venue_id, customer_id, customer_name, customer_first_name, customer_last_name, checkout_key, checkout_request, money, currency,
+        payment_state, fulfillment, word, claim_token, created_at, updated_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', 'authorization_requested', 'held', ?, ?, ?, ?, ?)`)
+        .run(id, actor.venueId, actor.id, customerName, firstName, lastName, idempotencyKey, requestSnapshot, JSON.stringify(money), word,
+          randomBytes(24).toString('base64url'), now, now, expiresAt);
+      const insertLine = this.#db.prepare(`INSERT INTO order_lines(id, order_id, position, item_id, name, unit_price, prep_seconds, modifier,
+        external_item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      lines.forEach((line, index) => insertLine.run(randomUUID(), id, index, line.id, line.name, line.price, line.prepSeconds, line.modifier,
+        line.externalId ?? null));
+      const key = this.#newPayment(this.#order(id), 'authorize', { expiresAt });
+      this.#event(actor.venueId, id, 'authorization_requested', actor.id, 1, { total: money.total });
+      return { id, key };
+    });
+    await this.#processPayment(key);
+    return this.getOrder(actor, id);
+  }
+
+  #workload(venueId, ownerId) {
+    return this.#db.prepare(`SELECT COALESCE(SUM(lines.prep_seconds), 0) AS seconds FROM orders
+      JOIN order_lines AS lines ON lines.order_id = orders.id
+      WHERE venue_id = ? AND owner_id = ? AND closed_at IS NULL AND lines.prepared = 0 AND service_issue IS NULL
+        AND payment_state IN ('capture_requested','capture_outcome_unknown','capture_confirmed')`).get(venueId, ownerId).seconds;
+  }
+
+  #capacity(order, ownerId, limit) {
+    const required = this.#lines(order.id).reduce((sum, line) => sum + (line.prepared ? 0 : line.prep_seconds), 0);
+    requireCondition(this.#workload(order.venue_id, ownerId) + required <= limit,
+      409, 'queue_capacity', 'This bartender has reached the preparation limit.');
+  }
+
+  async claim(actor, id, request) {
+    requireActor(actor, 'bartender');
+    expectInput(request);
+    expectEligible(request.eligible);
+    const key = transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      expectVersion(order, request.version);
+      requireCondition(order.payment_state === 'authorization_confirmed' && !order.owner_id && order.closed_at === null,
+        409, 'claim_unavailable', 'This round is no longer available to claim.');
+      requireCondition(Date.now() < order.expires_at, 409, 'authorization_expired', 'This authorization expired.');
+      if (request.claimToken !== undefined) {
+        requireCondition(request.claimToken === order.claim_token, 422, 'invalid_claim_token', 'The pickup code does not match this round.');
+      }
+      const config = this.config(actor.venueId);
+      requireCondition(!config.paused, 409, 'venue_paused', 'New claims are paused at this venue.');
+      this.#capacity(order, actor.id, config.capacitySeconds);
+      // The business date and POS route are fixed when capture is requested, not when it confirms.
+      this.#advance(order, { owner_id: actor.id, payment_state: 'capture_requested', fulfillment: 'held',
+        business_date: businessDate(Date.now(), config), pos_route: config.posRoute },
+        'capture_requested', actor.id, { ownerId: actor.id, eligibilityConfirmed: true, simulatedDecline: config.captureFailure });
+      if (config.captureFailure) {
+        this.#db.prepare('UPDATE venue_config SET capture_failure = 0 WHERE venue_id = ?').run(actor.venueId);
+      }
+      return this.#newPayment(order, 'capture', { simulateDecline: config.captureFailure });
+    });
+    await this.#processPayment(key);
+    return this.getOrder(actor, id);
+  }
+
+  #ownedProduction(actor, id, version) {
+    const order = this.#scopedOrder(actor, id);
+    expectVersion(order, version);
+    requireCondition(order.owner_id === actor.id, 403, 'ownership_required', 'Another bartender owns this round.');
+    requireCondition(order.payment_state === 'capture_confirmed' && ['preparing', 'ready'].includes(order.fulfillment),
+      409, 'production_blocked', 'This round is not available for production or handoff.');
+    return order;
+  }
+
+  prepare(actor, id, request) {
+    requireActor(actor, 'bartender');
+    expectInput(request);
+    const { version, itemId, prepared } = request;
+    requireCondition(typeof itemId === 'string' && typeof prepared === 'boolean', 400, 'invalid_preparation', 'A drink and preparation state are required.');
+    transaction(this.#db, () => {
+      const order = this.#ownedProduction(actor, id, version);
+      const line = this.#db.prepare('SELECT * FROM order_lines WHERE order_id = ? AND id = ?').get(id, itemId);
+      requireCondition(line, 404, 'line_not_found', 'Drink not found in this round.');
+      if (Boolean(line.prepared) === prepared) return;
+      this.#db.prepare('UPDATE order_lines SET prepared = ? WHERE id = ?').run(Number(prepared), itemId);
+      const ready = this.#lines(id).every((item) => item.prepared === 1);
+      this.#advance(order, { fulfillment: ready ? 'ready' : 'preparing' }, 'preparation_updated', actor.id, { itemId, prepared });
+    });
+    return this.getOrder(actor, id);
+  }
+
+  serve(actor, id, request) {
+    requireActor(actor, 'bartender');
+    expectInput(request);
+    expectEligible(request.eligible);
+    transaction(this.#db, () => {
+      const order = this.#ownedProduction(actor, id, request.version);
+      requireCondition(order.fulfillment === 'ready' && this.#lines(id).every((line) => line.prepared === 1),
+        409, 'round_not_ready', 'Prepare every drink before handoff.');
+      this.#advance(order, { fulfillment: 'served', closed_at: Date.now() }, 'round_served', actor.id, { eligibilityConfirmed: true });
+      if (order.pos_route !== 'toast_closeout') this.#enqueuePos(order, 'pos_serve', {});
+    });
+    return this.getOrder(actor, id);
+  }
+
+  confirm(actor, id) {
+    requireActor(actor, 'customer');
+    transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      requireCondition(order.fulfillment === 'served', 409, 'round_not_served', 'The bartender has not recorded handoff.');
+      if (order.confirmed_at !== null) return;
+      this.#advance(order, { confirmed_at: Date.now() }, 'receipt_acknowledged', actor.id);
+    });
+    return this.getOrder(actor, id);
+  }
+
+  // A service issue (guest absent, drink unavailable, cannot serve) pauses a captured round.
+  // It never moves money: the round resumes, or a manager resolves it through a refund.
+  reportIssue(actor, id, request) {
+    requireActor(actor, 'bartender');
+    expectInput(request);
+    const { version, reason } = request;
+    requireCondition(issueReasons.has(reason), 422, 'invalid_issue', 'Choose a supported service issue.');
+    transaction(this.#db, () => {
+      const order = this.#ownedProduction(actor, id, version);
+      const issue = { reason, reportedBy: actor.id, reportedAt: Date.now() };
+      this.#advance(order, { fulfillment: 'held', service_issue: JSON.stringify(issue) }, 'service_issue_reported', actor.id, { reason });
+    });
+    return this.getOrder(actor, id);
+  }
+
+  resumeService(actor, id, request) {
+    requireActor(actor, 'bartender', 'manager');
+    expectInput(request);
+    transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      expectVersion(order, request.version);
+      requireCondition(actor.role === 'manager' || order.owner_id === actor.id, 403, 'ownership_required', 'Only the owner or a manager can resume this round.');
+      requireCondition(order.service_issue && order.fulfillment === 'held' && order.closed_at === null && order.payment_state === 'capture_confirmed',
+        409, 'resume_blocked', 'This round has no open service issue that can be resumed.');
+      const ready = this.#lines(id).every((line) => line.prepared === 1);
+      this.#advance(order, { fulfillment: ready ? 'ready' : 'preparing', service_issue: null }, 'service_resumed', actor.id,
+        { reason: JSON.parse(order.service_issue).reason });
+    });
+    return this.getOrder(actor, id);
+  }
+
+  transfer(actor, id, request) {
+    requireActor(actor, 'bartender', 'manager');
+    expectInput(request);
+    const { version, ownerId } = request;
+    requireCondition(staffIds.has(ownerId), 422, 'invalid_owner', 'Select an authorized bartender.');
+    transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      expectVersion(order, version);
+      requireCondition(actor.role === 'manager' || order.owner_id === actor.id, 403, 'ownership_required', 'Only the owner or a manager can transfer this round.');
+      requireCondition(order.owner_id && order.closed_at === null && activePayments.has(order.payment_state),
+        409, 'transfer_blocked', 'This round cannot be transferred in its current state.');
+      if (order.owner_id === ownerId) return;
+      this.#capacity(order, ownerId, this.config(actor.venueId).capacitySeconds);
+      this.#advance(order, { owner_id: ownerId }, 'ownership_transferred', actor.id, { previousOwnerId: order.owner_id, ownerId });
+    });
+    return this.getOrder(actor, id);
+  }
+
+  #startVoid(order, actorId, expired = false) {
+    this.#advance(order, { payment_state: 'void_requested', fulfillment: 'held' }, 'void_requested', actorId, { expired });
+    return this.#newPayment(order, 'void', { expired });
+  }
+
+  async cancel(actor, id, request) {
+    requireActor(actor, 'customer', 'manager');
+    expectInput(request);
+    const key = transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      expectVersion(order, request.version);
+      requireCondition(!order.owner_id && order.payment_state === 'authorization_confirmed', 409, 'cancel_blocked',
+        'Only unclaimed authorized rounds can be cancelled.');
+      return this.#startVoid(order, actor.id, Date.now() >= order.expires_at);
+    });
+    await this.#processPayment(key);
+    return this.getOrder(actor, id);
+  }
+
+  async refund(actor, id, request) {
+    requireActor(actor, 'manager');
+    expectInput(request);
+    const { version, amount, idempotencyKey } = request;
+    expectKey(idempotencyKey);
+    requireCondition(Number.isSafeInteger(amount) && amount > 0, 422, 'invalid_refund', 'Enter a positive refund amount in whole cents.');
+    const key = transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      const existing = this.#db.prepare(`SELECT key, params FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND client_key = ?`)
+        .get(id, idempotencyKey);
+      if (existing) {
+        requireCondition(JSON.parse(existing.params).amount === amount, 409, 'idempotency_conflict', 'This refund key belongs to a different refund.');
+        return existing.key;
+      }
+      expectVersion(order, version);
+      requireCondition(capturedPayments.has(order.payment_state), 409, 'refund_blocked', 'A confirmed capture is required for refunds.');
+      const reservation = this.#db.prepare(`SELECT COALESCE(SUM(json_extract(params, '$.amount')), 0) AS amount FROM payment_operations
+        WHERE order_id = ? AND kind = 'refund' AND state IN ('pending','unknown')`).get(id).amount;
+      requireCondition(amount <= JSON.parse(order.money).total - order.refunded - reservation,
+        422, 'refund_exceeds_balance', 'This amount exceeds the unreserved refundable balance.');
+      requireCondition(reservation === 0, 409, 'refund_pending', 'Resolve the current refund before starting another.');
+      this.#advance(order, { payment_state: 'refund_requested', fulfillment: order.fulfillment === 'served' ? 'served' : 'held' },
+        'refund_requested', actor.id, { amount });
+      return this.#newPayment(order, 'refund', { amount }, idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
+    });
+    await this.#processPayment(key);
+    return this.getOrder(actor, id);
+  }
+
+  updateConfig(actor, patch) {
+    requireActor(actor, 'manager');
+    expectInput(patch);
+    const entries = Object.entries(patch);
+    requireCondition(entries.length > 0, 422, 'invalid_configuration', 'Provide at least one configuration change.');
+    for (const [key, value] of entries) {
+      requireCondition(Object.hasOwn(configFields, key) && configFields[key].valid(value), 422, 'invalid_configuration',
+        'A configuration field has an invalid name or value.');
+    }
+    requireCondition(patch.posRoute === undefined || supportedRoutes.has(patch.posRoute), 422, 'route_unsupported',
+      'That POS route needs an integration Rounds does not have yet.');
+    transaction(this.#db, () => {
+      const current = this.config(actor.venueId);
+      if (patch.posRoute !== undefined && patch.posRoute !== current.posRoute) {
+        // Never switch mid-night: every order of a business date must follow one route.
+        const busy = this.#db.prepare('SELECT 1 FROM orders WHERE venue_id = ? AND (closed_at IS NULL OR business_date = ?) LIMIT 1')
+          .get(actor.venueId, businessDate(Date.now(), current));
+        requireCondition(!busy, 409, 'route_change_blocked', 'Change the POS route after tonight’s close, when no rounds are open.');
+        this.#event(actor.venueId, null, 'venue.pos_route_changed', actor.id, null, { from: current.posRoute, to: patch.posRoute });
+      }
+      this.#db.prepare('INSERT INTO venue_config(venue_id) VALUES (?) ON CONFLICT(venue_id) DO NOTHING').run(actor.venueId);
+      const assignments = entries.map(([key]) => `${configFields[key].column} = ?`).join(', ');
+      this.#db.prepare(`UPDATE venue_config SET ${assignments} WHERE venue_id = ?`)
+        .run(...entries.map(([, value]) => encodeConfig(value)), actor.venueId);
+      this.#event(actor.venueId, null, 'configuration_updated', actor.id, null, patch);
+    });
+    return this.config(actor.venueId);
+  }
+
+  #processPayment(key, dueOnly = false, extras = {}) {
+    const running = this.#inflight.get(key);
+    if (running) return running;
+    const attempt = this.#attemptPayment(key, dueOnly, extras).finally(() => this.#inflight.delete(key));
+    this.#inflight.set(key, attempt);
+    return attempt;
+  }
+
+  async #attemptPayment(key, dueOnly, extras) {
+    const now = Date.now();
+    const op = transaction(this.#db, () => {
+      const operation = this.#db.prepare('SELECT * FROM payment_operations WHERE key = ?').get(key);
+      if (['succeeded', 'failed'].includes(operation.state) || (dueOnly && operation.next_attempt_at > now)) return null;
+      // Another process is talking to the provider about this key; its result will be applied there.
+      if ((operation.leased_until ?? 0) > now) return null;
+      this.#db.prepare('UPDATE payment_operations SET attempts = attempts + 1, leased_until = ? WHERE key = ?').run(now + paymentLeaseMs, key);
+      return operation;
+    });
+    if (!op) return;
+    try {
+      await this.#settlePayment(op, extras);
+    } finally {
+      if (!this.#closed) this.#db.prepare('UPDATE payment_operations SET leased_until = NULL WHERE key = ?').run(key);
+    }
+  }
+
+  async #settlePayment(op, extras) {
+    const { key } = op;
+    const params = JSON.parse(op.params);
+    let evidence;
+    try {
+      evidence = await this.payments.lookup(key, params);
+      if (!evidence) {
+        await this.payments.execute(key, op.kind, params, extras);
+        // Read the provider's committed record independently of the command response.
+        evidence = await this.payments.lookup(key, params);
+      }
+    } catch (error) {
+      if (!(error instanceof ProviderRetry)) throw error;
+      this.#markPaymentUnknown(op, error.code);
+      return;
+    }
+    const result = evidence?.result;
+    if (!evidence || evidence.kind !== op.kind || JSON.stringify(evidence.params) !== op.params ||
+      result.currency !== params.currency || result.amount !== params.amount ||
+      (op.kind === 'authorize' ? result.state === 'confirmed' && !result.providerId : result.providerId !== params.providerId) ||
+      !['confirmed', 'declined'].includes(result.state)) {
+      this.#markPaymentUnknown(op, 'provider_evidence_mismatch');
+      return;
+    }
+
+    transaction(this.#db, () => {
+      const changed = this.#db.prepare(`UPDATE payment_operations SET state = ?, finished_at = ?, last_error = ?
+        WHERE key = ? AND state IN ('pending','unknown')`)
+        .run(result.state === 'confirmed' ? 'succeeded' : 'failed', Date.now(), result.reason ?? null, key);
+      if (!changed.changes) return;
+      const order = this.#order(op.order_id);
+      if (result.state === 'declined') this.#applyDecline(order, op, result.reason);
+      else this.#applyPayment(order, op, result, params);
+    });
+  }
+
+  #markPaymentUnknown(op, reason) {
+    const state = `${op.kind === 'authorize' ? 'authorization' : op.kind}_outcome_unknown`;
+    transaction(this.#db, () => {
+      const changed = this.#db.prepare(`UPDATE payment_operations SET state = 'unknown', last_error = ?, next_attempt_at = ?
+        WHERE key = ? AND state IN ('pending','unknown')`).run(reason, Date.now() + backoff(op.attempts + 1), op.key);
+      if (!changed.changes) return;
+      const order = this.#order(op.order_id);
+      if (order.payment_state !== state) this.#advance(order, { payment_state: state }, state, 'payment-worker', { reason });
+    });
+  }
+
+  #applyDecline(order, op, reason) {
+    let changes;
+    if (op.kind === 'authorize') {
+      changes = { payment_state: reason === 'authorization_expired' ? 'authorization_expired' : 'authorization_failed',
+        fulfillment: 'cancelled', closed_at: Date.now() };
+    } else if (op.kind === 'capture') {
+      changes = { payment_state: reason === 'authorization_expired' ? 'authorization_expired' : 'capture_failed', closed_at: Date.now() };
+    } else if (op.kind === 'void') {
+      changes = { payment_state: 'void_failed' };
+    } else {
+      changes = { payment_state: order.refunded > 0 ? 'partially_refunded' : 'capture_confirmed',
+        fulfillment: order.fulfillment === 'served' ? 'served' : this.#lines(order.id).every((line) => line.prepared) ? 'ready' : 'preparing' };
+      if ((order.refunded > 0 || order.service_issue) && changes.fulfillment !== 'served') changes.fulfillment = 'held';
+    }
+    this.#advance(order, changes, `${op.kind}_declined`, 'payment-worker', { reason });
+  }
+
+  #applyPayment(order, op, result, params) {
+    const money = JSON.parse(order.money);
+    let changes;
+    if (op.kind === 'authorize') {
+      changes = { payment_state: 'authorization_confirmed', provider_id: result.providerId, fulfillment: 'waiting' };
+    } else if (op.kind === 'capture') {
+      changes = { payment_state: 'capture_confirmed', fulfillment: 'preparing' };
+      this.#postLedger(op, money, result.amount);
+      if (order.pos_route === 'toast_closeout') changes.pos_state = 'closeout_pending';
+      else this.#enqueuePos(order, 'pos_sale', { captureKey: op.key, currency: order.currency, money, total: money.total,
+        items: this.#lines(order.id).map((line) => ({ itemId: line.item_id, name: line.name, modifier: line.modifier,
+          unitPrice: line.unit_price, quantity: 1 })) });
+    } else if (op.kind === 'refund') {
+      const refunded = order.refunded + result.amount;
+      if (refunded > money.total) throw new Error('Refund exceeds original captured amount');
+      changes = { payment_state: refunded === money.total ? 'fully_refunded' : 'partially_refunded', refunded,
+        fulfillment: order.fulfillment === 'served' ? 'served' : 'held', closed_at: order.closed_at ?? Date.now() };
+      this.#postLedger(op, money, result.amount);
+      if (order.pos_route !== 'toast_closeout') this.#enqueuePos(order, 'pos_refund', { refundKey: op.key, amount: result.amount, refunded });
+    } else {
+      changes = { payment_state: params.expired ? 'authorization_expired' : 'voided', fulfillment: 'cancelled', closed_at: Date.now() };
+    }
+    this.#advance(order, changes, changes.payment_state, 'payment-worker', { amount: result.amount });
+  }
+
+  #postLedger(operation, money, amount) {
+    const postings = Object.entries(paymentPostings(operation.kind, money, amount));
+    if (postings.reduce((balance, [, amount]) => balance + amount, 0) !== 0) throw new Error('Unbalanced ledger journal');
+    const insert = this.#db.prepare('INSERT INTO ledger(operation_key, account, amount) VALUES (?, ?, ?)');
+    for (const [account, amount] of postings) insert.run(operation.key, account, amount);
+  }
+
+  #enqueuePos(order, type, specifics) {
+    const now = Date.now();
+    const { revision } = this.#db.prepare(`SELECT COALESCE(MAX(paid_revision), 0) + 1 AS revision FROM outbox WHERE order_id = ?`).get(order.id);
+    const params = { venueId: order.venue_id, orderId: order.id, revision, ...specifics };
+    this.#db.prepare(`INSERT INTO outbox(key, order_id, type, paid_revision, params, next_attempt_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), order.id, type, revision, JSON.stringify(params), now, now);
+    this.#updatePosState(order.id);
+  }
+
+  #updatePosState(id) {
+    const missing = this.#db.prepare(`SELECT state FROM outbox WHERE order_id = ? AND state != 'synced' ORDER BY paid_revision LIMIT 1`).get(id);
+    const synced = this.#db.prepare(`SELECT external_id FROM outbox WHERE order_id = ? AND state = 'synced' ORDER BY paid_revision DESC LIMIT 1`).get(id);
+    this.#db.prepare('UPDATE orders SET pos_state = ?, pos_external_id = ? WHERE id = ?')
+      .run(missing?.state ?? (synced ? 'synced' : 'not_required'), synced?.external_id ?? null, id);
+  }
+
+  #processPos(id, force) {
+    const entry = transaction(this.#db, () => {
+      const op = this.#db.prepare(`SELECT candidate.* FROM outbox AS candidate WHERE candidate.id = ? AND candidate.state != 'synced'
+        AND NOT EXISTS (SELECT 1 FROM outbox AS earlier WHERE earlier.order_id = candidate.order_id
+          AND earlier.paid_revision < candidate.paid_revision AND earlier.state != 'synced')`).get(id);
+      if (!op || (!force && op.next_attempt_at > Date.now()) || op.last_error?.startsWith('permanent:')) return null;
+      this.#db.prepare('UPDATE outbox SET attempts = attempts + 1, last_attempt_at = ? WHERE id = ?').run(Date.now(), id);
+      return op;
+    });
+    if (!entry) return;
+    const params = JSON.parse(entry.params);
+    let evidence = this.simulator.lookup(entry.key);
+    if (!evidence) {
+      try {
+        this.simulator.execute(entry.key, entry.type, params, { offline: this.config(params.venueId).posOffline });
+      } catch (error) {
+        if (!(error instanceof SimulatorRetry)) throw error;
+        this.#posOutcome(entry, null, error.code);
+        return;
+      }
+      evidence = this.simulator.lookup(entry.key);
+    }
+    if (!evidence || evidence.kind !== entry.type || JSON.stringify(evidence.params) !== entry.params) {
+      this.#posOutcome(entry, null, 'permanent:provider_evidence_mismatch');
+    } else if (evidence.result.state !== 'confirmed' || evidence.result.revision !== entry.paid_revision || !evidence.result.externalId) {
+      this.#posOutcome(entry, null, `permanent:${evidence.result.reason ?? 'provider_evidence_mismatch'}`);
+    } else {
+      this.#posOutcome(entry, evidence.result.externalId, null);
+    }
+  }
+
+  #posOutcome(entry, externalId, reason) {
+    transaction(this.#db, () => {
+      const changed = this.#db.prepare(`UPDATE outbox SET state = ?, external_id = ?, last_error = ?, next_attempt_at = ?
+        WHERE id = ? AND state != 'synced'`).run(reason ? 'blocked' : 'synced', externalId, reason,
+        Date.now() + (reason ? backoff(entry.attempts + 1) : 0), entry.id);
+      if (!changed.changes) return;
+      this.#updatePosState(entry.order_id);
+      const order = this.#order(entry.order_id);
+      if (!reason || entry.last_error !== reason) {
+        this.#event(order.venue_id, order.id, reason ? 'pos_blocked' : 'pos_synced', 'pos-worker', order.version,
+          { type: entry.type, revision: entry.paid_revision, reason });
+      }
+    });
+  }
+
+  async tick({ force = false } = {}) {
+    await this.#runWork(force);
+    await this.#reverifyCloseouts(force);
+  }
+
+  // Close-outs: issue a sheet, the manager rings it into Toast, Rounds reads Toast back and verifies.
+  #closeoutView(row) {
+    return { id: row.id, venueId: row.venue_id, businessDate: row.business_date, revision: row.revision, state: row.state,
+      sheet: JSON.parse(row.sheet), findings: JSON.parse(row.findings), createdAt: row.created_at, issuedBy: row.issued_by,
+      enteredAt: row.entered_at, enteredBy: row.entered_by, verifiedAt: row.verified_at, lastCheckedAt: row.last_checked_at,
+      waivedBy: row.waived_by, waiveReason: row.waive_reason, lastError: row.last_error ? { code: row.last_error, at: row.last_error_at } : null };
+  }
+
+  #scopedCloseout(actor, id) {
+    const row = typeof id === 'string' && this.#db.prepare('SELECT * FROM closeouts WHERE id = ?').get(id);
+    requireCondition(row && row.venue_id === actor.venueId, 404, 'closeout_not_found', 'Close-out not found.');
+    return row;
+  }
+
+  #expectDate(date) {
+    requireCondition(isBusinessDate(date), 422, 'invalid_business_date', 'Choose a valid business date.');
+  }
+
+  #buildSheet(venueId, date) {
+    const config = this.config(venueId);
+    const catalogInfo = new Map(this.#db.prepare('SELECT external_id, category, menu_group FROM catalog_items WHERE venue_id = ? AND external_id IS NOT NULL')
+      .all(venueId).map((row) => [row.external_id, row]));
+    const orders = this.#db.prepare(`SELECT * FROM orders WHERE venue_id = ? AND pos_route = 'toast_closeout' AND business_date <= ?
+      ORDER BY number`).all(venueId, date);
+    const isMember = this.#db.prepare('SELECT 1 FROM closeout_members WHERE venue_id = ? AND kind = ? AND ref = ?');
+    const blockers = orders.filter((order) => /requested|unknown/.test(order.payment_state))
+      .map((order) => ({ orderId: order.id, word: order.word, businessDate: order.business_date, reason: order.payment_state }));
+    const succeededRefunds = this.#db.prepare(`SELECT * FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND state = 'succeeded'`);
+    const sales = orders.filter((order) => capturedPayments.has(order.payment_state) && !isMember.get(venueId, 'sale', order.id)).map((order) => {
+      const money = JSON.parse(order.money);
+      const refunds = succeededRefunds.all(order.id);
+      const refunded = refunds.reduce((total, op) => total + JSON.parse(op.params).amount, 0);
+      return { orderId: order.id, businessDate: order.business_date, ownerId: order.owner_id, money,
+        refundedSameNightFully: refunded === money.total && refunds.every((op) => op.business_date === order.business_date),
+        lines: this.#lines(order.id).map((line) => ({ externalId: line.external_item_id, name: line.name, unitPrice: line.unit_price,
+          group: catalogInfo.get(line.external_item_id)?.category ?? '', menu: catalogInfo.get(line.external_item_id)?.menu_group ?? '' })) };
+    });
+    const refunds = this.#db.prepare(`SELECT op.* FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
+      WHERE orders.venue_id = ? AND orders.pos_route = 'toast_closeout' AND op.kind = 'refund' AND op.state = 'succeeded' AND op.business_date <= ?
+      ORDER BY op.created_at`).all(venueId, date)
+      .filter((op) => !isMember.get(venueId, 'refund', op.key))
+      .map((op) => ({ key: op.key, orderId: op.order_id, businessDate: op.business_date, amount: JSON.parse(op.params).amount, at: op.finished_at }));
+    return buildCloseout({ businessDate: date, taxBps: config.taxBps, sales, refunds, blockers });
+  }
+
+  closeoutDraft(actor, date) {
+    requireActor(actor, 'manager');
+    this.#expectDate(date);
+    return this.#buildSheet(actor.venueId, date);
+  }
+
+  issueCloseout(actor, date) {
+    requireActor(actor, 'manager');
+    this.#expectDate(date);
+    const id = transaction(this.#db, () => {
+      requireCondition(date <= businessDate(Date.now(), this.config(actor.venueId)), 422, 'future_business_date', 'That business date has not started yet.');
+      const revisions = this.#db.prepare('SELECT * FROM closeouts WHERE venue_id = ? AND business_date = ? ORDER BY revision').all(actor.venueId, date);
+      requireCondition(!revisions.some((row) => closedOutStates.has(row.state)), 409, 'closeout_frozen',
+        'This night was already rung into Toast. Later changes appear on the current night’s sheet.');
+      const sheet = this.#buildSheet(actor.venueId, date);
+      requireCondition(!sheet.blockers.length, 409, 'closeout_blocked',
+        `Resolve ${sheet.blockers.length} uncertain payment${sheet.blockers.length === 1 ? '' : 's'} before issuing this close-out.`);
+      this.#db.prepare(`UPDATE closeouts SET state = 'draft' WHERE venue_id = ? AND business_date = ? AND state = 'issued'`).run(actor.venueId, date);
+      const closeoutId = randomUUID();
+      const revision = (revisions.at(-1)?.revision ?? 0) + 1;
+      this.#db.prepare(`INSERT INTO closeouts(id, venue_id, business_date, revision, state, sheet, created_at, issued_by)
+        VALUES (?, ?, ?, ?, 'issued', ?, ?, ?)`).run(closeoutId, actor.venueId, date, revision, JSON.stringify(sheet), Date.now(), actor.id);
+      this.#event(actor.venueId, null, 'closeout_issued', actor.id, null, { closeoutId, businessDate: date, revision,
+        orders: sheet.orderCount, subtotal: sheet.subtotal, tips: sheet.tips });
+      return closeoutId;
+    });
+    return this.getCloseout(actor, id);
+  }
+
+  getCloseout(actor, id) {
+    requireActor(actor, 'manager');
+    return this.#closeoutView(this.#scopedCloseout(actor, id));
+  }
+
+  listCloseouts(actor) {
+    requireActor(actor, 'manager');
+    return this.#db.prepare('SELECT * FROM closeouts WHERE venue_id = ? ORDER BY business_date DESC, revision DESC').all(actor.venueId)
+      .map((row) => this.#closeoutView(row));
+  }
+
+  markCloseoutEntered(actor, id, request) {
+    requireActor(actor, 'manager');
+    expectInput(request);
+    transaction(this.#db, () => {
+      const row = this.#scopedCloseout(actor, id);
+      requireCondition(Number.isSafeInteger(request.revision) && request.revision === row.revision, 409, 'stale_version',
+        'This close-out changed. Refresh it and try again.');
+      if (closedOutStates.has(row.state)) return; // Already entered: a repeated tap changes nothing.
+      requireCondition(row.state === 'issued', 409, 'stale_version', 'A newer revision of this close-out was issued.');
+      const sheet = JSON.parse(row.sheet);
+      // Excluded same-night full refunds become members too, so neither the sale nor its refund reappears on a later sheet.
+      const members = [...sheet.orders, ...sheet.excludedOrders].map((ref) => ['sale', ref])
+        .concat([...sheet.refunds.map((refund) => refund.key), ...sheet.excludedRefunds].map((ref) => ['refund', ref]));
+      const taken = this.#db.prepare('SELECT 1 FROM closeout_members WHERE venue_id = ? AND kind = ? AND ref = ?');
+      requireCondition(!members.some(([kind, ref]) => taken.get(actor.venueId, kind, ref)), 409, 'closeout_stale',
+        'Some of these sales were already rung in on another close-out. Issue this night again.');
+      const insert = this.#db.prepare('INSERT INTO closeout_members(venue_id, kind, ref, closeout_id) VALUES (?, ?, ?, ?)');
+      for (const [kind, ref] of members) insert.run(actor.venueId, kind, ref, row.id);
+      this.#db.prepare(`UPDATE closeouts SET state = 'entered', entered_at = ?, entered_by = ? WHERE id = ?`).run(Date.now(), actor.id, row.id);
+      this.#event(actor.venueId, null, 'closeout_entered', actor.id, null, { closeoutId: row.id, businessDate: row.business_date, revision: row.revision });
+    });
+    return this.getCloseout(actor, id);
+  }
+
+  #memberSales(closeoutId) {
+    return this.#db.prepare(`SELECT ref FROM closeout_members WHERE closeout_id = ? AND kind = 'sale'`).all(closeoutId).map((row) => row.ref);
+  }
+
+  // Toast checks already matched to another of this venue's close-outs never count for this one.
+  #claimedChecks(venueId, closeoutId) {
+    return this.#db.prepare(`SELECT matched_checks FROM closeouts WHERE venue_id = ? AND id IS NOT ? AND state != 'draft'`).all(venueId, closeoutId)
+      .flatMap((row) => JSON.parse(row.matched_checks));
+  }
+
+  async #compareWithToast(sheet, roundsPaymentGuid, claimedGuids) {
+    requireCondition(this.#toast, 409, 'toast_unavailable', 'No Toast connection is configured.');
+    requireCondition(roundsPaymentGuid, 409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
+    const read = (date) => this.#fromToast(() => this.#toast.listChecks({ businessDate: date, roundsPaymentGuid }));
+    const toast = { checksForDate: await read(sheet.businessDate), checksForNextDate: await read(nextDate(sheet.businessDate)), claimedGuids };
+    return { ...verifyCloseout(sheet, toast), matched: matchChecks(sheet, toast).matched };
+  }
+
+  async #verify(row, actorId) {
+    const result = await this.#compareWithToast(JSON.parse(row.sheet), this.config(row.venue_id).roundsPaymentGuid, this.#claimedChecks(row.venue_id, row.id));
+    transaction(this.#db, () => {
+      const now = Date.now();
+      const changed = this.#db.prepare(`UPDATE closeouts SET state = ?, findings = ?, matched_checks = ?, last_checked_at = ?, verified_at = ?,
+        last_error = NULL, last_error_at = NULL WHERE id = ? AND revision = ? AND state IN ('entered','discrepancy')`)
+        .run(result.state, JSON.stringify(result.findings), JSON.stringify(result.matched), now, result.state === 'verified' ? now : null, row.id, row.revision);
+      if (!changed.changes) return;
+      if (result.state === 'verified') {
+        const update = this.#db.prepare(`UPDATE orders SET pos_state = 'closeout_verified' WHERE id = ?`);
+        for (const orderId of this.#memberSales(row.id)) update.run(orderId);
+      }
+      this.#event(row.venue_id, null, `closeout_${result.state}`, actorId, null,
+        { closeoutId: row.id, businessDate: row.business_date, findings: result.findings.map((finding) => finding.code) });
+    });
+  }
+
+  async verifyCloseoutNow(actor, id) {
+    requireActor(actor, 'manager');
+    const row = this.#scopedCloseout(actor, id);
+    if (['entered', 'discrepancy'].includes(row.state)) await this.#verify(row, actor.id);
+    else requireCondition(['verified', 'waived'].includes(row.state), 409, 'closeout_not_entered', 'Mark this close-out entered in Toast first.');
+    return this.getCloseout(actor, id);
+  }
+
+  // Dry run for the bridge CLI: compares the night's latest sheet (or tonight's draft) with Toast and stores nothing.
+  async previewVerification(actor, date) {
+    requireActor(actor, 'manager');
+    this.#expectDate(date);
+    const current = this.#db.prepare(`SELECT * FROM closeouts WHERE venue_id = ? AND business_date = ? AND state != 'draft'
+      ORDER BY revision DESC LIMIT 1`).get(actor.venueId, date);
+    const sheet = current ? JSON.parse(current.sheet) : this.#buildSheet(actor.venueId, date);
+    let roundsPaymentGuid = this.config(actor.venueId).roundsPaymentGuid;
+    if (!roundsPaymentGuid && this.#toast) {
+      const rounds = (await this.#fromToast(() => this.#toast.listOtherPaymentTypes()))?.filter((type) => type.name.trim().toLowerCase() === 'rounds') ?? [];
+      roundsPaymentGuid = rounds.length === 1 ? rounds[0].guid : null;
+    }
+    const result = await this.#compareWithToast(sheet, roundsPaymentGuid, this.#claimedChecks(actor.venueId, current?.id ?? null));
+    return { businessDate: date, sheetSource: current ? 'closeout' : 'draft', closeoutId: current?.id ?? null, revision: current?.revision ?? null,
+      closeoutState: current?.state ?? null, result: result.state, findings: result.findings, stored: false };
+  }
+
+  // Redacted support snapshot: settings, counts and states only. No customer names, claim tokens, credentials or event details.
+  diagnostics(actor) {
+    requireActor(actor, 'manager');
+    const venueId = actor.venueId;
+    const grouped = (rows) => rows.reduce((out, row) => {
+      out[row.a] = row.b === undefined ? row.n : { ...out[row.a], [row.b]: row.n };
+      return out;
+    }, {});
+    const catalog = this.#db.prepare(`SELECT source, COUNT(*) AS items, SUM(enabled) AS enabled, SUM(blocked_reason IS NOT NULL) AS blocked
+      FROM catalog_items WHERE venue_id = ? GROUP BY source`).all(venueId);
+    return {
+      config: this.config(venueId),
+      catalog: Object.fromEntries(catalog.map((row) => [row.source, { items: row.items, enabled: row.enabled, blocked: row.blocked }])),
+      orders: grouped(this.#db.prepare(`SELECT payment_state AS a, pos_state AS b, COUNT(*) AS n FROM orders WHERE venue_id = ? GROUP BY a, b`).all(venueId)),
+      operations: grouped(this.#db.prepare(`SELECT op.kind AS a, op.state AS b, COUNT(*) AS n FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
+        WHERE orders.venue_id = ? GROUP BY a, b`).all(venueId)),
+      outbox: grouped(this.#db.prepare(`SELECT outbox.state AS a, COUNT(*) AS n FROM outbox JOIN orders ON orders.id = outbox.order_id
+        WHERE orders.venue_id = ? GROUP BY a`).all(venueId)),
+      closeouts: this.#db.prepare('SELECT * FROM closeouts WHERE venue_id = ? ORDER BY business_date DESC, revision DESC').all(venueId)
+        .map((row) => ({ businessDate: row.business_date, revision: row.revision, state: row.state, findings: JSON.parse(row.findings).map((item) => item.code),
+          lastCheckedAt: row.last_checked_at })),
+    };
+  }
+
+  async #reverifyCloseouts(force) {
+    if (!this.#toast) return;
+    const due = this.#db.prepare(`SELECT * FROM closeouts WHERE state IN ('entered','discrepancy') AND (? OR last_checked_at IS NULL OR last_checked_at <= ?)`)
+      .all(Number(force), Date.now() - reverifyInterval);
+    for (const row of due) {
+      try {
+        await this.#verify(row, 'closeout-worker');
+      } catch (error) {
+        // Toast unreachable or not configured: keep the verdict, record why (a code only, never a message body), retry next interval.
+        const code = error instanceof DomainError ? error.code : 'internal_error';
+        if (code === 'internal_error') console.error(`close-out re-verification failed: ${error?.name ?? 'Error'}`);
+        const now = Date.now();
+        this.#db.prepare('UPDATE closeouts SET last_checked_at = ?, last_error = ?, last_error_at = ? WHERE id = ?').run(now, code, now, row.id);
+      }
+    }
+  }
+
+  waiveCloseout(actor, id, request) {
+    requireActor(actor, 'manager');
+    expectInput(request);
+    const reason = typeof request.reason === 'string' ? request.reason.trim() : '';
+    requireCondition(reason.length >= 10 && reason.length <= 500 && !/[\p{Cc}]/u.test(reason), 422, 'invalid_reason',
+      'Write a reason of 10 to 500 characters.');
+    transaction(this.#db, () => {
+      const row = this.#scopedCloseout(actor, id);
+      requireCondition(Number.isSafeInteger(request.revision) && request.revision === row.revision, 409, 'stale_version',
+        'This close-out changed. Refresh it and try again.');
+      requireCondition(['entered', 'discrepancy'].includes(row.state), 409, 'waive_blocked', 'Only an entered close-out with open findings can be waived.');
+      this.#db.prepare(`UPDATE closeouts SET state = 'waived', waived_by = ?, waive_reason = ? WHERE id = ?`).run(actor.id, reason, row.id);
+      const update = this.#db.prepare(`UPDATE orders SET pos_state = 'closeout_waived' WHERE id = ?`);
+      for (const orderId of this.#memberSales(row.id)) update.run(orderId);
+      this.#event(actor.venueId, null, 'closeout_waived', actor.id, null, { closeoutId: row.id, businessDate: row.business_date, reason });
+    });
+    return this.getCloseout(actor, id);
+  }
+
+  async #runWork(force, venueId = null) {
+    transaction(this.#db, () => {
+      const expired = this.#db.prepare(`SELECT * FROM orders WHERE payment_state = 'authorization_confirmed' AND expires_at <= ?
+        AND (? IS NULL OR venue_id = ?)`).all(Date.now(), venueId, venueId);
+      expired.forEach((order) => this.#startVoid(order, 'payment-worker', true));
+    });
+    const payments = this.#db.prepare(`SELECT op.key FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
+      WHERE op.state IN ('pending','unknown') AND (? OR op.next_attempt_at <= ?) AND (? IS NULL OR orders.venue_id = ?)
+      ORDER BY op.created_at`).all(Number(force), Date.now(), venueId, venueId);
+    for (const { key } of payments) await this.#processPayment(key, !force);
+
+    const entries = this.#db.prepare(`SELECT outbox.id FROM outbox JOIN orders ON orders.id = outbox.order_id
+      WHERE outbox.state != 'synced' AND (? OR outbox.next_attempt_at <= ?) AND (? IS NULL OR orders.venue_id = ?)
+      ORDER BY outbox.id`).all(Number(force), Date.now(), venueId, venueId);
+    for (const { id } of entries) this.#processPos(id, force);
+  }
+
+  #accounting(venueId) {
+    const orders = this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? ORDER BY number').all(venueId);
+    const operations = this.#db.prepare(`SELECT op.* FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
+      WHERE orders.venue_id = ? ORDER BY op.created_at`).all(venueId);
+    const ledger = this.#db.prepare(`SELECT ledger.* FROM ledger JOIN payment_operations AS op ON op.key = ledger.operation_key
+      JOIN orders ON orders.id = op.order_id WHERE orders.venue_id = ?`).all(venueId);
+    const outbox = this.#db.prepare('SELECT outbox.* FROM outbox JOIN orders ON orders.id = outbox.order_id WHERE orders.venue_id = ? ORDER BY outbox.id')
+      .all(venueId);
+    return { orders, operations, ledger, outbox };
+  }
+
+  #compareSimulator(venueId, { orders, operations, ledger, outbox }) {
+    const findings = [];
+    const finding = (severity, code, message, orderId) => findings.push({ severity, code, message, ...(orderId && { orderId }) });
+    const orderById = new Map(orders.map((order) => [order.id, order]));
+    const operationByKey = new Map(operations.map((op) => [op.key, op]));
+    const outboxByKey = new Map(outbox.map((op) => [op.key, op]));
+    const effects = this.simulator.effects(venueId);
+    const evidenceByKey = new Map(effects.map((effect) => [effect.key, effect]));
+    const ledgerByKey = new Map();
+    for (const posting of ledger) {
+      if (!ledgerByKey.has(posting.operation_key)) ledgerByKey.set(posting.operation_key, new Map());
+      ledgerByKey.get(posting.operation_key).set(posting.account, posting.amount);
+    }
+
+    for (const effect of effects) {
+      const operation = effect.kind.startsWith('pos_') ? outboxByKey.get(effect.key) : operationByKey.get(effect.key);
+      if (!operation) finding('error', 'unrecognized_provider_effect', `Simulator recorded ${effect.kind} without a local operation.`, effect.orderId);
+      else if (effect.kind !== (operation.kind ?? operation.type) || effect.orderId !== operation.order_id || JSON.stringify(effect.params) !== operation.params) {
+        finding('error', 'provider_request_mismatch', 'The independent simulator record differs from the persisted operation.', effect.orderId);
+      }
+    }
+
+    const confirmedCapture = new Set();
+    const pendingCapture = new Set();
+    const refundTotals = new Map();
+    const pendingRefunds = new Set();
+    for (const op of operations) {
+      const evidence = evidenceByKey.get(op.key)?.result;
+      const params = JSON.parse(op.params);
+      if (op.state === 'succeeded' && (evidence?.state !== 'confirmed' || evidence.amount !== params.amount ||
+        evidence.currency !== params.currency || evidence.providerId !== orderById.get(op.order_id).provider_id)) {
+        finding('error', 'payment_evidence_mismatch', 'A confirmed payment operation lacks matching independent evidence.', op.order_id);
+      }
+      if (op.state === 'failed' && evidence?.state !== 'declined') {
+        finding('error', 'missing_decline_evidence', 'A declined payment operation lacks corresponding simulator evidence.', op.order_id);
+      }
+      if (['pending', 'unknown'].includes(op.state)) {
+        finding('warning', 'payment_pending', `The ${op.kind} outcome still needs verification.`, op.order_id);
+        if (op.kind === 'capture') pendingCapture.add(op.order_id);
+        if (op.kind === 'refund') pendingRefunds.add(op.order_id);
+      }
+      const postings = ledgerByKey.get(op.key) ?? new Map();
+      if (op.state === 'succeeded' && ['capture', 'refund'].includes(op.kind)) {
+        const expected = Object.entries(paymentPostings(op.kind, JSON.parse(orderById.get(op.order_id).money), params.amount));
+        if (postings.size !== expected.length || expected.some(([account, amount]) => postings.get(account) !== amount)) {
+          finding('error', 'ledger_posting_mismatch', 'Ledger postings differ from the confirmed financial operation.', op.order_id);
+        }
+        if (op.kind === 'capture') confirmedCapture.add(op.order_id);
+        else refundTotals.set(op.order_id, (refundTotals.get(op.order_id) ?? 0) + params.amount);
+      } else if (postings.size) {
+        finding('error', 'unexpected_ledger_posting', 'A ledger posting has no confirmed capture or refund.', op.order_id);
+      }
+    }
+
+    const paymentByOrder = new Map(this.simulator.payments(venueId).map((payment) => [payment.order_id, payment]));
+    const overdueBefore = addDays(businessDate(Date.now(), this.config(venueId)), -1);
+    const coveredSales = new Set(this.#db.prepare(`SELECT members.ref FROM closeout_members AS members
+      JOIN closeouts ON closeouts.id = members.closeout_id WHERE members.venue_id = ? AND members.kind = 'sale'
+        AND closeouts.state IN ('verified','waived')`).all(venueId).map((row) => row.ref));
+    const posByOrder = new Map(this.simulator.posOrders(venueId).map((pos) => [pos.order_id, pos]));
+    const posSales = new Set();
+    const syncedPos = new Map();
+    for (const row of outbox) {
+      if (row.type === 'pos_sale') posSales.add(row.order_id);
+      if (row.state !== 'synced') {
+        finding(row.last_error?.startsWith('permanent:') ? 'error' : 'warning', 'pos_unsynced',
+          `POS operation ${row.type} is ${row.state}.`, row.order_id);
+        continue;
+      }
+      const record = evidenceByKey.get(row.key)?.result;
+      if (record?.state !== 'confirmed' || record.externalId !== row.external_id || record.revision !== row.paid_revision) {
+        finding('error', 'pos_evidence_mismatch', 'The acknowledged POS operation lacks matching simulator evidence.', row.order_id);
+      }
+      syncedPos.set(row.order_id, row);
+    }
+
+    for (const order of orders) {
+      const money = JSON.parse(order.money);
+      const payment = paymentByOrder.get(order.id);
+      if (order.provider_id && (!payment || payment.id !== order.provider_id || payment.amount !== money.total || payment.currency !== order.currency)) {
+        finding('error', 'payment_record_mismatch', 'The simulator payment record differs from the order snapshot.', order.id);
+      }
+      if (payment && ((order.payment_state === 'authorization_confirmed' && payment.state !== 'authorized') ||
+        (['voided', 'authorization_expired', 'capture_failed'].includes(order.payment_state) && payment.state !== 'voided'))) {
+        finding('error', 'authorization_state_mismatch', 'The simulator hold state disagrees with the order authorization or release.', order.id);
+      }
+      if (order.payment_state === 'void_failed') {
+        finding('error', 'void_failed', 'The provider declined the void. The release of this hold requires review.', order.id);
+      }
+      if (confirmedCapture.has(order.id) !== capturedPayments.has(order.payment_state) ||
+        (confirmedCapture.has(order.id) && (payment?.state !== 'captured' || (order.pos_route !== 'toast_closeout' && !posSales.has(order.id)))) ||
+        (payment?.state === 'captured' && !confirmedCapture.has(order.id) && !pendingCapture.has(order.id))) {
+        finding('error', 'capture_state_mismatch', 'Capture, payment state and POS intent do not agree.', order.id);
+      }
+      if ((refundTotals.get(order.id) ?? 0) !== order.refunded ||
+        (payment && payment.refunded !== order.refunded && !pendingRefunds.has(order.id))) {
+        finding('error', 'refund_total_mismatch', 'Refund totals do not agree across the order, operation journal and simulator.', order.id);
+      }
+      if (order.pos_route === 'toast_closeout' && capturedPayments.has(order.payment_state) && order.business_date < overdueBefore &&
+        !coveredSales.has(order.id)) {
+        finding('warning', 'closeout_overdue', `This sale from ${order.business_date} is not in a verified or waived close-out.`, order.id);
+      }
+      if (order.fulfillment === 'served' && !confirmedCapture.has(order.id)) {
+        finding('error', 'unpaid_handoff', 'A served order has no confirmed capture.', order.id);
+      }
+      const pos = posByOrder.get(order.id);
+      const sync = syncedPos.get(order.id);
+      if (sync && (!pos || pos.id !== sync.external_id || pos.revision < sync.paid_revision)) {
+        finding('error', 'pos_record_mismatch', 'The POS order differs from its last acknowledged revision.', order.id);
+      }
+      if (order.pos_state === 'synced' && pos && (pos.refunded !== order.refunded ||
+        Boolean(pos.served) !== (order.fulfillment === 'served') || pos.revision !== sync?.paid_revision)) {
+        finding('error', 'pos_state_mismatch', 'The synced POS record does not match the order’s refunds or handoff.', order.id);
+      }
+    }
+    for (const id of new Set([...paymentByOrder.keys(), ...posByOrder.keys()])) {
+      if (!orderById.has(id)) finding('error', 'orphan_provider_order', 'A simulator order has no local record.', id);
+    }
+    return findings;
+  }
+
+  // Refunds are never rung into Toast (spec §6). Listing them lets the accountant reconcile Toast gross against Rounds net.
+  #closeoutExport(venueId, { orders, operations }) {
+    const toastOrders = new Map(orders.filter((order) => order.pos_route === 'toast_closeout').map((order) => [order.id, order]));
+    const excluded = new Set(this.#db.prepare(`SELECT sheet FROM closeouts WHERE venue_id = ? AND state IN ('entered','verified','discrepancy','waived')`)
+      .all(venueId).flatMap((row) => JSON.parse(row.sheet).excludedOrders));
+    const members = new Set(this.#db.prepare(`SELECT ref FROM closeout_members WHERE venue_id = ? AND kind = 'sale'`).all(venueId).map((row) => row.ref));
+    const refunds = operations.filter((op) => op.kind === 'refund' && op.state === 'succeeded' && toastOrders.has(op.order_id));
+    const sameNightFull = (order) => {
+      const own = refunds.filter((op) => op.order_id === order.id);
+      return own.reduce((total, op) => total + JSON.parse(op.params).amount, 0) === JSON.parse(order.money).total &&
+        own.every((op) => op.business_date === order.business_date);
+    };
+    const listed = refunds.filter((op) => {
+      const order = toastOrders.get(op.order_id);
+      return !excluded.has(order.id) && (members.has(order.id) || !sameNightFull(order));
+    }).map((op) => ({ key: op.key, orderId: op.order_id, amount: JSON.parse(op.params).amount, businessDate: op.business_date, at: op.finished_at }));
+    return { refundsNotInToast: listed, toastGrossExceedsNetBy: listed.reduce((total, refund) => total + refund.amount, 0) };
+  }
+
+  dashboard(actor) {
+    requireActor(actor, 'manager');
+    const accounting = this.#accounting(actor.venueId);
+    const { orders, operations, ledger, outbox } = accounting;
+    let captured = 0;
+    let refunded = 0;
+    const operationKinds = new Map(operations.map((op) => [op.key, op.kind]));
+    for (const posting of ledger) {
+      if (posting.account !== 'provider_clearing') continue;
+      if (operationKinds.get(posting.operation_key) === 'capture') captured += posting.amount;
+      if (operationKinds.get(posting.operation_key) === 'refund') refunded -= posting.amount;
+    }
+    return {
+      metrics: { orders: orders.length, captured, refunded, pendingPos: outbox.filter((row) => row.state !== 'synced').length,
+        uncertainPayments: operations.filter((op) => ['pending', 'unknown'].includes(op.state)).length,
+        ledgerBalance: ledger.reduce((sum, posting) => sum + posting.amount, 0) },
+      outbox: outbox.map((row) => ({ id: row.id, orderId: row.order_id, type: row.type, state: row.state,
+        attempts: row.attempts, nextAttemptAt: row.state === 'synced' ? null : row.next_attempt_at,
+        lastAttemptAt: row.last_attempt_at, lastError: row.last_error, externalId: row.external_id, createdAt: row.created_at })),
+      events: this.#db.prepare('SELECT * FROM events WHERE venue_id = ? ORDER BY id DESC LIMIT 200').all(actor.venueId)
+        .map((row) => ({ id: row.id, orderId: row.order_id, type: row.type, actorId: row.actor_id, version: row.version,
+          createdAt: row.created_at, detail: JSON.parse(row.detail) })),
+      reconciliation: this.#compareSimulator(actor.venueId, accounting),
+      closeoutExport: this.#closeoutExport(actor.venueId, accounting),
+      integrations: [
+        { name: 'Payments', state: 'simulation', detail: 'Persistent local provider simulator' },
+        { name: 'Point of sale', state: 'simulation', detail: 'Persistent local sale, refund and handoff records' },
+        { name: 'Square', state: 'disabled', detail: 'Awaiting sandbox and hardware verification' },
+        { name: 'Merchant settlement', state: 'unverified', detail: 'Payout and bank deposit evidence unavailable' },
+      ],
+    };
+  }
+
+  async reconcile(actor) {
+    requireActor(actor, 'manager');
+    await this.#runWork(true, actor.venueId);
+    return this.dashboard(actor);
+  }
+}

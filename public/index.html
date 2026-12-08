@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#1D1815">
+    <meta name="description" content="Rounds local service demo for Small Victories.">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="stylesheet" href="/styles.css">
+    <title>Rounds at Small Victories</title>
+  </head>
+  <body>
+    <a href="#workspace" class="skip-link">Skip to workspace</a>
+    <header class="topbar">
+      <div class="header-content">
+        <a class="brand" href="/" aria-label="Rounds home">Rounds</a>
+        <nav class="workspace-nav" aria-label="Workspaces" id="roles"></nav>
+        <div class="mode-pill"><span></span>Local simulation</div>
+      </div>
+    </header>
+    <main class="shell" id="workspace" tabindex="-1">
+      <div id="notices"></div>
+      <div id="content"><p class="empty">Loading the workspace…</p></div>
+    </main>
+    <footer class="footer"><span>Rounds at Small Victories</span><span>Simulated payments and POS. No real charges.</span></footer>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <div class="dialog-heading"><h2 id="dialog-title"></h2><button class="icon-button" id="close-dialog" type="button" aria-label="Close dialog">×</button></div>
+      <div id="dialog-content"></div>
+    </dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

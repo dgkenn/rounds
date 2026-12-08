@@ -1,0 +1,51 @@
+import { test, expect } from '@playwright/test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApplication } from '../../src/server.mjs';
+
+let app, address, directory;
+test.beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'rounds-browser-simple-'));
+  app = await createApplication({ dataDir: directory, workerInterval: 1000 });
+  address = await app.listen(0);
+});
+test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+
+test('the guest menu folds long categories and the review lists the drinks', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address);
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  expect(height).toBeLessThan(9000);
+  await page.getByRole('button', { name: 'See all 165 whiskey', exact: true }).click();
+  await expect(page.locator('.menu-card')).toHaveCount(165);
+  await page.getByRole('button', { name: 'All', exact: true }).click();
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Review demo order' }).click();
+  const review = page.getByRole('dialog');
+  await expect(review.getByText('1 × THE Espresso Marini', { exact: true })).toBeVisible();
+  await expect(review.getByText(/No name added/)).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  expect(errors).toEqual([]);
+});
+
+test('manager screens lead with the work: numbers on Overview only, rehearsal tools tucked away, searchable Toast menu', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Manager', exact: true }).click();
+  await expect(page.getByText('Payments to check', { exact: true })).toBeVisible();
+  await expect(page.getByRole('switch', { name: 'Simulate POS outage' })).toBeHidden();
+  await page.getByText('Rehearsal tools').click();
+  await expect(page.getByRole('switch', { name: 'Simulate POS outage' })).toBeVisible();
+  await page.getByRole('button', { name: 'Close out', exact: true }).click();
+  await expect(page.getByText('Payments to check', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Menu availability', exact: true }).click();
+  await page.getByRole('button', { name: 'Import from Toast', exact: true }).click();
+  await page.getByRole('button', { name: 'Publish menu changes', exact: true }).click();
+  await page.getByLabel('Find a Toast item').fill('negroni');
+  await expect(page.locator('#source-items .switch')).toHaveCount(1);
+  await expect(page.getByRole('switch', { name: 'Negroni offered in Rounds' })).toBeVisible();
+  expect(errors).toEqual([]);
+});

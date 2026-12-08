@@ -1,1 +1,76 @@
-# rounds
+# Rounds — local service rehearsal
+
+Rounds lets bar guests order and authorize drinks from their phone while the bartender stays in control of claiming, capturing, preparing and handing off each round.
+
+> **This build is a local simulation.** Payments and the point of sale are persistent simulators on your machine. No real card is charged, no Square or other POS is connected, and the server refuses to run in production mode or on a non-loopback address. See [docs/RELEASE_GATES.md](docs/RELEASE_GATES.md) for what must happen before any real pilot.
+
+## Run it
+
+Requires Node **24.18 or newer (below 25)**. It uses the built-in `node:sqlite`.
+
+```powershell
+npm install
+npm start
+```
+
+Open http://127.0.0.1:4317. Data lives in `data/` (three SQLite files). Delete that folder while the server is stopped to start from a clean demo.
+
+Environment overrides: `PORT`, `ROUNDS_DATA_DIR`. `HOST` accepts loopback addresses only. Toast stays simulated unless the `TOAST_*` variables and `ROUNDS_TOAST_LIVE_READ=1` are set (see [.env.example](.env.example)); live reads are read-only.
+
+## Try the full flow
+
+Use the three workspace buttons at the top. Each one keeps its own local demo session.
+
+1. **Customer.** Add drinks, choose a tip, enter a pickup name, then choose **Review demo order** → **Authorize demo order**. You get a word, color, number and a real QR pickup code.
+2. **Bartender.** Find the order by scanning the QR (browsers with `BarcodeDetector`) or by word/color/number. Choose **Review**, confirm eligibility, then **Claim & capture**. Mark each drink prepared, then use **Handoff** with a second eligibility check. Use **By drink** to batch identical drinks across orders. Use **Transfer** to move an order to the other station. Use **Report issue** to hold an order when the guest is absent, a drink is unavailable or you cannot serve it, and **Resume** when service can continue.
+3. **Customer.** Under **My orders**, choose **Confirm receipt**. This only records acknowledgment and never charges again.
+4. **Manager.**
+   - **Overview:** pause intake, Rush mode, simulate a POS outage, fail the next capture, set queue capacity, and run reconciliation.
+   - **Orders & refunds:** cancel, transfer, resume, and full or partial refunds.
+   - **Close out:** the nightly Toast close-out in three steps (review the sheet, ring it into Toast, verify). In this build Toast is simulated: **Enter in simulated Toast** rings the sheet in for you, with an optional rehearsed mistake.
+   - **Menu availability:** import the menu from (simulated) Toast, review the diff, publish, choose which Toast drinks Rounds offers, and mark drinks sold out.
+   - **Sync & event log:** the POS outbox and the audit trail.
+
+   To rehearse the Toast close-out: Menu availability → **Import from Toast** → **Publish menu changes** → switch on a drink; Overview → **POS route: Toast nightly close-out** → **Save settings** (only while no orders are open or dated tonight); place and claim an order; then Close out.
+
+## Rounds Bridge CLI
+
+Read-only support commands (JSON output; exit 0 success, 1 failure, 2 usage):
+
+```powershell
+npm run bridge -- health
+```
+
+Also `validate-config`, `import-menu --dry-run`, `closeout <yyyy-mm-dd>`, `verify <yyyy-mm-dd> --dry-run` and `export-diagnostics --redacted`. See [docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md).
+
+## Test it
+
+```powershell
+npm test
+```
+
+```powershell
+npx playwright install chromium
+```
+
+```powershell
+npm run test:browser
+```
+
+`npm test` runs domain, simulation, HTTP, Square-contract, Rounds Bridge and Toast close-out tests with `node:test`. `npm run test:browser` drives the UI in headless Chromium. The current results are in [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `src/domain.mjs` | `RoundsService`: checkout, claim/capture, preparation, handoff, issues, refunds, the outbox worker and reconciliation |
+| `src/db.mjs` | SQLite schema, immutability triggers and transactions |
+| `src/simulator.mjs` | Independent provider/POS simulator database with fault injection |
+| `src/server.mjs` | Loopback-only JSON and static server, sessions, rate limits, QR codes |
+| `src/bridge/` | Rounds Bridge: adapter contracts and capability levels, business dates, the close-out sheet and verifier, the read-only Toast client, mapping and simulator, and the CLI |
+| `src/square*.mjs` | Sandbox-only Square contract scaffold. Not connected to the order flow |
+| `public/` | Browser app: no framework, IndexedDB persistence, app-shell service worker |
+| `docs/` | Specs, invariants, failure-mode matrix, runbooks and review records |
+| `reference/` | The original prototype and specifications. These are product input, not verified facts |
+
+Engineering rules for contributors and agents are in [AGENTS.md](AGENTS.md).

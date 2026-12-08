@@ -1,0 +1,214 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
+import QRCode from 'qrcode';
+import { createApplication, toastSettings } from '../src/server.mjs';
+
+async function setup(t) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-http-'));
+  const app = await createApplication({ dataDir, workerInterval: 0 });
+  const url = await app.listen(0);
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  async function request(path, token, body, extraHeaders) {
+    const response = await fetch(url + path, { method: body === undefined ? 'GET' : 'POST', headers: { ...(token ? { 'X-Rounds-Session': token } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: await response.json(), headers: response.headers };
+  }
+  async function session(role, staffId) { return (await request('/api/session', null, { role, staffId })).body.data; }
+  return { app, url, request, session, dataDir };
+}
+const orderInput = () => ({ items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Test Guest', tipBps: 2000, idempotencyKey: randomUUID() });
+
+test('HTTP customer-to-bartender lifecycle, actual QR, and receipt never duplicate payment', async t => {
+  const { request, session, url } = await setup(t);
+  const guest = await session('customer'), staff = await session('bartender', 'bartender-a'), manager = await session('manager');
+  const input = orderInput();
+  const responses = await Promise.all(Array.from({ length: 8 }, () => request('/api/orders', guest.token, input)));
+  assert.ok(responses.every(r => r.status === 201));
+  assert.equal(new Set(responses.map(r => r.body.data.id)).size, 1);
+  let order = responses[0].body.data;
+  const qr = await fetch(`${url}/api/orders/${order.id}/qr`, { headers: { 'X-Rounds-Session': guest.token } });
+  assert.equal(qr.status, 200); assert.match(await qr.text(), /<svg/);
+  assert.equal((await request(`/api/orders/${order.id}/qr`, staff.token)).status, 403);
+  assert.equal((await request('/api/orders', staff.token)).body.data[0].claimToken, undefined);
+  const claimed = await request(`/api/orders/${order.id}/claim`, staff.token, { version: order.version, eligible: true });
+  assert.equal(claimed.status, 200); order = claimed.body.data;
+  assert.equal(order.payment.state, 'capture_confirmed');
+  order = (await request(`/api/orders/${order.id}/prepare`, staff.token, { version: order.version, itemId: order.items[0].id, prepared: true })).body.data;
+  order = (await request(`/api/orders/${order.id}/serve`, staff.token, { version: order.version, eligible: true })).body.data;
+  assert.equal(order.fulfillment, 'served');
+  await request(`/api/orders/${order.id}/confirm`, guest.token, {});
+  await request(`/api/orders/${order.id}/confirm`, guest.token, {});
+  const dashboard = (await request('/api/dashboard', manager.token)).body.data;
+  assert.equal(dashboard.metrics.orders, 1);
+  assert.equal(dashboard.metrics.captured, order.money.total);
+  assert.equal(dashboard.metrics.ledgerBalance, 0);
+});
+
+test('HTTP sessions, customer isolation, staff permissions and client-side role forgery', async t => {
+  const { request, session } = await setup(t);
+  assert.equal((await request('/api/orders')).status, 401);
+  assert.equal((await request('/api/session', null, { role: 'platform-admin' })).status, 400);
+  const guest = await session('customer'), stranger = await session('customer'), staff = await session('bartender');
+  const order = (await request('/api/orders', guest.token, orderInput())).body.data;
+  assert.equal((await request(`/api/orders/${order.id}`, stranger.token)).status, 404);
+  assert.deepEqual((await request('/api/orders', stranger.token)).body.data, []);
+  assert.equal((await request('/api/dashboard', guest.token)).status, 403);
+  assert.equal((await request('/api/config', staff.token, { paused: true, role: 'manager' })).status, 403);
+  assert.equal((await request('/api/reconcile', guest.token, {})).status, 403);
+  assert.equal((await request(`/api/orders/${order.id}/claim`, guest.token, { version: order.version, eligible: true, role: 'bartender' })).status, 403);
+});
+
+test('HTTP rejects foreign origins, DNS rebinding hosts, malformed requests and static path escape', async t => {
+  const { request, url } = await setup(t);
+  assert.equal((await request('/api/session', null, { role: 'manager' }, { Origin: 'https://evil.example' })).status, 403);
+  // Node fetch normalizes Host; use a raw HTTP request to actually exercise DNS-rebinding rejection.
+  const hostileHostStatus = await new Promise((resolve, reject) => {
+    const req = httpRequest(url + '/api/health', { headers: { Host: 'evil.example' } }, res => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject); req.end();
+  });
+  assert.equal(hostileHostStatus, 403);
+  assert.equal((await request('/api/health', null, undefined, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await fetch(url + '/api/session', { method: 'POST', body: '{}' })).status, 415);
+  assert.equal((await fetch(url + '/api/session', { method: 'POST', body: '{', headers: { 'Content-Type': 'application/json' } })).status, 400);
+  assert.equal((await fetch(url + '/api/session', { method: 'POST', body: '[]', headers: { 'Content-Type': 'application/json' } })).status, 400);
+  assert.equal((await fetch(url + '/api/session', { method: 'POST', body: JSON.stringify({ x: 'x'.repeat(33000) }), headers: { 'Content-Type': 'application/json' } })).status, 413);
+  assert.equal((await fetch(url + '/src/server.mjs')).status, 404);
+  assert.equal((await fetch(url + '/%2e%2e%2fsrc/server.mjs')).status, 404);
+  const health = await request('/api/health');
+  assert.equal(health.body.data.productionEnabled, false);
+  assert.match(health.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+});
+
+test('production modes and external demo hosting are refused', async () => {
+  await assert.rejects(createApplication({ mode: 'production' }), /Production is disabled/);
+  await assert.rejects(createApplication({ host: '0.0.0.0' }), /loopback/);
+});
+
+test('session and order recovery persist across server recreation', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-restart-'));
+  let app = await createApplication({ dataDir, workerInterval: 0 });
+  let url = await app.listen(0);
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const guest = (await (await fetch(url + '/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'customer' }) })).json()).data;
+  const headers = { 'Content-Type': 'application/json', 'X-Rounds-Session': guest.token };
+  const created = (await (await fetch(url + '/api/orders', { method: 'POST', headers, body: JSON.stringify(orderInput()) })).json()).data;
+  await app.close();
+  app = await createApplication({ dataDir, workerInterval: 0 }); url = await app.listen(0);
+  const restored = (await (await fetch(url + '/api/orders', { headers })).json()).data;
+  assert.equal(restored[0].id, created.id);
+  assert.equal(restored[0].claimToken, created.claimToken);
+  assert.equal(restored[0].payment.state, 'authorization_confirmed');
+});
+
+test('HTTP item availability is manager-only and service issues hold and resume a captured round', async t => {
+  const { request, session } = await setup(t);
+  const guest = await session('customer'), staff = await session('bartender', 'bartender-a'), manager = await session('manager');
+  assert.equal((await request('/api/menu/availability', staff.token, { itemId: 'm1', available: false })).status, 403);
+  assert.equal((await request('/api/menu/availability', guest.token, { itemId: 'm1', available: false })).status, 403);
+  assert.equal((await request('/api/menu/availability', null, { itemId: 'm1', available: false })).status, 401);
+  const updated = await request('/api/menu/availability', manager.token, { itemId: 'm1', available: false });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.data.find(item => item.id === 'm1').available, false);
+  assert.equal((await request('/api/menu')).body.data.items.find(item => item.id === 'm1').available, false);
+  const rejected = await request('/api/orders', guest.token, { ...orderInput(), items: [{ itemId: 'm1', quantity: 1 }] });
+  assert.equal(rejected.status, 422); assert.equal(rejected.body.error.code, 'item_unavailable');
+
+  let order = (await request('/api/orders', guest.token, orderInput())).body.data;
+  order = (await request(`/api/orders/${order.id}/claim`, staff.token, { version: order.version, eligible: true })).body.data;
+  const flagged = await request(`/api/orders/${order.id}/issue`, staff.token, { version: order.version, reason: 'customer_absent' });
+  assert.equal(flagged.status, 200); order = flagged.body.data;
+  assert.equal(order.fulfillment, 'held'); assert.equal(order.issue.reason, 'customer_absent');
+  assert.equal((await request(`/api/orders/${order.id}/resume`, guest.token, { version: order.version })).status, 403);
+  const resumed = await request(`/api/orders/${order.id}/resume`, manager.token, { version: order.version });
+  assert.equal(resumed.status, 200); assert.equal(resumed.body.data.fulfillment, 'preparing');
+  assert.equal((await request(`/api/orders/${order.id}/resumeService`, manager.token, { version: resumed.body.data.version })).status, 404);
+});
+
+test('HTTP close-out lifecycle is manager-only and works end to end in simulated mode', async t => {
+  assert.notEqual(process.env.ROUNDS_TOAST_LIVE_READ, '1', 'tests never read live Toast');
+  const { request, session } = await setup(t);
+  const guest = await session('customer'), staff = await session('bartender', 'bartender-a'), manager = await session('manager');
+  const today = (await request('/api/closeouts', manager.token)).body.data.businessDate;
+  assert.match(today, /^\d{4}-\d{2}-\d{2}$/);
+  const managerOnly = [['GET', '/api/bridge/status'], ['GET', '/api/menu/source'], ['POST', '/api/menu/import'], ['POST', '/api/menu/imports/abc/publish'],
+    ['POST', '/api/menu/enabled'], ['POST', '/api/menu/prep'], ['GET', '/api/closeouts'], ['GET', `/api/closeouts/draft/${today}`],
+    ['POST', `/api/closeouts/${today}/issue`], ['POST', '/api/closeouts/abc/entered'], ['POST', '/api/closeouts/abc/verify'],
+    ['POST', '/api/closeouts/abc/waive'], ['POST', '/api/simulator/toast/enter']];
+  for (const [method, path] of managerOnly) {
+    const response = await request(path, staff.token, method === 'POST' ? {} : undefined);
+    assert.equal(response.status, 403, `${method} ${path}`);
+  }
+  const status = (await request('/api/bridge/status', manager.token)).body.data;
+  assert.equal(status.toastMode, 'simulated');
+  assert.ok(status.capabilities.some(row => row.provider === 'toast' && row.capability === 'order_create' && row.level === 'unsupported'));
+  assert.equal((await request('/api/health')).body.data.toastMode, 'simulated');
+
+  const imported = await request('/api/menu/import', manager.token, {});
+  assert.equal(imported.status, 200);
+  assert.equal((await request(`/api/menu/imports/${imported.body.data.id}/publish`, manager.token, {})).status, 200);
+  const source = (await request('/api/menu/source', manager.token)).body.data;
+  const espresso = source.items.find(item => item.name === 'THE Espresso Marini');
+  assert.equal((await request('/api/menu/enabled', manager.token, { itemId: espresso.itemId, enabled: true })).status, 200);
+  assert.equal((await request('/api/menu/prep', manager.token, { itemId: espresso.itemId, seconds: 120 })).status, 200);
+  assert.equal((await request('/api/config', manager.token, { posRoute: 'toast_closeout', taxBps: 700, capacitySeconds: 600 })).status, 200);
+  const menu = (await request('/api/menu')).body.data.items;
+  assert.deepEqual(menu.map(item => [item.name, item.price]), [['THE Espresso Marini', 1700]]);
+
+  const placed = (await request('/api/orders', guest.token, { ...orderInput(), items: [{ itemId: espresso.itemId, quantity: 2 }] })).body.data;
+  const claimed = (await request(`/api/orders/${placed.id}/claim`, staff.token, { version: placed.version, eligible: true })).body.data;
+  assert.equal(claimed.pos.state, 'closeout_pending');
+  const draft = (await request(`/api/closeouts/draft/${today}`, manager.token)).body.data;
+  assert.deepEqual(draft.lines.map(line => [line.name, line.quantity]), [['THE Espresso Marini', 2]]);
+  const issued = (await request(`/api/closeouts/${today}/issue`, manager.token, {})).body.data;
+  assert.equal(issued.state, 'issued');
+  assert.equal((await request('/api/simulator/toast/enter', manager.token, { closeoutId: issued.id, mistake: 'gremlins' })).status, 422);
+  assert.equal((await request('/api/simulator/toast/enter', manager.token, { closeoutId: issued.id, mistake: 'none' })).status, 200);
+  assert.equal((await request(`/api/closeouts/${issued.id}/entered`, manager.token, { revision: issued.revision })).body.data.state, 'entered');
+  const verified = (await request(`/api/closeouts/${issued.id}/verify`, manager.token, {})).body.data;
+  assert.equal(verified.state, 'verified');
+  const listed = (await request('/api/closeouts', manager.token)).body.data;
+  assert.deepEqual(listed.closeouts.map(row => row.state), ['verified']);
+  assert.equal((await request(`/api/orders/${placed.id}`, manager.token)).body.data.pos.state, 'closeout_verified');
+  assert.equal((await request(`/api/closeouts/${issued.id}/waive`, manager.token, { revision: 1, reason: 'Nothing to waive here' })).status, 409);
+  assert.equal((await request('/api/closeouts/draft/2026-02-30', manager.token)).status, 422);
+});
+
+test('live Toast reads need every credential and the explicit opt-in flag', () => {
+  const credentials = { TOAST_CLIENT_ID: 'id', TOAST_CLIENT_SECRET: 'secret', TOAST_RESTAURANT_GUID: 'guid' };
+  assert.equal(toastSettings({}).mode, 'simulated');
+  assert.equal(toastSettings(credentials).mode, 'simulated');
+  assert.equal(toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1', TOAST_CLIENT_SECRET: '' }).mode, 'simulated');
+  assert.equal(toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: 'true' }).mode, 'simulated');
+  const live = toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1' });
+  assert.equal(live.mode, 'live_read');
+  assert.equal(live.credentials.restaurantGuid, 'guid');
+});
+
+test('closing the server does not wait for a browser connection that never sent a request', async () => {
+  // Chrome opens spare connections (for example for web fonts) that may never carry a request.
+  const { connect } = await import('node:net');
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-close-'));
+  const app = await createApplication({ dataDir, workerInterval: 0 });
+  const url = new URL(await app.listen(0));
+  const socket = connect(Number(url.port), url.hostname);
+  await new Promise((resolve, reject) => { socket.once('connect', resolve); socket.once('error', reject); });
+  socket.on('error', () => {});
+  const started = Date.now();
+  await app.close();
+  socket.destroy();
+  await rm(dataDir, { recursive: true, force: true });
+  assert.ok(Date.now() - started < 3000, `close took ${Date.now() - started} ms`);
+});
+
+test('the pickup QR carries the order id with the claim token so a scan opens the right order', async t => {
+  const { request, session, url } = await setup(t);
+  const guest = await session('customer');
+  const order = (await request('/api/orders', guest.token, orderInput())).body.data;
+  const svg = await (await fetch(`${url}/api/orders/${order.id}/qr`, { headers: { 'X-Rounds-Session': guest.token } })).text();
+  const expected = await QRCode.toString(`rounds:claim:${order.id}:${order.claimToken}`, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
+  assert.equal(svg, expected);
+});

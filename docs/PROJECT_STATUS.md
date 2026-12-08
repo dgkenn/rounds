@@ -1,0 +1,138 @@
+# Project status
+
+**Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
+
+## Test evidence (2026-12-08, Windows 11, Node 24.18.0, Chromium via Playwright 1.65.2)
+
+| Command | Result |
+| --- | --- |
+| `npm test` | 103 tests: 103 pass, 0 fail (domain 20, HTTP 10, setup 1, simulation 1, Square contract 7, bridge contracts 3, business date 2, Toast adapter 12, catalog sync 11, POS route 5, close-out sheet 9 incl. a 300-run property, close-out service 14 incl. a 25-run property, bridge CLI 8) |
+| `npm run test:browser` | 23 tests: 23 pass on 3 consecutive full runs after the close-out race fix; the two close-out tests also passed 20/20 on repeat |
+
+One earlier full browser run, on a cold and slow start (1.2 min against the usual ~15 s), timed out once in the hold/resume spec. It has not recurred in the runs above. Its trace was overwritten before inspection, so the cause is unknown. Treat that spec as possibly timing-sensitive.
+
+These are local simulator results. They are not evidence of provider, POS, device or settlement behavior.
+
+## What works end to end (local)
+
+- **Customer:** searchable menu, sold-out items blocked, bag in IndexedDB, server-priced checkout with a stable retry key, simulated authorization, word/color/number plus a real QR, order tracking (including service-issue guidance), receipt acknowledgment that never charges.
+- **Bartender:** QR scan where `BarcodeDetector` exists, otherwise manual matching. Explicit eligibility check before claim and capture, and again before handoff. Per-line preparation with undo. Views by order and by drink. Transfer. **Report issue** (guest absent / drink unavailable / unable to serve) holds a captured round with no money movement, and **Resume** returns it to production.
+- **Manager:**
+  - Intake: pause, Rush mode, queue capacity, **menu availability (86)**.
+  - Simulated faults: POS outage, failing the next capture.
+  - Orders: cancel, transfer, resume, full or partial refund with a durable retry key.
+  - Records: POS outbox, event trail, ledger metrics and reconciliation against the independent simulator. Settlement is shown as unverified.
+
+## Rounds Bridge: Toast menu import and nightly close-out (this revision)
+
+Toast is **simulated** in every result above. No Toast credentials were used and Rounds never writes to Toast.
+
+- **Bridge contracts:** `src/bridge/` declares CatalogSource, PosReader, PosRecorder and PaymentAdapter with explicit capability levels (`unsupported` → `pilot_verified`); the Toast adapter is `mock_verified` for read-only menu and order reads and `unsupported` for every write.
+- **Menu source:** import from Toast into a reviewable diff, publish on approval, enable drinks one at a time. Items whose price Rounds cannot honour (variable, time-based, priced or required modifiers, a different tax rate) are blocked with a reason. The venue tax rate is now a manager setting.
+- **POS route:** `toast_closeout` venues skip the per-order outbox; each order is stamped with its business date (venue time zone + closeout hour) at claim.
+- **Nightly close-out:** issue a sheet, ring it into Toast, mark entered, verify against Toast (this date and the next). Findings in plain words; waive needs a reason. Membership makes double counting impossible; late changes carry forward; same-night full refunds are excluded. Overdue nights raise a reconciliation warning.
+- **UI:** Manager → **Close out** (three steps), **Menu source** panel, and POS route / tax rate / payment type in Service settings.
+- **CLI:** `npm run bridge -- …` read-only support commands; databases are opened read-only and a missing data folder is an error.
+- **Independent review:** 7 findings fixed with regression tests, 8 minor items deferred (see [ASTRA_REVIEW.md](ASTRA_REVIEW.md)).
+
+### Open items (need a real Toast account)
+
+1. Whether Toast Other payment types accept a tip as we need.
+2. Toast's tax rounding on a large check versus the per-order sum.
+3. Whether Standard access exposes restaurant config and alternate payment types, or the manager must enter them.
+4. Exact menus V2 and orders field names (built from the OpenAPI pages; not yet compared with a live response).
+
+## Fixes from the test battery, and the pilot-bar checklist (this revision)
+
+- **Close-out test race fixed.** Reproduced first: a 1.5 s pause before the "Entered" check made it fail every time, because the worker re-verifies a never-checked close-out on its next tick. The spec now runs without the background worker (`workerInterval: 0`), and "Verify now" drives verification. The assertion is unchanged. Automatic re-verification stays covered by "the worker re-verifies entered close-outs" in `closeout-service.test.mjs`.
+- **Square probe re-run fixed.** `sandboxProbeOrderMatches` (unit test failed first) compares the order total minus `total_tip_money`, because the sandbox showed a paid order as total 120, tip 20, item 100. A resumed run now looks recorded payments and refunds up by id. Re-running the finished sandbox journal now passes, with the refund COMPLETED.
+- **Square finding:** replaying CreatePayment with the original key after capture returns 400 "Payment ... is in state COMPLETED", not the payment. It is recorded in the payments design doc, with how the build must handle it.
+- **[PILOT_BAR_CHECKLIST.md](PILOT_BAR_CHECKLIST.md):** what to collect from the pilot bar (Toast, Square, the bar itself) and how, based on the photo of its Toast station. It finds that Toast lists `config:read` for Standard API access, and that Boston meals are taxed at 7% against Rounds' 6.25% default.
+
+## Full test battery with Square sandbox keys (earlier this session)
+
+- Keys: the Square sandbox application secret was added to the git-ignored `.env` (`SQUARE_SANDBOX_APPLICATION_SECRET`). The access token and application ID were already there and unchanged. Square accepted the token for the same sandbox location and merchant. Nothing in the app reads the secret yet; it is for connecting a bar account by OAuth later.
+- `npm test`: 102/102.
+- `npm run test:browser`: 23/23, 23/23, then 22/23. The failure was in close-out, at "Entered": the background worker (every 1 s in that test) had already re-verified the close-out to "Discrepancy". That is a race in the test, not an app bug, and it predates this session's changes. Ten repeats of that test then passed 10/10.
+- `npm run square:check`: the sandbox location was verified.
+- `npm run square:smoke` (fresh journal; the earlier journal and evidence were renamed with a `2026-12-08T1702` suffix): order and authorization with test nonce `cnon:card-nonce-ok`, capture, order association, and idempotent order, authorization and refund all passed. The refund was PENDING at the end of the run and COMPLETED on a read-only lookup moments later (payment and $1.20 amount matched). No real money moved.
+- Known probe bug: resuming a finished journal fails "Sandbox order identity or amount mismatch", because the order total includes the tip after payment (120, not 100). So the script's own advice to rerun the journal for a pending refund cannot work.
+
+## Colour name check (this revision)
+
+- The "Green 128" screenshot sent earlier was a hand-made preview: only the background was switched to blue, to see the new blue. The app never did this. `src/domain.mjs` now exports `orderColors`, and `test/browser/color-match.spec.mjs` places one order per colour. It fails if any server colour lacks a matching screen colour.
+
+## Guest handoff screen (earlier this session)
+
+- Once the bartender has taken a paid order (owner set, capture confirmed, preparing or ready, no service issue), the guest pickup card becomes a sign. The order colour fills most of the screen, with the colour name, a huge pure-black number (up to 46% of the screen height) and the word. A status line reads "Being made..." or "Ready. Hold this up at the bar." The QR is gone by then. Rounds Black orders keep the moving gold ring around it.
+- Contrast: blue changed from `#3B6BFF` to `#6E9BFF`, because no text colour reached 7:1 on the old blue (black 4.7:1). With pure black numbers, every order colour is now at least 7.4:1 (coral is the lowest). The test checks all six colour classes.
+- **Brightness cannot be set from a web page**; no browser exposes that. The screen asks "Turn your screen brightness up.", uses bright colours, and takes a Screen Wake Lock so the phone does not dim or sleep while it shows. The lock is released when the screen goes away and taken again when the tab returns. Full-screen mode was not added: it needs a tap, and iPhone Safari does not support it for pages. Setting brightness needs a native app.
+- `test/browser/handoff-screen.spec.mjs` failed first (no handoff screen), then passed. It checks the size (at least 70% of the phone's height, number at least 20%), 7:1 contrast for every colour, the QR gone, and that a wake lock was requested (stubbed API). Two- and three-digit numbers were checked by screenshot only.
+- Open: lilac and the new blue are both cool tones. Under bar lighting they could be confused; the earlier idea of replacing lilac with yellow would separate them.
+
+## Rounds Black demo and scan feedback (earlier this session)
+
+- **Rounds Black stays off by default**, as AGENTS.md requires. Start with `ROUNDS_BLACK=demo` (PowerShell: `$env:ROUNDS_BLACK='demo'; npm start`) to show it. When on, every demo guest counts as a member; there is no membership system.
+- Per the spec, recognition is per order: a voluntary tip of at least 20% (`minTipBps` 2000) gives `recognition: "black"`; otherwise `"standard"`. It is computed when an order is read, so switching Black off removes it from existing orders at once (the spec's kill switch). It is display only: the bartender queue is identical either way (domain test).
+- The review dialog says once which screen the order gets. Under the bar it reads "Tips of 20% or more show the Rounds Black pickup screen. This order will show the standard one."
+- The Black pickup screen has a black card with a slow gold-and-order-colour swirl (one turn every 6 s, no flashing) around the code, and "Rounds Black" at the top. The QR stays on white. Reduced motion holds it still.
+- **Scan feedback:** the bartender's device plays a two-note chime and buzzes when a QR is scanned. The guest's phone plays a three-note chime, buzzes, and shows "Your bartender has your order." when the bartender takes the order. That event follows the scan and the ID check, and the guest's phone can only learn it from the server, within one 3.5 s refresh.
+- Limits: browsers play sound and vibrate only after the person has touched the page (the app unlocks audio on the first tap). iPhone Safari has no vibration API, and its silent switch can mute web audio. Tablets rarely vibrate. None of this was tried on real devices.
+- Tests that failed first: domain "Rounds Black recognition follows a qualifying voluntary tip...", and four of the five in `test/browser/black-and-feedback.spec.mjs`. The fifth ("with Black switched off, nothing mentions it") guards the default and passed from the start. The feedback test replaces `navigator.vibrate` and counts `OscillatorNode.start` calls; it cannot hear or feel anything.
+- The offline shell cache is now `rounds-shell-v5`.
+
+## Guest name card and demo scanner (earlier this session)
+
+- The bag asks for **First name** and **Last name** under "Name for pickup". Orders store them in two new immutable columns (`customer_first_name`, `customer_last_name`; additive migration plus an update trigger). `customerName` is still "First Last", and older clients that send only `customerName` still work. Sending `customerName` together with the new fields is rejected.
+- The bartender's lookup rows and the claim dialog lead with the last name in display type, then the first name, then "Green 1, Anchor". The bartender can ask "what's the last name on the order?" and confirm the colour and number.
+- The pickup QR now encodes `rounds:claim:<order id>:<token>`, so a camera scan opens the right order's claim dialog ("QR matched this order"). The server still checks the token on claim. Older token-only codes fall back to manual matching.
+- **Demo scanner** (local simulation only): a viewfinder card at the top of Find an order. It stands in for the bar tablet's camera by reading the pickup QR held by this browser's Customer session, so the token passes from the guest's screen to the bartender as a camera would carry it. The bartender session never receives tokens from the server. It must be removed or gated before a real pilot.
+- Tests that failed first: domain "checkout keeps the guest first and last name apart...", HTTP "the pickup QR carries the order id...", and four in `test/browser/bar-lookup.spec.mjs` (name card, scanner placement at 390 and 1280 px plus scan-to-claim, empty scanner). `app.spec` and `pickup-code.spec` now fill the new First name / Last name fields; their assertions are unchanged.
+- Not verified: a real camera reading the longer QR (it grew from 37 to 41 modules) under bar lighting.
+
+## Pickup code and last name (earlier this session)
+
+- When a QR is available, it leads the guest pickup screen at up to 320 px square on white (it was 148 px in a corner). The colour, number and word code sits under it in smaller display type, with the caption "QR code not working? Give the bartender this code and your last name." With no QR, the code stays huge as before.
+- The bag asks for **Last name for pickup** (`autocomplete=family-name`) so it matches the guest's ID. The review dialog shows the last name only when one was given.
+- The bartender's "Find an order" search also matches the last name.
+- Fix: search fields' left padding lost to the generic input rule (equal specificity), so the magnifier icon covered the first letter. The rule now targets `input[type=search]`.
+- `test/browser/pickup-code.spec.mjs` failed first (no last-name field), then passed. It checks the QR is at least 240 px wide on a 390 px phone, checks the caption, and finds the order by last name.
+- Not verified: scanning the new QR with a real tablet camera under bar lighting. That belongs in the Phase 3 rehearsal.
+
+## Visual direction "Last call" (earlier this session)
+
+- The owner chose direction B from three mocked directions. Tokens, type and rules are in [AESTHETICS_STRATEGY.md](AESTHETICS_STRATEGY.md).
+- `public/styles.css` was rewritten on those tokens: warm dark wood, amber as the one primary action, three radii, flat sections instead of boxed panels, and no all-caps labels.
+- Fonts: Big Shoulders Display and Instrument Sans (SIL OFL), served from `public/fonts` and copied from `@fontsource` dev dependencies. The page makes no third-party requests.
+- The guest pickup fills the screen in the order colour, with the identity in huge type. Bartender tickets carry a stripe in the order colour.
+- Copy: no middle dots and no arrows on buttons. Order words show as names ("Anchor"), while accessible labels keep their original values.
+- **Fix found by the restyle:** `app.close()` could hang for up to about 30 s when a browser held a connection that never sent a request; Chrome opens one for web fonts. It now drops such connections after a 1 s grace period. The HTTP test "closing the server does not wait for a browser connection that never sent a request" failed first (hung for over 2 minutes), then passed.
+
+## UI simplification (earlier this session)
+
+From a walkthrough of every screen at phone and desk width:
+
+- Hero banners removed; each screen opens on its work. Staff screens keep an accessible heading.
+- Manager totals appear on **Overview** only, in plain words (Orders, Charged, Refunded, Waiting for POS, Payments to check, Books).
+- Rehearsal-only switches (POS outage, fail next capture) live in a collapsed **Rehearsal tools** section, apart from the real service controls.
+- Guest menu: one compact row per drink, grouped by category; categories over 20 drinks show 10 and a **See all** button. Phone page height fell from about 26,600 px to about 6,400 px.
+- Review lists each drink and explains a missing name; the pickup screen says the card is held, not charged, until the bartender starts the order.
+- Menu source has a search box; notices no longer cover the action buttons; manager tabs wrap on a phone.
+- `test/browser/simple-screens.spec.mjs` covers these. It was written after the code, not first, so it has only been seen passing.
+
+## Earlier revision
+
+- **Item availability:** `item_availability` table, `RoundsService.setItemAvailability`, `POST /api/menu/availability` (manager only). Checkout validates against venue availability. Original authorizations still replay idempotently. The bartender claim dialog warns about sold-out lines.
+- **Service issues:** `orders.service_issue` (additive migration on existing databases), `reportIssue` (owning bartender) and `resumeService` (owner or manager) at `POST /api/orders/:id/issue|resume`. A held round cannot be prepared or served. Refunding it follows the existing refund path. A declined refund keeps an open issue held.
+- **Server:** order actions now route through an explicit allowlist (`orderActions`) instead of indexing the service by URL segment.
+- **Independent review:** no invariant violations. Four service-issue findings were fixed with regression tests (see [ASTRA_REVIEW.md](ASTRA_REVIEW.md)).
+- **Tests:** 3 domain, 1 HTTP, 3 browser. One browser test covers the checkout lost-response + throttled-retry fix that the earlier review left unverified.
+- **Docs:** README, this file, the failure-mode matrix and runbook updates (including the default port, 4317).
+
+## Known limits and deferred work
+
+- Smart Batch and batch locking (spec §9) are deferred, per [PRODUCT_SPEC.md](PRODUCT_SPEC.md). Only the by-order and by-drink views exist.
+- Pausing individual bartenders or stations is not implemented. Pause is venue-wide.
+- Food, Rounds Black, offline service, webhooks, disputes, settlement, backup/restore and multi-venue operation are absent, as in [FAILURE_MODE_ANALYSIS.md](FAILURE_MODE_ANALYSIS.md).
+- A refund decline on a held round is guarded in code but untested, because the simulator cannot inject refund declines.
+- Square: sandbox contract scaffold and a read-only location check only. Not connected to the order flow.

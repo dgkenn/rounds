@@ -1,0 +1,11 @@
+{
+  "name": "Rounds at Small Victories",
+  "short_name": "Rounds",
+  "description": "Rounds local development simulation",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1D1815",
+  "theme_color": "#1D1815",
+  "icons": [{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]
+}

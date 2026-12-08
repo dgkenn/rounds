@@ -1,0 +1,30 @@
+{
+  "name": "rounds",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Rounds local service rehearsal and reliable order core",
+  "engines": {
+    "node": ">=24.18.0 <25"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test:simulation": "node --test test/simulation.test.mjs",
+    "test:browser": "playwright test",
+    "square:setup": "node src/square-setup.mjs",
+    "square:check": "node --env-file-if-exists=.env src/square-check.mjs",
+    "square:smoke": "node --env-file=.env src/square-smoke.mjs",
+    "bridge": "node --env-file-if-exists=.env src/bridge/cli.mjs"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@fontsource/big-shoulders-display": "^5.3.1",
+    "@fontsource/instrument-sans": "^5.3.1",
+    "@playwright/test": "1.65.2",
+    "fast-check": "^4.11.0"
+  }
+}

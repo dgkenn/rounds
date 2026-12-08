@@ -1,0 +1,219 @@
+import { createServer } from 'node:http';
+import { mkdir, readFile } from 'node:fs/promises';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import QRCode from 'qrcode';
+import { RoundsService } from './domain.mjs';
+import { SessionStore } from './sessions.mjs';
+import { businessDate } from './bridge/business-date.mjs';
+import { capabilityMatrix } from './bridge/capabilities.mjs';
+import { ToastClient } from './bridge/toast/client.mjs';
+import { createToastAdapter } from './bridge/toast/adapter.mjs';
+import { entryMistakes, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from './bridge/toast/simulator.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const files = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/storage.js', ['storage.js', 'text/javascript; charset=utf-8']],
+  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/sw.js', ['sw.js', 'text/javascript; charset=utf-8']],
+  ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json']],
+  ['/icon.svg', ['icon.svg', 'image/svg+xml']],
+  ['/fonts/big-shoulders-display-latin-800-normal.woff2', ['fonts/big-shoulders-display-latin-800-normal.woff2', 'font/woff2']],
+  ['/fonts/instrument-sans-latin-400-normal.woff2', ['fonts/instrument-sans-latin-400-normal.woff2', 'font/woff2']],
+  ['/fonts/instrument-sans-latin-600-normal.woff2', ['fonts/instrument-sans-latin-600-normal.woff2', 'font/woff2']],
+]);
+// URL action → service method. Only these names reach the order service.
+const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
+  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
+// URL action → close-out service method.
+const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
+const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
+
+// Live Toast reads are opt-in: all three credentials AND ROUNDS_TOAST_LIVE_READ=1. Otherwise the labelled simulator is used.
+export function toastSettings(env = process.env) {
+  const live = env.ROUNDS_TOAST_LIVE_READ === '1' && Boolean(env.TOAST_CLIENT_ID && env.TOAST_CLIENT_SECRET && env.TOAST_RESTAURANT_GUID);
+  return live
+    ? { mode: 'live_read', credentials: { clientId: env.TOAST_CLIENT_ID, clientSecret: env.TOAST_CLIENT_SECRET, restaurantGuid: env.TOAST_RESTAURANT_GUID,
+      ...(env.TOAST_API_HOST ? { host: env.TOAST_API_HOST } : {}) } }
+    : { mode: 'simulated', credentials: SIMULATED_TOAST_CREDENTIALS };
+}
+
+export function openToast(dataDir, env = process.env, { readOnly = false } = {}) {
+  const settings = toastSettings(env);
+  const simulator = settings.mode === 'simulated' ? new ToastSimulator(resolve(dataDir, 'toast-sim.sqlite'), { readOnly }) : null;
+  const client = new ToastClient({ ...settings.credentials, ...(simulator && { fetchImpl: (url, init) => simulator.fetch(url, init) }) });
+  return { mode: settings.mode, simulator, adapter: createToastAdapter(client) };
+}
+
+async function bodyOf(req) {
+  if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) throw fail(415, 'JSON_REQUIRED', 'Send a JSON request.');
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 32768) throw fail(413, 'BODY_TOO_LARGE', 'Request is too large.');
+    chunks.push(chunk);
+  }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail(400, 'INVALID_JSON', 'Request contains invalid JSON.'); }
+  if (!body || Array.isArray(body) || typeof body !== 'object') throw fail(400, 'INVALID_BODY', 'Request must be an object.');
+  return body;
+}
+
+export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null } = {}) {
+  if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
+  if (!['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Demo identities require a loopback listener.');
+  await mkdir(dataDir, { recursive: true });
+  const toast = openToast(dataDir);
+  const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black });
+  const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
+  const limits = new Map();
+  let busy = false;
+  let activeTick = Promise.resolve();
+  const tick = () => {
+    if (busy) return activeTick;
+    busy = true;
+    activeTick = Promise.resolve().then(() => service.tick()).catch(() => console.error('Recovery worker failed; persisted work remains queued.')).finally(() => { busy = false; });
+    return activeTick;
+  };
+  const timer = workerInterval > 0 ? setInterval(tick, workerInterval) : null;
+  timer?.unref();
+  const server = createServer(async (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Cache-Control', 'no-store');
+    const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
+    try {
+      const expectedHosts = new Set([`127.0.0.1:${server.address()?.port}`, `localhost:${server.address()?.port}`, `[::1]:${server.address()?.port}`]);
+      if (!expectedHosts.has(req.headers.host)) throw fail(403, 'HOST_DENIED', 'Use the local Rounds address.');
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://${req.headers.host}`) throw fail(403, 'ORIGIN_DENIED', 'Cross-origin requests are disabled.');
+      if (req.headers['sec-fetch-site'] === 'cross-site') throw fail(403, 'ORIGIN_DENIED', 'Cross-site requests are disabled.');
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      const path = url.pathname;
+      if (!['GET', 'POST'].includes(req.method)) throw fail(405, 'METHOD_DENIED', 'This method is not supported.');
+      if (path.startsWith('/api/')) {
+        const bucket = `${req.socket.remoteAddress}:${req.headers['x-rounds-session'] ?? 'guest'}`;
+        const now = Date.now();
+        let count = limits.get(bucket);
+        if (!count || count.until < now) { count = { hits: 0, until: now + 60_000 }; limits.set(bucket, count); }
+        if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
+        if (limits.size > 1000) for (const [key, value] of limits) if (value.until < now) limits.delete(key);
+        if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode, productionEnabled: false, toastMode: toast.mode } });
+        if (req.method === 'GET' && path === '/api/menu') return json(200, { data: { items: service.catalog('small-victories'), config: service.config('small-victories'), mode } });
+        if (req.method === 'POST' && path === '/api/session') {
+          const body = await bodyOf(req);
+          const session = sessions.create(body.role, body.staffId);
+          if (!session) throw fail(400, 'INVALID_ROLE', 'Choose a supported local role.');
+          return json(201, { data: session });
+        }
+        const actor = sessions.get(req.headers['x-rounds-session']);
+        if (!actor) throw fail(401, 'SESSION_REQUIRED', 'Your local session has expired. Reopen this workspace.');
+        if (req.method === 'GET' && path === '/api/orders') return json(200, { data: service.listOrders(actor) });
+        if (req.method === 'GET' && path === '/api/dashboard') return json(200, { data: service.dashboard(actor) });
+        if (req.method === 'POST' && path === '/api/orders') return json(201, { data: await service.checkout(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: service.setItemAvailability(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/config') return json(200, { data: service.updateConfig(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
+          await bodyOf(req);
+          if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
+          // The same reconciliation path preserves venue scope and exposes unresolved evidence.
+          return json(200, { data: await service.reconcile(actor) });
+        }
+        const requireManager = () => { if (actor.role !== 'manager') throw fail(403, 'forbidden', 'Manager access is required.'); };
+        if (req.method === 'GET' && path === '/api/bridge/status') {
+          requireManager();
+          return json(200, { data: { toastMode: toast.mode, capabilities: capabilityMatrix() } });
+        }
+        if (req.method === 'GET' && path === '/api/menu/source') return json(200, { data: service.menuSource(actor) });
+        if (req.method === 'POST' && path === '/api/menu/import') { await bodyOf(req); requireManager(); return json(200, { data: await service.importMenu(actor) }); }
+        if (req.method === 'POST' && path === '/api/menu/enabled') return json(200, { data: service.setItemEnabled(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/menu/prep') return json(200, { data: service.setItemPrepSeconds(actor, await bodyOf(req)) });
+        const publish = /^\/api\/menu\/imports\/([a-zA-Z0-9_-]+)\/publish$/.exec(path);
+        if (req.method === 'POST' && publish) { await bodyOf(req); return json(200, { data: service.publishMenuImport(actor, publish[1]) }); }
+        if (req.method === 'GET' && path === '/api/closeouts') {
+          requireManager();
+          return json(200, { data: { businessDate: businessDate(Date.now(), service.config(actor.venueId)), closeouts: service.listCloseouts(actor) } });
+        }
+        const draft = /^\/api\/closeouts\/draft\/(\d{4}-\d{2}-\d{2})$/.exec(path);
+        if (req.method === 'GET' && draft) return json(200, { data: service.closeoutDraft(actor, draft[1]) });
+        const issue = /^\/api\/closeouts\/(\d{4}-\d{2}-\d{2})\/issue$/.exec(path);
+        if (req.method === 'POST' && issue) { await bodyOf(req); return json(200, { data: service.issueCloseout(actor, issue[1]) }); }
+        const closeout = /^\/api\/closeouts\/([a-zA-Z0-9_-]+)\/(entered|verify|waive)$/.exec(path);
+        if (req.method === 'POST' && closeout) {
+          const body = await bodyOf(req);
+          const [, id, action] = closeout;
+          return json(200, { data: await service[closeoutActions[action]](actor, id, body) });
+        }
+        if (req.method === 'POST' && path === '/api/simulator/toast/enter') {
+          const body = await bodyOf(req);
+          requireManager();
+          // Simulated Toast only: stands in for the manager ringing the sheet into Toast.
+          if (!toast.simulator) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          if (!entryMistakes.includes(body.mistake)) throw fail(422, 'invalid_mistake', 'Choose a supported simulated entry.');
+          const { sheet } = service.getCloseout(actor, body.closeoutId);
+          const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
+          if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
+          const entered = toast.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
+            mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice })) });
+          return json(200, { data: { entered: true, checkGuid: entered.guid } });
+        }
+        const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);
+        if (match) {
+          const [, id, action] = match;
+          if (req.method === 'GET' && !action) return json(200, { data: service.getOrder(actor, id) });
+          if (req.method === 'GET' && action === 'qr') {
+            if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
+            const order = service.getOrder(actor, id);
+            if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
+            const svg = await QRCode.toString(`rounds:claim:${order.id}:${order.claimToken}`, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
+            res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+            return res.end(svg);
+          }
+          if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await service[orderActions[action]](actor, id, await bodyOf(req)) });
+        }
+        throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+      }
+      if (req.method !== 'GET' || !files.has(path)) throw fail(404, 'NOT_FOUND', 'That page does not exist.');
+      const [name, type] = files.get(path);
+      const content = await readFile(resolve(root, 'public', name));
+      if (name === 'sw.js') res.setHeader('Service-Worker-Allowed', '/');
+      res.writeHead(200, { 'Content-Type': type });
+      res.end(content);
+    } catch (error) {
+      const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
+      if (status === 500) console.error('Request failed:', error.code ?? error.name);
+      json(status, { error: { code: status === 500 ? 'INTERNAL_ERROR' : error.code, message: status === 500 ? 'Rounds could not complete that request. Existing records are preserved; refresh to check the outcome.' : error.message } });
+    }
+  });
+  server.requestTimeout = 15000;
+  server.headersTimeout = 10000;
+  return {
+    server, service, sessions,
+    async listen(port = 4317) { await new Promise((accept, reject) => { server.once('error', reject); server.listen(port, host, accept); }); await tick(); return `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`; },
+    toastMode: toast.mode,
+    async close() { if (timer) clearInterval(timer); if (server.listening) await new Promise(resolve => {
+      server.close(resolve);
+      // A browser may hold spare connections that never carry a request; give in-flight requests a second, then drop the rest.
+      server.closeIdleConnections();
+      setTimeout(() => server.closeAllConnections(), 1000).unref();
+    }); await activeTick; sessions.close(); service.close(); toast.simulator?.close(); },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const app = await createApplication({ mode: process.env.ROUNDS_MODE ?? 'simulation', host: process.env.HOST ?? '127.0.0.1', dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
+    // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
+    black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null });
+  const address = await app.listen(Number(process.env.PORT ?? 4317));
+  console.log(`Rounds is ready at ${address}\nLOCAL SIMULATION — no real payments. Press Ctrl+C to stop.`);
+  console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');
+  let closing = false;
+  const stop = async () => { if (closing) return; closing = true; await app.close(); process.exit(0); };
+  process.on('SIGINT', stop); process.on('SIGTERM', stop);
+}
