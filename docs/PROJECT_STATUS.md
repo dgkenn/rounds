@@ -2,6 +2,15 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Latest re-run (2026-12-08, Linux cloud container, Node 24.23.0)
+
+| Command | Result |
+| --- | --- |
+| `npm test` | 111 tests: 111 pass, 0 fail |
+| `npm run test:browser` | 26 tests: 26 pass in a single run |
+
+Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
+
 ## Test evidence (2026-12-08, Windows 11, Node 24.18.0, Chromium via Playwright 1.65.2)
 
 | Command | Result |
