@@ -229,6 +229,20 @@ export class Identity {
     });
   }
 
+  // Staff can also sign up like anyone else; the owner then adds their account here by email (or with an invite link).
+  grantByEmail(venueId, { email, role }, grantedBy) {
+    if (!Object.hasOwn(this.venues, venueId)) throw fail(404, 'VENUE_NOT_FOUND', 'That venue does not exist.');
+    if (!staffRoles.has(role)) throw fail(422, 'INVALID_ROLE', 'Choose bartender or manager.');
+    const address = normalEmail(email);
+    if (!address) throw fail(422, 'INVALID_EMAIL', 'Enter a valid email address.');
+    const user = this.#db.prepare('SELECT id, name FROM users WHERE email = ?').get(address);
+    if (!user) throw fail(404, 'ACCOUNT_NOT_FOUND', 'No Rounds account uses that email. Ask them to create one first, or send an invite link.');
+    this.#db.prepare(`INSERT INTO staff (venue_id, user_id, role, name, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (venue_id, user_id) DO UPDATE SET role = excluded.role, added_by = excluded.added_by, added_at = excluded.added_at`)
+      .run(venueId, user.id, role, user.name, grantedBy, Date.now());
+    return { userId: user.id, name: user.name, role };
+  }
+
   staffOverview(venueId) {
     const now = Date.now();
     return {

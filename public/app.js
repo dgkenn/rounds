@@ -75,7 +75,8 @@ const state = {
   session: null, sessionExpired: false, loading: true, busy: false, durable: false,
   menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
   account: null, signIn: false, signInError: '', signInName: '', signUp: false, options: null, invite: null,
-  venueId: remembered('venue', 'small-victories'), directory: [], staffAdmin: null, inviteLink: null, venueQr: '',
+  venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
+  directory: [], staffAdmin: null, inviteLink: null, venueQr: '',
   customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -368,6 +369,13 @@ function render() {
   const focusValue = focus?.dataset.value;
   const previousPosition = focus instanceof HTMLInputElement && ['text', 'search'].includes(focus.type) ? [focus.selectionStart, focus.selectionEnd] : null;
   $('#account').innerHTML = state.account?.username && !state.signIn ? `${hosted() ? `<span class="account-name">${escape(state.account.name)}</span>` : ''}${option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' })}` : '';
+  if (state.pickBar) {
+    $('#roles').innerHTML = '';
+    $('#notices').innerHTML = '';
+    content.innerHTML = barPicker();
+    if (!focus || !focus.isConnected || focus === document.body) $('#bar-search')?.focus();
+    return;
+  }
   if (state.signIn) {
     $('#roles').innerHTML = '';
     $('#notices').innerHTML = '';
@@ -404,8 +412,8 @@ function signInScreen() {
   const venueName = options.venues?.[state.venueId];
   const signUp = state.signUp && options.signUp;
   const providers = [
-    options.google && `<a class="btn provider-button wide" href="/auth/google/start?remember=1">Continue with Google</a>`,
-    options.apple && `<a class="btn provider-button wide" href="/auth/apple/start?remember=1">Continue with Apple</a>`,
+    options.google && `<a class="btn provider-button wide" data-provider="google" href="/auth/google/start?remember=${signUp ? 1 : 0}">${googleMark}<span>Continue with Google</span></a>`,
+    options.apple && `<a class="btn provider-button wide" data-provider="apple" href="/auth/apple/start?remember=${signUp ? 1 : 0}">${appleMark}<span>Continue with Apple</span></a>`,
   ].filter(Boolean).join('');
   const fields = signUp
     ? `<div class="field"><label for="sign-up-name">Your name</label><input id="sign-up-name" name="name" autocomplete="name" required maxlength="60"></div>
@@ -416,7 +424,7 @@ function signInScreen() {
   const switcher = options.signUp
     ? `<p class="sign-in-switch">${signUp ? 'Already have an account?' : 'New to Rounds?'} ${option(signUp ? 'Sign in' : 'Create an account', 'sign-up-mode', signUp ? 'off' : 'on', { className: 'link-button' })}</p>` : '';
   return `<section class="sign-in" aria-labelledby="sign-in-title">
-    ${venueName ? `<p class="sign-in-venue">Ordering at <strong>${escape(venueName)}</strong></p>` : ''}
+    ${venueName ? `<p class="sign-in-venue">Ordering at <strong>${escape(venueName)}</strong> ${option('Change', 'change-bar', '', { className: 'link-button' })}</p>` : ''}
     <h1 id="sign-in-title">${signUp ? 'Create your Rounds account' : 'Sign in to Rounds'}</h1>
     ${state.invite ? '<p class="notice sign-in-invite">You have a staff invite. Sign in or create an account to join the team.</p>' : ''}
     <p class="sign-in-note">Simulated payments and POS. No real charges.</p>
@@ -428,7 +436,43 @@ function signInScreen() {
       <button class="btn btn-primary wide" type="submit"${state.busy ? ' disabled' : ''}>${signUp ? 'Create account' : 'Sign in'}</button>
     </form>
     ${switcher}
+    ${signUp ? '<p class="sign-in-note staff-hint">Work at a bar on Rounds? Create your account here, then ask the owner to add you to the staff.</p>' : ''}
   </section>`;
+}
+
+// Official-style marks for the sign-in buttons (Google's four-colour G, Apple's apple in the button's text colour).
+const googleMark = '<svg class="provider-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
+const appleMark = '<svg class="provider-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>';
+
+// Where are you drinking? Bars on Rounds open the app; the rest of Boston is listed, greyed out, for later.
+function barPicker() {
+  const term = clean(state.barSearch);
+  const bars = state.bars.filter(bar => !term || clean(`${bar.name} ${bar.neighborhood}`).includes(term));
+  const open = bars.filter(bar => bar.onRounds);
+  const later = bars.filter(bar => !bar.onRounds);
+  const row = bar => bar.onRounds
+    ? `<li>${option(`<span class="bar-name">${escape(bar.name)}</span><span class="bar-hood">${escape(bar.neighborhood)}</span>${chip('On Rounds', 'success')}`, 'pick-bar', bar.id, { className: `bar-option${bar.id === state.venueId ? ' selected' : ''}` })}</li>`
+    : `<li><div class="bar-option is-off" aria-disabled="true"><span class="bar-name">${escape(bar.name)}</span><span class="bar-hood">${escape(bar.neighborhood)}</span><span class="bar-later">Not on Rounds yet</span></div></li>`;
+  return `<section class="bar-picker" aria-labelledby="bar-picker-title">
+    <h1 id="bar-picker-title">Where are you drinking?</h1>
+    <p class="sign-in-note">Pick your bar to see its menu. Bars on Rounds are at the top.</p>
+    <div class="field"><label for="bar-search" class="sr-only">Search bars</label><input id="bar-search" type="search" placeholder="Search bars or neighborhoods" autocomplete="off" value="${escape(state.barSearch)}"></div>
+    <label class="check-field"><input type="checkbox" id="remember-bar"${state.rememberBar ? ' checked' : ''}><span>Remember this bar on this device</span></label>
+    ${open.length ? `<h2 class="bar-group">On Rounds</h2><ul class="bar-list">${open.map(row).join('')}</ul>` : ''}
+    ${later.length ? `<h2 class="bar-group">More Boston bars, coming soon</h2><ul class="bar-list">${later.map(row).join('')}</ul>` : ''}
+    ${!bars.length ? empty('No bars match', 'Try another name or neighborhood.', 'cocktail') : ''}
+  </section>`;
+}
+
+function pickBar(id) {
+  const bar = state.bars.find(entry => entry.id === id && entry.onRounds);
+  if (!bar) return;
+  state.venueId = id;
+  // Remembered: kept on this device. Otherwise only for this browser tab.
+  remember('venue', state.rememberBar ? id : null);
+  savePreference('venue', id);
+  state.pickBar = false;
+  if (state.account || !state.options?.required) loadWorkspace(); else start({ picked: true });
 }
 
 function showSignIn(message = '') {
@@ -474,7 +518,8 @@ function takeLinks() {
     clean = true;
   }
   if (hash.startsWith('#sign-in-error=')) { state.signInError = signInErrors[hash.slice(15)] ?? signInErrors.failed; clean = true; }
-  if (venue) { state.venueId = venue; remember('venue', venue); params.delete('venue'); clean = true; }
+  // The bar's own QR: remembered, since the guest is standing in it.
+  if (venue) { state.venueId = venue; remember('venue', venue); savePreference('venue', venue); params.delete('venue'); clean = true; }
   try { state.invite ??= sessionStorage.getItem('rounds:invite'); } catch { /* Kept in memory instead. */ }
   if (clean) history.replaceState(null, '', location.pathname + (params.size ? `?${params}` : '') + (hash.startsWith('#claim=') ? hash : ''));
 }
@@ -497,20 +542,32 @@ async function acceptInvite() {
   }
 }
 
-async function start() {
-  takeLinks();
-  takeClaimLink();
-  try { state.options = await request('/sign-in-options', { token: null }); } catch { state.options = null; }
-  if (state.options?.venues && !Object.hasOwn(state.options.venues, state.venueId)) {
-    toast('That bar is not on Rounds. Showing Small Victories.', 'warning');
-    state.venueId = 'small-victories';
-    remember('venue', null);
-  }
-  try {
-    state.account = await request('/account', { token: null });
-  } catch (error) {
-    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn(state.signInError);
-  }
+async function start({ picked = false } = {}) {
+  if (!picked) {
+    takeLinks();
+    takeClaimLink();
+    const [options, bars, account] = await Promise.all([
+      request('/sign-in-options', { token: null }).catch(() => null),
+      request('/bars', { token: null }).catch(() => []),
+      request('/account', { token: null }).catch(error => error),
+    ]);
+    state.options = options;
+    state.bars = Array.isArray(bars) ? bars : [];
+    const signedOut = account instanceof Error && account.code === 'SIGN_IN_REQUIRED';
+    state.account = account instanceof Error ? null : account;
+    if (state.venueId && state.options?.venues && !Object.hasOwn(state.options.venues, state.venueId)) {
+      toast('That bar is not on Rounds yet. Pick one from the list.', 'warning');
+      state.venueId = null;
+      remember('venue', null);
+    }
+    // Staff go straight to the bar they work at, and an invite names its own bar. Guests pick from the list.
+    // Locally (and in the demo pages) the one bar is used.
+    if (!state.venueId) state.venueId = Object.keys(state.account?.roles ?? {})[0] ?? (state.invite ? Object.keys(state.options?.venues ?? {})[0] : null) ?? null;
+    if (state.venueId) savePreference('venue', state.venueId);
+    if (!state.venueId && state.options?.required && state.bars.length) { state.pickBar = true; render(); return; }
+    state.venueId ??= 'small-victories';
+    if (signedOut) return showSignIn(state.signInError);
+  } else if (!state.account) return showSignIn(state.signInError);
   state.signInError = '';
   await acceptInvite();
   loadWorkspace();
@@ -531,7 +588,9 @@ function customerWorkspace() {
     [`${icon('cocktail')} Menu`, 'customer-view', 'menu', !ordersSelected],
     [`${icon('orders')} My orders${liveCount ? ` <span class="tab-count">${liveCount}</span>` : ''}`, 'customer-view', 'orders', ordersSelected],
   ], 'Customer views');
-  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : '<header class="venue-bar"><p class="venue-name">Small Victories, South Boston</p><h1>What are we drinking?</h1></header>';
+  const bar = state.bars.find(entry => entry.id === state.venueId);
+  const place = bar ? `${bar.name}, ${bar.neighborhood}` : 'Small Victories, South Boston';
+  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar"><p class="venue-name">${escape(place)} ${option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p><h1>What are we drinking?</h1></header>`;
   return `${header}
     ${links}${ordersSelected ? customerOrders() : `<div class="customer-layout">${menuPanel()}${basketPanel()}</div>`}`;
 }
@@ -917,8 +976,11 @@ function staffPanel() {
   const memberRows = members.length ? members.map(member => `<div class="list-row"><div><strong>${escape(member.name)}</strong><p>${roleName(member.role)}${member.email ? `, ${escape(member.email)}` : ''}</p></div>${option('Remove', 'staff-remove', member.id, { className: 'btn btn-small btn-danger', disabled: prohibited() })}</div>`).join('')
     : empty('No staff yet', 'Invite your bartenders and managers. They sign in with their own accounts.', 'board');
   const inviteRows = invites.map(invite => `<div class="list-row"><div><strong>${escape(invite.name)}</strong><p>${roleName(invite.role)} invite, expires ${escape(timestamp(invite.expiresAt))}</p></div>${option('Withdraw', 'invite-revoke', invite.id, { className: 'btn btn-small', disabled: prohibited() })}</div>`).join('');
+  const grant = `<form id="grant-form" class="invite-form"><div class="field"><label for="grant-email">Their Rounds email</label><input id="grant-email" name="email" type="email" required autocomplete="off"></div>
+      <div class="field"><label for="grant-role">Role</label><select id="grant-role" name="role"><option value="bartender">Bartender</option><option value="manager">Manager</option></select></div>
+      <button class="btn"${prohibited() ? ' disabled' : ''}>Add to staff</button></form>`;
   return `<div class="manager-layout">
-    <section class="panel">${panelHeading('Invite staff')}<div class="panel-body stack">${form}${link}</div></section>
+    <section class="panel">${panelHeading('Invite staff')}<div class="panel-body stack">${form}${link}<h3>Already on Rounds?</h3><p class="fine-print">If they made their own account, add them by email.</p>${grant}</div></section>
     <section class="panel">${panelHeading('Team', chip(`${members.length} ${members.length === 1 ? 'person' : 'people'}`))}<div class="panel-body stack">${memberRows}${inviteRows ? `<h3>Pending invites</h3>${inviteRows}` : ''}</div></section>
   </div>${qr}`;
 }
@@ -1741,6 +1803,8 @@ const actionHandlers = {
   category: category => { state.category = category; render(); },
   add: addItem,
   'sign-out': signOut,
+  'pick-bar': pickBar,
+  'change-bar': () => { state.pickBar = true; state.barSearch = ''; render(); },
   'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
   'copy-invite': async () => {
     try { await navigator.clipboard.writeText(state.inviteLink.link); toast('Invite link copied.'); }
@@ -1814,8 +1878,17 @@ document.addEventListener('click', event => {
   if (button && !button.disabled && Object.hasOwn(actionHandlers, button.dataset.action)) actionHandlers[button.dataset.action](button.dataset.value);
 });
 
+document.addEventListener('change', event => {
+  if (event.target.id === 'remember-bar') state.rememberBar = event.target.checked;
+  // Google and Apple follow the same "Remember me" choice as the email form.
+  if (event.target.id === 'sign-in-remember') {
+    for (const link of document.querySelectorAll('a[data-provider]')) link.href = `/auth/${link.dataset.provider}/start?remember=${event.target.checked ? 1 : 0}`;
+  }
+});
+
 document.addEventListener('input', event => {
   const { id, value } = event.target;
+  if (id === 'bar-search') { state.barSearch = value; render(); return; }
   if (id === 'menu-search') {
     state.search = value;
     $('#menu-grid').innerHTML = menuRows();
@@ -1867,6 +1940,12 @@ document.addEventListener('keydown', event => {
 document.addEventListener('submit', event => {
   if (event.target.id === 'sign-in-form') { event.preventDefault(); if (!state.busy) signIn(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
+  if (event.target.id === 'grant-form') {
+    event.preventDefault();
+    const fields = new FormData(event.target);
+    const email = String(fields.get('email') ?? '').trim();
+    return staffCall('/staff/grant', { email, role: String(fields.get('role')) }, `${email} was added to the staff.`);
+  }
   if (event.target.id === 'invite-form') {
     event.preventDefault();
     const fields = new FormData(event.target);

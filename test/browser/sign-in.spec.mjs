@@ -22,7 +22,7 @@ for (const [device, viewport] of [['phone', { width: 390, height: 844 }], ['lapt
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(address);
+    await page.goto(`${address}/?venue=small-victories`);
     await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Manager', exact: true })).toHaveCount(0);
 
@@ -62,7 +62,7 @@ for (const [device, viewport] of [['phone', { width: 390, height: 844 }], ['lapt
 }
 
 test('without remember me the sign-in cookie ends with the browser session', async ({ page, context }) => {
-  await page.goto(address);
+  await page.goto(`${address}/?venue=small-victories`);
   await page.getByLabel('Username').fill(username);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

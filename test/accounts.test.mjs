@@ -293,3 +293,22 @@ test('Apple sign-in: signed client secret, cross-site form POST answer, and the 
   assert.equal((await call('/api/login', { headers: { 'Sec-Fetch-Site': 'cross-site' }, body: { username: 'x', password: 'y' } })).status, 403);
   assert.equal((await call('/api/account', { headers: { Origin: 'https://appleid.apple.com' } })).status, 403);
 });
+
+test('the bar directory is public, puts bars on Rounds first, and the owner can add a self-made staff account by email', async (t) => {
+  const { call, session, signUp, ownerCookie, ownerManager } = await setup(t);
+  const bars = (await call('/api/bars')).body.data;
+  assert.deepEqual(bars[0], { id: 'small-victories', name: 'Small Victories', neighborhood: 'South Boston', onRounds: true });
+  assert.ok(bars.length > 10 && bars.slice(1).every((bar) => bar.onRounds === false));
+  assert.equal(new Set(bars.map((bar) => bar.id)).size, bars.length);
+  // A bar that is not on Rounds cannot be opened.
+  const cookie = await signUp('kim@example.com', 'Kim Park');
+  assert.equal((await session(cookie, 'customer', { venueId: bars[1].id })).body.error.code, 'VENUE_NOT_FOUND');
+  assert.equal((await session(cookie, 'bartender')).status, 403);
+  const missing = await call('/api/staff/grant', { cookie: ownerCookie, token: ownerManager.token, body: { email: 'nobody@example.com', role: 'bartender' } });
+  assert.equal(missing.body.error.code, 'ACCOUNT_NOT_FOUND');
+  const granted = await call('/api/staff/grant', { cookie: ownerCookie, token: ownerManager.token, body: { email: 'KIM@example.com', role: 'manager' } });
+  assert.deepEqual(granted.body.data.members.map((member) => [member.name, member.role]), [['Kim Park', 'manager']]);
+  assert.equal((await session(cookie, 'manager')).status, 201);
+  const guest = (await session(cookie, 'customer')).body.data;
+  assert.equal((await call('/api/staff/grant', { cookie, token: guest.token, body: { email: 'kim@example.com', role: 'manager' } })).body.error.code, 'OWNER_REQUIRED');
+});

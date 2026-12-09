@@ -505,3 +505,33 @@ dialog.qr-dialog { background: #fff; color: #1D1815; width: min(100vw, 560px); m
 .bar-qr img { width: 100%; background: #fff; border-radius: var(--r-control); }
 .bar-qr .btn { justify-self: start; }
 @media (max-width: 600px) { .invite-form, .bar-qr { grid-template-columns: 1fr; } .account-name { display: none; } }
+
+/* Brand: the wordmark with its beer-mug mascot, which gives a small cheers on hover. */
+.brand { gap: 6px; color: var(--text); }
+.brand-mascot { width: 1.25em; height: 1.25em; flex: none; transform-origin: 40% 90%; transition: transform 220ms ease; margin-top: -.1em; }
+.brand:hover .brand-mascot, .brand:focus-visible .brand-mascot { transform: rotate(-12deg) translateY(-1px); }
+@media (prefers-reduced-motion: reduce) { .brand-mascot { transition: none; } .brand:hover .brand-mascot { transform: none; } }
+
+/* Sign-in buttons with the Google and Apple marks. */
+.provider-button { display: inline-flex; align-items: center; gap: 10px; background: var(--text); color: #1D1815; border-color: var(--text); font-weight: 600; }
+.provider-button:hover { background: #fff; color: #000; }
+.provider-mark { width: 20px; height: 20px; flex: none; }
+.staff-hint { margin-top: 14px; text-align: center; font-size: .9rem; }
+
+/* Bar picker: bars on Rounds are bright and tappable; the rest of Boston is listed, greyed out. */
+.bar-picker { max-width: 560px; margin: clamp(20px, 6vh, 72px) auto; display: grid; gap: 14px; }
+.bar-picker h1 { margin: 0; font-size: clamp(1.8rem, 6vw, 2.4rem); }
+.bar-picker .sign-in-note { margin: 0; }
+.bar-picker input[type=search] { width: 100%; min-height: 48px; font-size: 16px; }
+.bar-group { margin: 10px 0 0; font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-family: var(--body); }
+.bar-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.bar-option { width: 100%; display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name tag" "hood tag"; align-items: center; gap: 2px 12px; padding: 14px 16px; text-align: left;
+  border: 1px solid var(--grain-strong); border-radius: var(--r-control); background: var(--bartop); color: var(--text); font: inherit; }
+button.bar-option { cursor: pointer; border-color: var(--amber); background: var(--amber-wash); }
+button.bar-option:hover, button.bar-option:focus-visible { background: #4A361C; }
+.bar-option .bar-name { grid-area: name; font-weight: 600; font-size: 1.05rem; }
+.bar-option .bar-hood { grid-area: hood; color: var(--muted); font-size: .9rem; }
+.bar-option .chip, .bar-option .bar-later { grid-area: tag; }
+.bar-option.is-off { opacity: .45; filter: grayscale(1); cursor: not-allowed; }
+.bar-later { font-size: .8rem; color: var(--muted); }
+.venue-change { margin-left: 6px; font-size: .85rem; color: var(--muted); }

@@ -7,6 +7,7 @@ import { RoundsService, guestConfig, venues } from './domain.mjs';
 import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
 import { Identity, ownerId, rememberSeconds } from './identity.mjs';
+import { barDirectory } from './bars.mjs';
 import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
 import { businessDate } from './bridge/business-date.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
@@ -180,6 +181,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'GET' && path === '/api/sign-in-options') {
           return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), venues } });
         }
+        // The bar picker, before sign-in: bars on Rounds first, the rest greyed out.
+        if (req.method === 'GET' && path === '/api/bars') return json(200, { data: barDirectory() });
         if (req.method === 'POST' && path === '/api/login') {
           if (!identity) throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
           const body = await bodyOf(req);
@@ -257,6 +260,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const invite = identity.createInvite(actor.venueId, { role: body.role, name: body.name }, signedIn);
           // The token travels in the fragment, which browsers never send to a server or put in a Referer.
           return json(201, { data: { id: invite.id, name: invite.name, role: invite.role, expiresAt: invite.expiresAt, link: `${siteOrigin}/#invite=${invite.token}` } });
+        }
+        if (req.method === 'POST' && path === '/api/staff/grant') {
+          const body = await bodyOf(req);
+          requireOwner();
+          identity.grantByEmail(actor.venueId, { email: body.email, role: body.role }, signedIn);
+          return json(200, { data: identity.staffOverview(actor.venueId) });
         }
         if (req.method === 'POST' && path === '/api/staff/invites/revoke') { const body = await bodyOf(req); requireOwner(); identity.revokeInvite(actor.venueId, body.id); return json(200, { data: identity.staffOverview(actor.venueId) }); }
         if (req.method === 'POST' && path === '/api/staff/remove') { const body = await bodyOf(req); requireOwner(); identity.removeStaff(actor.venueId, body.userId); return json(200, { data: identity.staffOverview(actor.venueId) }); }
