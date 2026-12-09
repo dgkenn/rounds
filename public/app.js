@@ -1432,7 +1432,7 @@ document.addEventListener('change', event => {
   }
   if (event.target.id === 'guest-last') mutateBasket(basket => ({ ...basket, lastName: event.target.value }), { redraw: false });
   if (event.target.id === 'simulated-entry') state.simulatedEntry = event.target.value;
-  if (event.target.id === 'closeout-date' && /^d{4}-d{2}-d{2}$/.test(event.target.value)) {
+  if (event.target.id === 'closeout-date' && /^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) {
     state.closeoutDate = event.target.value;
     loadExtras();
   }
