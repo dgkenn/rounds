@@ -5,7 +5,7 @@
 set -eu
 CONFIG=/app/deploy/litestream.yml
 if [ -n "${LITESTREAM_BUCKET:-}" ]; then
-  for name in rounds provider sessions toast-sim; do
+  for name in rounds provider sessions toast-sim square-journal; do
     litestream restore -config "$CONFIG" -if-db-not-exists -if-replica-exists "/app/data/$name.sqlite"
   done
   exec litestream replicate -config "$CONFIG" -exec "node src/server.mjs"
