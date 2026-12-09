@@ -1,0 +1,37 @@
+# Litestream (Apache-2.0, https://litestream.io) streams each SQLite file to an S3-compatible bucket
+# (Cloudflare R2 free tier) and restores them when a fresh Render instance starts.
+# Values come from the Render environment: LITESTREAM_BUCKET, LITESTREAM_ENDPOINT,
+# LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY.
+dbs:
+  - path: /app/data/rounds.sqlite
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: rounds
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: auto
+      force-path-style: true
+  - path: /app/data/provider.sqlite
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: provider
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: auto
+      force-path-style: true
+  - path: /app/data/sessions.sqlite
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: sessions
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: auto
+      force-path-style: true
+  - path: /app/data/toast-sim.sqlite
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: toast-sim
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: auto
+      force-path-style: true
