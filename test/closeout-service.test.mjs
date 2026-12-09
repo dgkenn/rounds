@@ -437,7 +437,7 @@ test('a waive reason must have real words, and the publish of a busy night’s b
   const sold = await sell(service, [espresso]);
   const night = await closeNight(service, toastSim, '2026-12-08', 'wrong_tip');
   assert.equal(night.state, 'discrepancy');
-  for (const reason of ['ㅤ'.repeat(12), '⠀'.repeat(12), ` ${'ㅤ'.repeat(4)} ok ${'⠀'.repeat(4)} `]) {
+  for (const reason of ['ㅤ'.repeat(12), '⠀'.repeat(12), ` ${'ㅤ'.repeat(4)} ok ${'⠀'.repeat(4)} `, '\uD800'.repeat(12), '\u034F\uFE0F\u0301'.repeat(4), 'Fixed \uE000 in Toast by hand']) {
     assert.throws(() => service.waiveCloseout(manager, night.id, { revision: night.revision, reason }), code('invalid_reason'));
   }
   assert.equal(service.waiveCloseout(manager, night.id, { revision: night.revision, reason: 'Tip corrected\nin Toast by hand' }).waiveReason, 'Tip corrected in Toast by hand');

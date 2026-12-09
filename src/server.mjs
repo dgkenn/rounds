@@ -50,7 +50,9 @@ export function openToast(dataDir, env = process.env, { readOnly = false } = {})
 }
 
 async function bodyOf(req) {
-  if ((req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') throw fail(415, 'JSON_REQUIRED', 'Send a JSON request.');
+  // application/json, optionally with charset=utf-8; any other charset or parameter would be misread as UTF-8.
+  const [type, ...params] = (req.headers['content-type'] ?? '').split(';').map((part) => part.trim().toLowerCase());
+  if (type !== 'application/json' || params.some((param) => !/^charset\s*=\s*"?utf-8"?$/.test(param))) throw fail(415, 'JSON_REQUIRED', 'Send a JSON request in UTF-8.');
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
@@ -215,6 +217,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (!entryMistakes.includes(body.mistake)) throw fail(422, 'invalid_mistake', 'Choose a supported simulated entry.');
           const { sheet, state: closeoutState } = service.getCloseout(actor, body.closeoutId);
           if (['waived', 'verified'].includes(closeoutState)) throw fail(409, 'closeout_closed', 'This close-out is already settled. Nothing was entered.');
+          if (closeoutState === 'draft') throw fail(409, 'stale_version', 'A newer revision of this close-out was issued. Nothing was entered.');
           const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
           if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
           const entered = toast.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,

@@ -6,8 +6,8 @@
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 122 tests: 122 pass, 0 fail |
-| `npm run test:browser` | 37 tests: 37 pass in a single run; `bar-lookup.spec` 40/40 with `--repeat-each 10` |
+| `npm test` | 131 tests: 131 pass, 0 fail |
+| `npm run test:browser` | 39 tests: 39 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 
@@ -45,6 +45,45 @@ Four testers (guest, bartender, manager, HTTP API plus demo pages) catalogued ev
 - **Tests.** The long-standing intermittent scanner test was a real race (two separate bounding-box reads straddling a redraw); it now measures in one step, same assertions. `color-match.spec` uses one guest per colour because of the new per-guest cap, and `app.spec` waits for the bag to show the item before reloading; assertions are unchanged in both.
 - **Follow-up fixes from the testers' notes.** Checkout carries the total the guest reviewed; if a price or the tax rate changed in between, the server refuses with `price_changed` and nothing is authorized. The bartender's waiting list is now first come, first served (big tips still jump ahead); the two big-tip browser tests were updated to that rule on purpose. Bartenders see a "Claims are paused" notice with Review disabled, a failed or unknown capture is a warning that says not to make the drinks, and a manager refund or cancel of a round they are making raises a "Stop" warning instead of the ticket vanishing. Held rows show the guest's name. Times show in the venue's time zone. Queue capacity is 30 to 3,600 seconds on both the screen and the server. The close-out simulator refuses settled (verified or waived) nights and offers the "Check voided" mistake. A second tab that finds its bag already sent says so. The demo's sample-order button explains when no drinks are switched on.
 - **Not changed, for a decision:** a partial refund of any amount still closes an unserved order (the refund dialog says so); any local user can mint a staff session in this local simulation (documented limit).
+
+## Second break-testing pass (this revision)
+
+Four read-only testers (guest, bartender, manager, API and demo pages) repeated the first pass against the fixed build. No money was lost or double-charged in any attempt. Every fix below has a test that fails on the code before it.
+
+- **Guest screen.** The checkout is now **Your round** ("Add to round", **Check out your round**, dialog "Review your round"), since guests order drinks, not shopping. Other fixes:
+  - Quick taps on "−" on two different rows now remove both drinks.
+  - The 20-drink cap is checked inside the save, so fast taps cannot pass it.
+  - Checkout waits for the last save of the round.
+  - The pickup QR is offered only when it can draw.
+  - The message toast no longer blocks taps behind it.
+- **Guest data.** A guest's view of their own order no longer includes the POS state and IDs, settlement, payment provider ID, business date or POS route. Three domain tests that read those fields through the guest view now read them through the manager's view, with the same assertions.
+- **Bartender screen.**
+  - Resuming a round whose drinks are all made no longer counts against the preparation limit, and a manager can resume any round.
+  - The "Stop" warning survives a reload and says whether a manager refunded or cancelled the order, or the payment failed.
+  - The demo scanner is off while claims are paused.
+- **Close-out.**
+  - Lines carry their own tax rate, so a mixed-rate night verifies.
+  - Re-entering a night voids only that night's checks, never the next night's.
+  - A voided check is reported as `voided_check`, not `not_found`; one closeout.test assertion was changed on purpose for this.
+  - A superseded revision cannot be rung into simulated Toast (409 `stale_version`).
+  - A close-out cannot be issued for a date before the venue's first activity.
+  - Waive reasons and names must show at least one visible character. Hangul fillers, braille blank, combining-grapheme joiner, variation selectors and marks on their own don't count. Private-use glyphs and broken surrogates are refused.
+- **Manager settings.**
+  - The open-orders guard checks the combined change, so a route change sent together with a business-day change cannot slip past it.
+  - Switching to the Toast route requires an imported Toast menu.
+  - A Toast business day that differs from Rounds is shown, with a one-tap "Apply Toast business day".
+- **HTTP.**
+  - Session-less write limits are split by purpose, so junk requests with made-up tokens cannot stop sign-on.
+  - `Content-Type` must be `application/json`, optionally with `charset=utf-8`; any other charset or parameter is refused (415).
+- **Demo pages.**
+  - Reset no longer hangs when browser storage never answers.
+  - A browser without working Web Locks runs the demo with a "keep one tab" warning instead of silently running two tabs or showing a blank page.
+  - The in-browser API refuses an unknown session before reading the body, as the server does.
+- **Not changed (local-simulation limits).** Sessions are free to create, so:
+  - One client can use up an address's session-creation limit for a minute.
+  - Many guest sessions can fill the 40 pickup words until their authorizations expire.
+
+  A real deployment needs a venue-issued guest entry (a signed table QR or similar) before either can be fixed properly. Also unchanged: 50 wrong passwords from any mix of addresses lock sign-in for 15 minutes, as designed, and in public mode the sign-in lock reads the last `X-Forwarded-For` entry, so the server must only be reachable through its proxy.
 
 ## Rounds Bridge: Toast menu import and nightly close-out (this revision)
 

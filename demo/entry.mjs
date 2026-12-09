@@ -15,15 +15,24 @@ const tips = [1800, 2000, 2000, 3000, 1800, 2000, 2500];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // One tab per demo page: two tabs would each save their own copy over the other's, and a reset would wait on the other tab.
+// 'unchecked' means the browser could not say (no Web Locks, an error, or no answer in 3 s): the demo runs with a warning.
 const ownsPage = await new Promise((resolve) => {
+  setTimeout(() => resolve('unchecked'), 3000);
   try {
-    if (!navigator.locks) return resolve(true);
-    navigator.locks.request(`rounds-demo-${role}`, { ifAvailable: true }, (lock) => {
+    if (!navigator.locks?.request) return resolve('unchecked');
+    Promise.resolve(navigator.locks.request(`rounds-demo-${role}`, { ifAvailable: true }, (lock) => {
       resolve(Boolean(lock));
       return lock ? new Promise(() => {}) : undefined;
-    }).catch(() => resolve(true));
-  } catch { resolve(true); }
+    })).catch(() => resolve('unchecked'));
+  } catch { resolve('unchecked'); }
 });
+if (ownsPage === 'unchecked') {
+  const warn = document.createElement('div');
+  warn.className = 'demo-boot demo-warning';
+  warn.setAttribute('role', 'status');
+  warn.textContent = `This browser cannot check for other tabs. Keep the ${label.toLowerCase()} demo open in one tab only, or the tabs will overwrite each other’s saved data.`;
+  document.body.prepend(warn);
+}
 if (!ownsPage) {
   const blocked = document.createElement('div');
   blocked.className = 'demo-boot';
@@ -86,6 +95,8 @@ function scheduleSave() {
 function deleteDb(name) {
   return new Promise((resolve) => {
     try {
+      // Storage that never answers must not leave Reset hanging.
+      setTimeout(resolve, 3000);
       const request = indexedDB.deleteDatabase(name);
       request.onsuccess = request.onerror = request.onblocked = () => resolve();
     } catch { resolve(); }

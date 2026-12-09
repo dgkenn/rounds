@@ -49,6 +49,10 @@ const encodeConfig = (value) => (typeof value === 'boolean' ? Number(value) : va
 const prepDefaults = Object.freeze({ Cocktails: 180, Boilermakers: 60, Draft: 45, Cans: 20, Wine: 45, Whiskey: 30 });
 const reverifyInterval = 5 * 60 * 1000;
 const closedOutStates = new Set(['entered', 'verified', 'discrepancy', 'waived']);
+// Characters that draw nothing on their own: spaces, default-ignorables (Hangul fillers, CGJ, variation selectors), marks, braille blank.
+const blankLooking = /[\s\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
+// Text must be well-formed (no lone surrogates), free of private-use glyphs, and, if not empty, show at least one visible character.
+const readableText = (value) => value.isWellFormed() && !/\p{Co}/u.test(value) && (value.trim() === '' || value.replace(blankLooking, '').length > 0);
 const blockedOrder = ['hidden_on_pos', 'variable_price', 'time_based_price', 'required_modifiers', 'priced_modifiers', 'tax_rate_differs'];
 const issueReasons = new Set(['customer_absent', 'item_unavailable', 'unable_to_serve']);
 const backoff =(attempt) => Math.min(60_000, 1000 * 2 ** Math.min(6, attempt - 1)) + Math.floor(Math.random() * 250);
@@ -103,7 +107,7 @@ function checkoutDetails(request) {
     422, 'invalid_tip', 'Gratuity must be between 0 and 100 percent.');
   // Hidden characters are refused, except the joiners and direction marks real names and emoji need (ZWNJ, ZWJ, LRM, RLM, emoji tags).
   const hidden = /(?![\u200C\u200D\u200E\u200F\u{E0020}-\u{E007F}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-  const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !hidden.test(value);
+  const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !hidden.test(value) && readableText(value);
   const split = request.firstName !== undefined || request.lastName !== undefined;
   const firstName = request.firstName ?? '';
   const lastName = request.lastName ?? '';
@@ -111,7 +115,7 @@ function checkoutDetails(request) {
     422, 'invalid_customer_name', 'Enter a first and last name of up to 40 characters each, without hidden formatting characters.');
   const customerName = split ? [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') : request.customerName === undefined ? 'Guest' : request.customerName;
   // A split name was checked per field above (40 + space + 40 can reach 81); a single customerName keeps its 80 cap.
-  requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !hidden.test(customerName),
+  requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !hidden.test(customerName) && readableText(customerName),
     422, 'invalid_customer_name', 'Enter a customer name of up to 80 characters.');
   expectKey(idempotencyKey);
   let count = 0;
@@ -473,17 +477,19 @@ export class RoundsService {
   #view(row, actor) {
     const customerToken = actor.role === 'customer' && actor.id === row.customer_id &&
       row.payment_state === 'authorization_confirmed' && Date.now() < row.expires_at;
+    // Guests see their own order, not the venue's POS, settlement or provider bookkeeping.
+    const staff = actor.role !== 'customer';
     return { id: row.id, venueId: row.venue_id, customerId: row.customer_id, customerName: row.customer_name,
       firstName: row.customer_first_name, lastName: row.customer_last_name,
       items: this.#lines(row.id).map((line) => ({ id: line.id, itemId: line.item_id, name: line.name,
         unitPrice: line.unit_price, quantity: 1, modifier: line.modifier, prepared: Boolean(line.prepared), externalItemId: line.external_item_id })),
-      money: JSON.parse(row.money), payment: { state: row.payment_state, providerId: row.provider_id, refunded: row.refunded },
+      money: JSON.parse(row.money), payment: { state: row.payment_state, refunded: row.refunded, ...(staff && { providerId: row.provider_id }) },
       ownerId: row.owner_id, version: row.version, fulfillment: row.fulfillment,
-      pos: { state: row.pos_state, externalId: row.pos_external_id }, settlement: { state: row.settlement_state },
+      ...(staff && { pos: { state: row.pos_state, externalId: row.pos_external_id }, settlement: { state: row.settlement_state } }),
       word: row.word, color: colors[row.number % colors.length], number: row.number,
       ...(customerToken && { claimToken: row.claim_token }), createdAt: row.created_at, updatedAt: row.updated_at,
       expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
-      issue: row.service_issue ? JSON.parse(row.service_issue) : null, businessDate: row.business_date, posRoute: row.pos_route,
+      issue: row.service_issue ? JSON.parse(row.service_issue) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route }),
       ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }),
       ...(this.#bigTip && { bigTip: JSON.parse(row.checkout_request).tipBps >= this.#bigTip.minTipBps }) };
   }
@@ -1065,6 +1071,10 @@ export class RoundsService {
     this.#expectDate(date);
     const id = transaction(this.#db, () => {
       requireCondition(date <= businessDate(Date.now(), this.config(actor.venueId)), 422, 'future_business_date', 'That business date has not started yet.');
+      // Nothing can be owed for a night before the venue's first recorded activity.
+      const first = this.#db.prepare('SELECT MIN(created_at) AS at FROM events WHERE venue_id = ?').get(actor.venueId)?.at ?? Date.now();
+      requireCondition(date >= businessDate(first, this.config(actor.venueId)), 422, 'before_first_night',
+        'Rounds has no activity on or before that business date. Choose a night the bar was open.');
       const revisions = this.#db.prepare('SELECT * FROM closeouts WHERE venue_id = ? AND business_date = ? ORDER BY revision').all(actor.venueId, date);
       requireCondition(!revisions.some((row) => closedOutStates.has(row.state)), 409, 'closeout_frozen',
         'This night was already rung into Toast. Later changes appear on the current night’s sheet.');
@@ -1225,8 +1235,8 @@ export class RoundsService {
     // Line breaks become spaces; invisible format characters (bidi overrides, zero-width) are refused.
     const reason = typeof request.reason === 'string' ? request.reason.replace(/\s+/g, ' ').trim() : '';
     // Blank-looking letters (Hangul fillers, braille blank) do not count as a written reason.
-    const visible = reason.replace(/[\s\u115F\u1160\u3164\uFFA0\u2800]/gu, '');
-    requireCondition(reason.length >= 10 && reason.length <= 500 && visible.length >= 5 && !/[\p{Cc}\p{Cf}]/u.test(reason), 422, 'invalid_reason',
+    const visible = reason.replace(blankLooking, '');
+    requireCondition(reason.length >= 10 && reason.length <= 500 && visible.length >= 5 && !/[\p{Cc}\p{Cf}]/u.test(reason) && readableText(reason), 422, 'invalid_reason',
       'Write a reason of 10 to 500 characters, without hidden formatting characters.');
     transaction(this.#db, () => {
       const row = this.#scopedCloseout(actor, id);

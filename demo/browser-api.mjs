@@ -71,6 +71,7 @@ export function createDemoApi() {
       if (!entryMistakes.includes(body.mistake)) throw fail(422, 'invalid_mistake', 'Choose a supported simulated entry.');
       const { sheet, state: closeoutState } = service.getCloseout(actor, body.closeoutId);
       if (['waived', 'verified'].includes(closeoutState)) throw fail(409, 'closeout_closed', 'This close-out is already settled. Nothing was entered.');
+      if (closeoutState === 'draft') throw fail(409, 'stale_version', 'A newer revision of this close-out was issued. Nothing was entered.');
       const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
       if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
       const entered = simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
@@ -96,6 +97,8 @@ export function createDemoApi() {
   async function handle(method, path, token, rawBody) {
     try {
       let body = {};
+      // Same order as the server: an unknown session is refused before the body is read.
+      if (method === 'POST' && path !== '/api/session' && !sessions.get(token)) throw fail(401, 'SESSION_REQUIRED', 'Your local session has expired. Reopen this workspace.');
       if (method === 'POST') {
         try { body = JSON.parse(rawBody ?? ''); } catch { throw fail(400, 'INVALID_JSON', 'Request contains invalid JSON.'); }
         if (!body || Array.isArray(body) || typeof body !== 'object') throw fail(400, 'INVALID_BODY', 'Request must be an object.');

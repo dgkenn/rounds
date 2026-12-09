@@ -264,3 +264,35 @@ test('junk requests with made-up session tokens cannot stop new sessions from be
   assert.ok(junk.includes(429));
   assert.equal((await post('/api/session')).status, 201);
 });
+
+test('a superseded close-out revision cannot be rung into simulated Toast, guests do not see POS bookkeeping, and JSON must be UTF-8', async t => {
+  const { request, session } = await setup(t);
+  const guest = await session('customer'), staff = await session('bartender', 'bartender-a'), manager = await session('manager');
+  const today = (await request('/api/closeouts', manager.token)).body.data.businessDate;
+  const imported = await request('/api/menu/import', manager.token, {});
+  await request(`/api/menu/imports/${imported.body.data.id}/publish`, manager.token, {});
+  const espresso = (await request('/api/menu/source', manager.token)).body.data.items.find(item => item.name === 'THE Espresso Marini');
+  await request('/api/menu/enabled', manager.token, { itemId: espresso.itemId, enabled: true });
+  assert.equal((await request('/api/config', manager.token, { posRoute: 'toast_closeout', taxBps: 700 })).status, 200);
+  const placed = (await request('/api/orders', guest.token, { ...orderInput(), items: [{ itemId: espresso.itemId, quantity: 1 }] })).body.data;
+  await request(`/api/orders/${placed.id}/claim`, staff.token, { version: placed.version, eligible: true });
+  const mine = (await request(`/api/orders/${placed.id}`, guest.token)).body.data;
+  for (const field of ['pos', 'settlement', 'posRoute', 'businessDate']) assert.equal(mine[field], undefined, field);
+  assert.equal(mine.payment.providerId, undefined);
+  assert.equal(mine.payment.state, 'capture_confirmed');
+  const staffView = (await request(`/api/orders/${placed.id}`, manager.token)).body.data;
+  assert.equal(staffView.pos.state, 'closeout_pending');
+  assert.equal(staffView.businessDate, today);
+  const first = (await request(`/api/closeouts/${today}/issue`, manager.token, {})).body.data;
+  const second = (await request(`/api/closeouts/${today}/issue`, manager.token, {})).body.data;
+  assert.equal(second.revision, first.revision + 1);
+  const stale = await request('/api/simulator/toast/enter', manager.token, { closeoutId: first.id, mistake: 'none' });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'stale_version');
+  assert.equal((await request('/api/simulator/toast/enter', manager.token, { closeoutId: second.id, mistake: 'none' })).status, 200);
+  assert.equal((await request(`/api/closeouts/1900-01-01/issue`, manager.token, {})).status, 422);
+  for (const type of ['application/json;charset=UTF-16', 'application/json; foo=bar', 'application/json; charset=latin1'])
+    assert.equal((await request('/api/session', null, { role: 'customer' }, { 'Content-Type': type })).status, 415, type);
+  for (const type of ['APPLICATION/JSON', 'application/json;charset="UTF-8"'])
+    assert.equal((await request('/api/session', null, { role: 'customer' }, { 'Content-Type': type })).status, 201, type);
+});

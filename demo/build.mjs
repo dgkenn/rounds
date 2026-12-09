@@ -57,6 +57,7 @@ const demoPlugin = (role) => ({
 const demoCss = `
 .topbar #roles{display:none}
 .demo-boot{padding:24px;font:600 16px/1.4 'Instrument Sans',system-ui,sans-serif;color:#1D1815}
+.demo-warning{padding:10px 24px;font-size:14px;background:#FFF4D6}
 .demo-strip{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:10px max(16px,env(safe-area-inset-left));background:#E8A33D;color:#1D1815;font:14px/1.35 'Instrument Sans',system-ui,sans-serif}
 .demo-strip p{margin:0}.demo-strip strong{font-weight:600;margin-right:6px}
 .demo-actions{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}

@@ -181,16 +181,16 @@ test('POS retries after outage and after lost creation response without a duplic
   const captured = await service.claim(bartender, order.id, { version: order.version, eligible: true });
   assert.equal(captured.payment.state, 'capture_confirmed');
   await service.tick({ force: true });
-  assert.equal(service.getOrder(customer, order.id).pos.state, 'blocked');
+  assert.equal(service.getOrder(manager, order.id).pos.state, 'blocked');
   assert.equal(service.dashboard(manager).metrics.pendingPos, 1);
   await service.updateConfig(manager, { posOffline: false });
   service.simulator.armFault('pos_sale', 'lose_response');
   await service.tick({ force: true });
-  assert.equal(service.getOrder(customer, order.id).pos.state, 'blocked');
+  assert.equal(service.getOrder(manager, order.id).pos.state, 'blocked');
   service.close();
   const restarted = open();
   await restarted.tick({ force: true });
-  assert.equal(restarted.getOrder(customer, order.id).pos.state, 'synced');
+  assert.equal(restarted.getOrder(manager, order.id).pos.state, 'synced');
   assert.equal(restarted.simulator.effects(venueId).filter((effect) => effect.kind === 'pos_sale').length, 1);
   assert.equal(restarted.dashboard(manager).metrics.pendingPos, 0);
 });
@@ -221,7 +221,7 @@ test('lost refund reserves money, freezes fulfillment, and posts once before ord
   assert.equal(dashboard.metrics.ledgerBalance, 0);
   assert.equal(dashboard.metrics.pendingPos, 0);
   assert.equal(dashboard.reconciliation.some((entry) => entry.severity === 'error'), false);
-  assert.equal(service.getOrder(customer, order.id).settlement.state, 'unverified');
+  assert.equal(service.getOrder(manager, order.id).settlement.state, 'unverified');
 });
 
 test('independent workers racing two claims and a cancellation produce one winner', async (t) => {
@@ -335,7 +335,7 @@ test('reconciliation flags a wrong independent authorization or void state and p
   function setProviderState(state) {
     const control = new DatabaseSync(paths.providerPath);
     try {
-      control.prepare('UPDATE payments SET state = ? WHERE id = ?').run(state, order.payment.providerId);
+      control.prepare('UPDATE payments SET state = ? WHERE id = ?').run(state, service.getOrder(manager, order.id).payment.providerId);
     } finally {
       control.close();
     }
@@ -474,6 +474,17 @@ test('checkout keeps the guest first and last name apart so staff can confirm th
   await assert.rejects(async () => service.checkout(customer, { ...base, idempotencyKey: randomUUID(), lastName: 'x'.repeat(41) }), code('invalid_customer_name'));
   await assert.rejects(async () => service.checkout(customer, { ...base, idempotencyKey: randomUUID(), firstName: 'A\u0007' }), code('invalid_customer_name'));
   await assert.rejects(async () => service.checkout(customer, input({ lastName: 'Okafor' })), code('invalid_customer_name'));
+});
+
+test('names that draw nothing, use private-use glyphs or carry broken surrogates are refused; real names with marks and emoji are kept', async (t) => {
+  const { service } = setup(t);
+  for (const customerName of ['\u3164', '\u2800\u2800', '\u115F', '\u034F', '\uFE0F', '\uE000', 'Ana \uD800', '\u0301\u0301']) {
+    await assert.rejects(async () => service.checkout(customer, input({ customerName })), code('invalid_customer_name'), JSON.stringify(customerName));
+  }
+  await assert.rejects(async () => service.checkout(customer, input({ customerName: undefined, firstName: '\u3164', lastName: 'Ng' })), code('invalid_customer_name'));
+  for (const customerName of ['Jose\u0301 Ng', 'Ana \u2764\uFE0F', 'Zoë Brontë']) {
+    assert.equal((await service.checkout(customer, input({ customerName }))).customerName, customerName);
+  }
 });
 
 test('Rounds Black recognition follows a qualifying voluntary tip, and only while Black is switched on', async (t) => {
