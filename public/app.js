@@ -713,8 +713,9 @@ function waitingOrders() {
 const bigTipChip = order => (order.bigTip === true ? '<span class="chip chip-big-tip">Big tip</span>' : '');
 
 function claimPanel() {
-  const scannerSupported = Boolean(window.BarcodeDetector && navigator.mediaDevices?.getUserMedia);
-  // Without a QR reader in this browser, the device's own camera app still works: the code is a link that opens the order here.
+  // Any browser with a camera can scan: the built-in QR reader where there is one, the bundled decoder elsewhere (iPhone, iPad).
+  // Without camera access in the page (plain http, an embedded frame), the device's camera app opens the pickup link here.
+  const scannerSupported = Boolean(navigator.mediaDevices?.getUserMedia) && window.isSecureContext !== false;
   const scanner = scannerSupported
     ? option(`${icon('scan')} Scan pickup QR`, 'scan', '', { className: 'btn wide', disabled: prohibited() })
     : '<p class="fine-print scan-hint">Scan pickup QRs with this device’s Camera app; the order opens here. Or type the code below.</p>';
@@ -1450,8 +1451,58 @@ async function demoScan() {
   }
 }
 
+// The fastest QR reader this browser has. BarcodeDetector is built into Chrome on Android and desktops; Safari has none,
+// so the jsQR decoder (loaded only then) reads frames drawn onto a canvas. Both return [{ rawValue }].
+let jsQRLoad = null;
+function loadJsQR() {
+  jsQRLoad ??= new Promise((resolve, reject) => {
+    if (window.jsQR) return resolve(window.jsQR);
+    const script = document.createElement('script');
+    script.src = '/vendor/jsQR.js';
+    script.onload = () => (window.jsQR ? resolve(window.jsQR) : reject(new Error('QR decoder missing')));
+    script.onerror = () => reject(new Error('QR decoder unavailable'));
+    document.head.append(script);
+  }).catch(error => { jsQRLoad = null; throw error; });
+  return jsQRLoad;
+}
+async function qrReader() {
+  if (window.BarcodeDetector) {
+    try {
+      const formats = await window.BarcodeDetector.getSupportedFormats?.() ?? ['qr_code'];
+      if (formats.includes('qr_code')) {
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        return video => detector.detect(video);
+      }
+    } catch { /* Fall through to the bundled decoder. */ }
+  }
+  const jsQR = await loadJsQR();
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  return async video => {
+    if (!video.videoWidth) return [];
+    // At most 720 px on the long side: plenty for a phone-screen QR, and quick enough to try every 300 ms.
+    const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const frame = context.getImageData(0, 0, canvas.width, canvas.height);
+    // Both polarities: a phone in dark mode or an inverted screenshot still reads.
+    const found = jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'attemptBoth' });
+    return found ? [{ rawValue: found.data }] : [];
+  };
+}
+
+// Close the scanner and put the cursor in the code search. The dialog hands focus back to its opener when it closes,
+// so the search is focused after that.
+function toCodeSearch() {
+  if (dialog.open) {
+    dialog.addEventListener('close', () => $('#lookup')?.focus(), { once: true });
+    dialog.close();
+  } else $('#lookup')?.focus();
+}
+
 async function scanPickup() {
-  if (!window.BarcodeDetector || !navigator.mediaDevices?.getUserMedia || prohibited()) return;
+  if (!navigator.mediaDevices?.getUserMedia || prohibited()) return;
   openDialog('Scan pickup QR', `<div class="stack"><p>Point the camera at the guest’s pickup QR.</p><video id="pickup-camera" autoplay muted playsinline></video><p id="scan-note" class="fine-print" role="status">Requesting camera access…</p>${option(`${icon('search')} Type the code instead`, 'type-code', '', { className: 'btn wide' })}</div>`);
   const video = $('#pickup-camera');
   const note = $('#scan-note');
@@ -1468,13 +1519,12 @@ async function scanPickup() {
   // The camera cannot help: close it and put the bartender straight into the code search, with the reason.
   function fallBack(message) {
     stopCamera();
-    if (!closed) dialog.close();
     toast(message, 'warning');
-    $('#lookup')?.focus();
+    toCodeSearch();
   }
   dialog.addEventListener('close', () => { closed = true; stopCamera(); }, { once: true });
   try {
-    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    const read = await qrReader();
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
     if (closed) return stopCamera();
     video.srcObject = stream;
@@ -1485,7 +1535,7 @@ async function scanPickup() {
       if (detecting || closed) return;
       detecting = true;
       try {
-        const results = await detector.detect(video);
+        const results = await read(video);
         if (closed) return;
         const raw = results.find(match => parseScan(match.rawValue))?.rawValue;
         if (raw) {
@@ -1556,7 +1606,7 @@ const actionHandlers = {
   scan: scanPickup,
   'clear-scan': () => { state.scanToken = ''; state.scanOrder = ''; render(); },
   'demo-scan': demoScan,
-  'type-code': () => { dialog.close(); $('#lookup')?.focus(); },
+  'type-code': toCodeSearch,
   'qr-full': showQrFull,
   claim: id => orderDialog(findOrder(id), 'claim'),
   serve: id => orderDialog(findOrder(id), 'serve'),

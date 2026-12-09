@@ -18,7 +18,8 @@
     "square:smoke": "node --env-file=.env src/square-smoke.mjs",
     "bridge": "node --env-file-if-exists=.env src/bridge/cli.mjs",
     "owner:hash": "node src/owner-hash.mjs",
-    "demo:build": "node demo/build.mjs"
+    "demo:build": "node demo/build.mjs",
+    "vendor:jsqr": "esbuild node_modules/jsqr/dist/jsQR.js --minify --legal-comments=none --banner:js=\"/*! jsQR 1.4.0, Apache-2.0, https://github.com/cozmo/jsQR. See LICENSE-jsQR.txt. */\" --outfile=public/vendor/jsQR.js && cp node_modules/jsqr/LICENSE public/vendor/LICENSE-jsQR.txt"
   },
   "dependencies": {
     "qrcode": "1.5.4"
@@ -29,6 +30,7 @@
     "@playwright/test": "1.65.2",
     "esbuild": "0.25.12",
     "fast-check": "^4.11.0",
+    "jsqr": "1.4.0",
     "sql.js": "1.13.0"
   }
 }

@@ -50,6 +50,8 @@ const demoPlugin = (role) => ({
         ["It reads the pickup QR on this browser’s Customer tab.", 'In this demo it reads the newest waiting guest’s pickup QR.'],
         ['No guest QR in view. Place an order on the Customer tab first.', 'No guest QR in view. Tap New guest order at the top first.'],
         ["if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});", ''],
+        // A demo page has no /vendor folder: the bartender page bundles the decoder, the others never scan.
+        ...(role === 'bartender' ? [["    if (window.jsQR) return resolve(window.jsQR);", "    return import('jsqr').then((module) => resolve(module.default ?? module), reject);"]] : []),
       ]) }));
   },
 });

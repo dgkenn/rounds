@@ -7,7 +7,7 @@
 | Command | Result |
 | --- | --- |
 | `npm test` | 141 tests: 141 pass, 0 fail |
-| `npm run test:browser` | 43 tests: 43 pass in a single run |
+| `npm run test:browser` | 47 tests: 47 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 
@@ -71,7 +71,17 @@ Four testers (guest, bartender, manager, HTTP API plus demo pages) catalogued ev
 - **Tests:**
   - 4 new browser tests (`qr-robust.spec`): claim link, guest self-scan, typo, number and Enter search, enlarged QR and offline reload.
   - Changed on purpose: the QR-contents assertion in `http.test` (the link form) and the fallback text in `pickup-code.spec`.
-- **Not done (needs approval):** a JavaScript QR decoder (jsQR, Apache-2.0) for in-app camera scanning on browsers without a built-in reader. Installing a new dependency was blocked in this session. The camera-app link covers those devices for now.
+- **In-app scanning on iPhone and iPad (approved by the user).**
+  - Safari has camera access but no built-in QR reader (`BarcodeDetector`). The scanner uses the built-in reader where there is one, and otherwise loads jsQR 1.4.0 (Apache-2.0).
+  - jsQR is copied minified into `public/vendor/jsQR.js`, with its licence in `public/vendor/LICENSE-jsQR.txt`; `npm run vendor:jsqr` regenerates both. It is a dev dependency, cached for offline use, and loaded only when needed.
+  - It reads frames of at most 720 px, in both polarities (dark mode).
+  - The Scan button now shows wherever the page can use a camera, which needs HTTPS or localhost. On plain `http` over a LAN, or in an embedded frame, the hint to use the device's Camera app is shown instead.
+  - The bartender demo page bundles the decoder.
+  - Choosing "Type the code instead", or a camera failure, now reliably leaves the cursor in the code search.
+- **Tests:**
+  - `camera-scan.spec` feeds Chromium a fake camera playing a QR video, with the built-in reader removed as in Safari. jsQR decodes it and the claim opens, in normal and inverted colours.
+  - It also covers a refused camera and "Type the code instead".
+  - Not tried on a real iPhone or iPad: the emulation is Chromium with a fake camera, not WebKit.
 
 ## Money audit (earlier this session)
 

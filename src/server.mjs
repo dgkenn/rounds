@@ -20,6 +20,8 @@ const files = new Map([
   ['/storage.js', ['storage.js', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/sw.js', ['sw.js', 'text/javascript; charset=utf-8']],
+  // QR decoder for browsers without BarcodeDetector (Safari on iPhone and iPad). Copied by npm run vendor:jsqr.
+  ['/vendor/jsQR.js', ['vendor/jsQR.js', 'text/javascript; charset=utf-8']],
   ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
   ['/fonts/big-shoulders-display-latin-800-normal.woff2', ['fonts/big-shoulders-display-latin-800-normal.woff2', 'font/woff2']],
