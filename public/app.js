@@ -7,7 +7,7 @@ const money = cents => currency.format((cents ?? 0) / 100);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const human = value => String(value ?? '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const say = value => human(String(value ?? '').toLowerCase());
-const clean = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
+const clean = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/['’‘`.]/g, '').toLowerCase().trim();
 const timestamp = value => value ? new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 const count = (quantity, noun) => `${quantity} ${noun}${quantity === 1 ? '' : 's'}`;
 const basketDefault = { items: [], tipBps: 2000, firstName: '', lastName: '', pending: null };
@@ -286,7 +286,7 @@ function openDialog(title, html, onSubmit, trigger = document.activeElement) {
 function renderNotices() {
   const notices = [];
   if (state.sessionExpired) {
-    const actions = state.role === 'customer' && state.basket.pending ? '' : option('Start a new demo session', 'new-session', '', { className: 'btn btn-small', disabled: !navigator.onLine });
+    const actions = option('Start a new demo session', 'new-session', '', { className: 'btn btn-small', disabled: !navigator.onLine });
     notices.push(`<div class="notice warning"><div><strong>Demo session expired</strong><p>Saved information is read-only. A new session has its own order history.</p></div>${actions}</div>`);
   } else if (!state.online) {
     notices.push(`<div class="notice warning"><div><strong>Connection unavailable</strong><p>Showing last saved information. Ordering and service actions are paused until the server reconnects.</p></div>${option('Reconnect', 'reconnect', '', { className: 'btn btn-small' })}</div>`);
@@ -390,7 +390,7 @@ function subnav(actions, name) {
 
 function customerWorkspace() {
   const ordersSelected = state.customerView === 'orders';
-  const liveCount = state.orders.filter(order => !['served', 'cancelled'].includes(order.fulfillment)).length;
+  const liveCount = state.orders.filter(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment)).length;
   const links = subnav([
     [`${icon('cocktail')} Menu`, 'customer-view', 'menu', !ordersSelected],
     [`${icon('orders')} My orders${liveCount ? ` <span class="tab-count">${liveCount}</span>` : ''}`, 'customer-view', 'orders', ordersSelected],
@@ -488,7 +488,7 @@ function basketPanel() {
   if (!quantity && !pending) return `<aside class="panel basket" aria-label="Your bag">${header}${empty('Your bag is empty', 'Add a drink from the menu to start your order.', 'bag')}</aside>`;
   const rows = items.map((row, index) => {
     const item = state.menu.find(candidate => candidate.id === row.itemId);
-    const name = item?.name ?? row.itemId;
+    const name = item?.name ?? row.name ?? 'Item no longer on the menu';
     return `<div class="bag-row"><div><strong>${escape(name)}</strong><p>${row.modifier ? `${escape(row.modifier)}, ` : ''}${item ? money(item.price * row.quantity) : 'Price unavailable'}</p></div><div class="stepper">${option('−', 'decrease', index, { disabled: !canEdit, ariaLabel: `Remove one ${name}` })}<span>${row.quantity}</span>${option('+', 'increase', index, { disabled: !canEdit, ariaLabel: `Add one ${name}` })}</div></div>`;
   }).join('');
   const tips = tipChoices(tipBps, canEdit);
@@ -568,7 +568,8 @@ function customerOrders() {
   const ordered = [...state.orders].sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
   const current = ordered.find(order => order.id === state.currentOrder) ?? ordered[0];
   if (!current) return `<section class="panel orders-empty">${panelHeading('My orders')}${empty('No orders yet', 'Your pickup instructions and receipts appear here after checkout.')}</section>`;
-  const status = statusWords[current.fulfillment] ?? human(current.fulfillment);
+  const refundClosed = current.closedAt && current.fulfillment !== 'served' && ['partially_refunded', 'fully_refunded'].includes(current.payment.state);
+  const status = refundClosed ? 'Refunded' : statusWords[current.fulfillment] ?? human(current.fulfillment);
   const allowQr = !current.ownerId && current.payment.state === 'authorization_confirmed' && current.fulfillment === 'waiting';
   let lead = 'Show this word, color, and number to the bartender at pickup.';
   if (allowQr) lead = 'Your card is held, not charged, until the bartender starts your order.';
@@ -898,7 +899,7 @@ function sheetView(sheet) {
   const refunds = sheet.refunds.map(refund => totalRow(`Refund for ${escape(refund.businessDate)}`, `−${money(refund.amount)}`)).join('');
   const carried = sheet.carriedForward.map(item => `<li>${item.kind === 'refund' ? 'Refund' : 'Sale'} from ${escape(item.businessDate)} <span class="id-text">${escape(item.orderId)}</span></li>`).join('');
   return `<div class="sheet stack">${lines}
-    <div class="price-lines">${totalRow('Subtotal', money(sheet.subtotal))}${totalRow(`Tax at ${escape(sheet.taxBps / 100)}%`, money(sheet.expectedTax))}${totalRow('Tips', money(sheet.tips))}${totalRow('Orders', String(sheet.orderCount))}</div>
+    <div class="price-lines">${totalRow('Subtotal', money(sheet.subtotal))}${totalRow(sheet.taxRates?.length > 1 ? `Tax at ${sheet.taxRates.map(rate => `${escape(rate / 100)}%`).join(' and ')} (rate changed tonight)` : `Tax at ${escape(sheet.taxBps / 100)}%`, money(sheet.expectedTax))}${totalRow('Tips', money(sheet.tips))}${totalRow('Orders', String(sheet.orderCount))}</div>
     ${tips ? `<div class="stack"><h4>Tips by bartender</h4><div class="price-lines">${tips}</div></div>` : ''}
     ${sheet.excludedCustomerFees ? `<p class="fine-print">Rounds service fees of ${money(sheet.excludedCustomerFees)} stay out of Toast.</p>` : ''}
     ${sheet.excludedOrders.length ? `<p class="fine-print">${count(sheet.excludedOrders.length, 'order')} fully refunded tonight ${sheet.excludedOrders.length === 1 ? 'is' : 'are'} left off the sheet.</p>` : ''}
@@ -957,7 +958,7 @@ function waiveCloseout(id) {
   if (!closeout || prohibited()) return;
   openDialog('Waive close-out', `<form class="stack"><p>Accept the ${escape(closeout.businessDate)} close-out with its open findings. The reason is kept in the event log.</p><label for="waive-reason">Reason</label><textarea id="waive-reason" name="reason" minlength="10" maxlength="500" rows="3" required></textarea><button class="btn btn-danger">Waive close-out</button></form>`, form => {
     dialog.close();
-    return extraAction(`closeouts/${closeout.id}/waive`, { revision: closeout.revision, reason: String(form.get('reason') ?? '') }, 'Close-out waived.');
+    return extraAction(`closeouts/${closeout.id}/waive`, { revision: closeout.revision, reason: String(form.get('reason') ?? '').replace(/\s+/g, ' ').trim() }, 'Close-out waived.');
   });
 }
 
@@ -974,7 +975,12 @@ async function saveOrder(order) {
 }
 
 async function perform(work, success) {
-  if (prohibited()) return;
+  if (prohibited()) {
+    // Say why nothing happened; a dialog has usually closed already. A double click while busy stays quiet.
+    if (!state.busy) toast(!state.online ? 'You are offline. Nothing was sent; try again when the connection is back.'
+      : state.sessionExpired ? 'This demo session expired. Nothing was sent.' : 'Still checking the latest status. Nothing was sent; try again in a moment.', 'warning');
+    return;
+  }
   state.busy = true;
   render();
   try {
@@ -1011,11 +1017,12 @@ async function mutateBasket(change, { redraw = true } = {}) {
 function addItem(id) {
   const item = state.menu.find(entry => entry.id === id);
   if (!item?.available || state.config?.paused || prohibited() || state.basket.pending) return;
+  if (atRoundLimit()) return;
   const add = modifier => mutateBasket(basket => {
     const existing = basket.items.find(row => row.itemId === id && row.modifier === modifier);
     const items = existing
       ? basket.items.map(row => row === existing ? { ...row, quantity: row.quantity + 1 } : row)
-      : [...basket.items, { itemId: id, quantity: 1, modifier }];
+      : [...basket.items, { itemId: id, name: item.name, quantity: 1, modifier }];
     return { ...basket, items };
   });
   if (!item.modifiers?.length) return add('');
@@ -1026,9 +1033,21 @@ function addItem(id) {
   });
 }
 
+const roundLimit = 20;
+function atRoundLimit() {
+  const full = state.basket.items.reduce((sum, row) => sum + row.quantity, 0) >= roundLimit;
+  if (full) toast(`A round can have at most ${roundLimit} drinks. Place this one, then start another.`, 'warning');
+  return full;
+}
+
+let lastRowRemovedAt = 0;
 function changeQuantity(index, amount) {
   const target = state.basket.items[index];
   if (!target) return;
+  if (amount > 0 && atRoundLimit()) return;
+  // Removing a row shifts the next row under the finger: ignore a quick second tap so it cannot remove that drink too.
+  if (amount < 0 && Date.now() - lastRowRemovedAt < 500) return;
+  if (amount < 0 && target.quantity + amount <= 0) lastRowRemovedAt = Date.now();
   return mutateBasket(basket => ({ ...basket, items: basket.items.map(row => row.itemId === target.itemId && row.modifier === target.modifier ? { ...row, quantity: row.quantity + amount } : row).filter(row => row.quantity > 0) }));
 }
 
@@ -1051,7 +1070,7 @@ function checkoutReview() {
     : '';
   openDialog('Review demo order', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(cartEstimate(), true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
     dialog.close();
-    return sendCheckout({ items, tipBps: basket.tipBps, firstName, lastName });
+    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName });
   });
 }
 
@@ -1076,7 +1095,8 @@ async function sendCheckout(reviewed) {
         return current;
       }
       if (current.pending) throw new Error('An authorization is already recorded. Retry the original request from your bag.');
-      if (JSON.stringify(current.items) !== JSON.stringify(reviewed.items) || current.tipBps !== reviewed.tipBps) throw new Error('Your bag changed. Review the updated order.');
+      const picks = items => JSON.stringify(items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })));
+      if (picks(current.items) !== picks(reviewed.items) || current.tipBps !== reviewed.tipBps) throw new Error('Your bag changed. Review the updated order.');
       return { ...current, pending: { ...reviewed, idempotencyKey: crypto.randomUUID() } };
     }, { durable: true });
     state.basket = basket;
@@ -1323,8 +1343,10 @@ async function scanPickup() {
 function findOrder(id) { return state.orders.find(order => order.id === id); }
 
 function renewSession() {
-  if (!navigator.onLine || state.busy || (state.role === 'customer' && state.basket.pending)) return;
-  openDialog('Start a new demo session', '<form class="stack"><p>The new session will have its own saved workspace and order history.</p><button class="btn btn-primary">Start new session</button></form>', async () => {
+  if (!navigator.onLine || state.busy) return;
+  const unresolved = state.role === 'customer' && state.basket.pending
+    ? '<p class="inline-warning">Your last authorization never confirmed. If it went through, it is only a hold: nothing is charged unless a bartender claims it, and an unclaimed hold is released automatically. Ask staff if you are unsure.</p>' : '';
+  openDialog('Start a new demo session', `<form class="stack"><p>The new session will have its own saved workspace and order history.</p>${unresolved}<button class="btn btn-primary">Start new session</button></form>`, async () => {
     dialog.close();
     try {
       await write(sessionKey(), null);
@@ -1427,8 +1449,11 @@ document.addEventListener('change', event => {
   if (event.target.id === 'guest-first') mutateBasket(basket => ({ ...basket, firstName: event.target.value }), { redraw: false });
   if (event.target.id === 'tip-other') {
     const percent = Number(event.target.value);
-    if (event.target.value !== '' && Number.isInteger(percent) && percent >= 0 && percent <= 100) mutateBasket(basket => ({ ...basket, tipBps: percent * 100 }));
-    else event.target.value = '';
+    if (event.target.value.trim() !== '' && Number.isInteger(percent) && percent >= 0 && percent <= 100) mutateBasket(basket => ({ ...basket, tipBps: percent * 100 }));
+    else {
+      if (event.target.value.trim() !== '') toast('Enter a whole tip percentage from 0 to 100.', 'warning');
+      render();
+    }
   }
   if (event.target.id === 'guest-last') mutateBasket(basket => ({ ...basket, lastName: event.target.value }), { redraw: false });
   if (event.target.id === 'simulated-entry') state.simulatedEntry = event.target.value;
@@ -1450,7 +1475,7 @@ document.addEventListener('submit', event => {
     const guid = String(fields.get('roundsPaymentGuid') ?? '').trim();
     if (route !== state.config.posRoute) changes.posRoute = route;
     if (Number.isSafeInteger(taxBps) && taxBps !== state.config.taxBps) changes.taxBps = taxBps;
-    if (guid && guid !== state.config.roundsPaymentGuid) changes.roundsPaymentGuid = guid;
+    if ((guid || null) !== (state.config.roundsPaymentGuid ?? null)) changes.roundsPaymentGuid = guid || null;
     return Object.keys(changes).length ? managerAction('config', changes, 'Venue settings updated.') : toast('No setting changed.');
   }
   if (event.target.id !== 'capacity-form') return;

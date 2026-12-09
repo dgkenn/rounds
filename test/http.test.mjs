@@ -212,3 +212,20 @@ test('the pickup QR carries the order id with the claim token so a scan opens th
   const expected = await QRCode.toString(`rounds:claim:${order.id}:${order.claimToken}`, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
   assert.equal(svg, expected);
 });
+
+test('a room full of phones polling the menu does not rate-limit staff, and a made-up session token gets no bucket of its own', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-http-limit-'));
+  const app = await createApplication({ dataDir, workerInterval: 0, rateLimit: 20 });
+  const url = await app.listen(0);
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const call = (path, headers = {}, body) => fetch(url + path, { method: body ? 'POST' : 'GET', headers: { ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const staff = (await (await call('/api/session', {}, { role: 'bartender', staffId: 'bartender-a' })).json()).data;
+  for (let i = 0; i < 40; i += 1) assert.equal((await call('/api/menu')).status, 200);
+  assert.equal((await call('/api/orders', { 'X-Rounds-Session': staff.token })).status, 200);
+  // Rotating fake tokens no longer dodges the per-address limit on writes.
+  const statuses = [];
+  for (let i = 0; i < 25; i += 1) statuses.push((await call('/api/session', { 'X-Rounds-Session': `fake-${i}` }, { role: 'customer' })).status);
+  assert.ok(statuses.includes(429));
+  // The real session keeps its own allowance.
+  assert.equal((await call('/api/orders', { 'X-Rounds-Session': staff.token })).status, 200);
+});

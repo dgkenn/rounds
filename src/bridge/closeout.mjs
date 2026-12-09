@@ -24,12 +24,19 @@ export function buildCloseout({ businessDate, taxBps, sales, refunds, blockers }
   const tipsByBartender = {};
   for (const sale of included) tipsByBartender[sale.ownerId] = (tipsByBartender[sale.ownerId] ?? 0) + sale.money.tip;
   const subtotal = sum(included, (sale) => sale.money.subtotal);
-  const expectedTax = centsAtRate(subtotal, taxBps);
+  // Tax at the rate each guest was actually charged (snapshotted at checkout); older orders fall back to the venue rate.
+  const subtotalsByRate = new Map();
+  for (const sale of included) {
+    const rate = sale.money.taxBps ?? taxBps;
+    subtotalsByRate.set(rate, (subtotalsByRate.get(rate) ?? 0) + sale.money.subtotal);
+  }
+  const taxRates = [...subtotalsByRate.keys()].sort((a, b) => a - b);
+  const expectedTax = sum([...subtotalsByRate], ([rate, amount]) => centsAtRate(amount, rate));
   const collectedTax = sum(included, (sale) => sale.money.tax);
   // A fully refunded same-night sale never reaches Toast, so neither does its refund.
   const listedRefunds = refunds.filter((refund) => !excluded.has(refund.orderId));
   return {
-    businessDate, taxBps, lines: [...lines.values()].sort(byMenuOrder), subtotal, expectedTax, collectedTax,
+    businessDate, taxBps: taxRates.length === 1 ? taxRates[0] : taxBps, taxRates, lines: [...lines.values()].sort(byMenuOrder), subtotal, expectedTax, collectedTax,
     roundingDifference: collectedTax - expectedTax, tips: sum(included, (sale) => sale.money.tip), tipsByBartender,
     excludedCustomerFees: sum(included, (sale) => sale.money.customerFee), excludedOrders,
     refunds: listedRefunds, refundsTotal: sum(listedRefunds, (refund) => refund.amount),

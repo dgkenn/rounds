@@ -353,3 +353,43 @@ test('a background check that cannot reach Toast is recorded and shown, then cle
   assert.equal(recovered.state, 'verified');
   assert.equal(recovered.lastError, null);
 });
+
+test('the sheet uses the tax rate guests were charged, even after the venue rate changes', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso, negroni] = await toastVenue(service);
+  const first = await sell(service, [espresso, negroni]);
+  assert.equal(first.money.taxBps, 700);
+  service.updateConfig(manager, { taxBps: 1000 });
+  const draft = service.closeoutDraft(manager, '2026-12-08');
+  assert.equal(draft.taxBps, 700);
+  assert.deepEqual(draft.taxRates, [700]);
+  assert.equal(draft.expectedTax, draft.collectedTax);
+  const verified = await closeNight(service, toastSim, '2026-12-08');
+  assert.equal(verified.state, 'verified');
+  // A second sale at the new rate the same night: each slice is taxed at its own rate.
+  const second = await sell(service, [espresso]);
+  assert.equal(second.money.taxBps, 1000);
+  const mixed = service.closeoutDraft(manager, '2026-12-08');
+  assert.deepEqual(mixed.taxRates, [1000]);
+  assert.equal(mixed.expectedTax, second.money.tax);
+});
+
+test('business-day settings cannot move while tonight has rounds, so the route guard cannot be bypassed', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service } = setup(t);
+  const [espresso] = await toastVenue(service);
+  service.updateConfig(manager, { closeoutHour: 5 });
+  await sell(service, [espresso]);
+  assert.throws(() => service.updateConfig(manager, { closeoutHour: 23 }), code('business_day_change_blocked'));
+  assert.throws(() => service.updateConfig(manager, { timeZone: 'Pacific/Kiritimati' }), code('business_day_change_blocked'));
+  assert.throws(() => service.updateConfig(manager, { posRoute: 'simulator' }), code('route_change_blocked'));
+  assert.equal(service.config(venueId).closeoutHour, 5);
+  assert.equal(service.config(venueId).posRoute, 'toast_closeout');
+  // Unchanged values and unrelated settings still save.
+  service.updateConfig(manager, { closeoutHour: 5, taxBps: 650 });
+  // A menu re-import whose Toast business day differs (Toast says 4) defers that setting instead of applying it mid-night.
+  const { id } = await service.importMenu(manager);
+  service.publishMenuImport(manager, id);
+  assert.equal(service.config(venueId).closeoutHour, 5);
+});

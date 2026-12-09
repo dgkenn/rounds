@@ -509,3 +509,38 @@ test('a big tip is flagged to guest and bartender at the threshold, only while t
   assert.deepEqual(service.getOrder(customer, big.id).money, big.money);
   assert.throws(() => open({ bigTip: { minTipBps: 10001 } }), /minimum tip/);
 });
+
+test('one guest can hold at most three unclaimed rounds, so nobody can use up every pickup word', async (t) => {
+  const { service } = setup(t);
+  const placed = [];
+  for (let i = 0; i < 3; i += 1) placed.push(await service.checkout(customer, input()));
+  await assert.rejects(service.checkout(customer, input()), code('too_many_waiting_orders'));
+  // Other guests are unaffected, and a claim frees the slot.
+  await service.checkout({ ...customer, id: 'guest-b' }, input());
+  await service.claim(bartender, placed[0].id, { version: placed[0].version, eligible: true });
+  await service.checkout(customer, input());
+});
+
+test('a 40-character first and last name, as the form allows, is accepted', async (t) => {
+  const { service } = setup(t);
+  const order = await service.checkout(customer, input({ customerName: undefined, firstName: 'W'.repeat(40), lastName: 'X'.repeat(40) }));
+  assert.equal(order.customerName.length, 81);
+  await assert.rejects(service.checkout(customer, input({ customerName: undefined, firstName: 'W'.repeat(41), lastName: 'X' })), code('invalid_customer_name'));
+  await assert.rejects(service.checkout(customer, input({ customerName: 'Y'.repeat(81) })), code('invalid_customer_name'));
+});
+
+test('an idle bartender can claim a round bigger than the preparation limit, and resume respects the limit', async (t) => {
+  const { service } = setup(t);
+  service.updateConfig(manager, { capacitySeconds: 60 });
+  const big = await service.checkout(customer, input({ items: [{ itemId: 'm0', quantity: 6 }] }));
+  const claimed = await service.claim(bartender, big.id, { version: big.version, eligible: true });
+  assert.equal(claimed.ownerId, 'bartender-a');
+  // Busy now: a second round does not fit.
+  const next = await service.checkout({ ...customer, id: 'guest-b' }, input());
+  await assert.rejects(service.claim(bartender, next.id, { version: next.version, eligible: true }), code('queue_capacity'));
+  // Holding the big round frees the bartender; taking another, then resuming the big one, must not exceed the limit.
+  const held = service.reportIssue(bartender, big.id, { version: claimed.version, reason: 'customer_absent' });
+  const fresh = service.getOrder(bartender, next.id);
+  await service.claim(bartender, next.id, { version: fresh.version, eligible: true });
+  assert.throws(() => service.resumeService(bartender, big.id, { version: held.version }), code('queue_capacity'));
+});

@@ -22,6 +22,7 @@ const pricing = Object.freeze({ taxBps: 625, customerFee: 99, merchantFee: 0 });
 const isBoolean = (value) => typeof value === 'boolean';
 // simulator: per-order outbox. toast_closeout: nightly verified close-out. The others are reserved and unsupported.
 const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);
+const maxWaitingPerGuest = 3;
 const supportedRoutes = new Set(['simulator', 'toast_closeout']);
 const integerBetween = (low, high) => (value) => Number.isSafeInteger(value) && value >= low && value <= high;
 const isTimeZone = (value) => {
@@ -104,7 +105,8 @@ function checkoutDetails(request) {
   requireCondition(!split || (request.customerName === undefined && plainName(firstName, 40) && plainName(lastName, 40)),
     422, 'invalid_customer_name', 'Enter a first and last name of up to 40 characters each.');
   const customerName = split ? [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') : request.customerName === undefined ? 'Guest' : request.customerName;
-  requireCondition(typeof customerName === 'string' && customerName.trim().length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(customerName),
+  // A split name was checked per field above (40 + space + 40 can reach 81); a single customerName keeps its 80 cap.
+  requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !/[\p{Cc}\p{Cf}]/u.test(customerName),
     422, 'invalid_customer_name', 'Enter a customer name of up to 80 characters.');
   expectKey(idempotencyKey);
   let count = 0;
@@ -134,7 +136,7 @@ function priceCheckout(selections, tipBps, lookup, taxBps) {
   const subtotal = lines.reduce((sum, item) => sum + item.price, 0);
   const tax = centsAtRate(subtotal, taxBps);
   const tip = centsAtRate(subtotal, tipBps);
-  return { lines, money: { subtotal, tax, tip, customerFee: pricing.customerFee, merchantFee: pricing.merchantFee,
+  return { lines, money: { subtotal, taxBps, tax, tip, customerFee: pricing.customerFee, merchantFee: pricing.merchantFee,
     total: subtotal + tax + tip + pricing.customerFee } };
 }
 
@@ -379,16 +381,27 @@ export class RoundsService {
       }
       this.#db.prepare(`UPDATE catalog_items SET enabled = 0 WHERE venue_id = ? AND source = 'prototype'`).run(actor.venueId);
       const { config } = JSON.parse(entry.diff);
-      const settings = Object.entries(config).filter(([key, value]) => value !== null && configFields[key].valid(value));
+      const current = this.config(actor.venueId);
+      const busy = this.#nightBusy(actor.venueId, current);
+      // Toast's business-day settings wait for a quiet night, as a manager change would (see updateConfig).
+      const deferred = Object.entries(config).filter(([key, value]) => busy && ['timeZone', 'closeoutHour'].includes(key) &&
+        value !== null && value !== current[key]).map(([key]) => key);
+      const settings = Object.entries(config).filter(([key, value]) => value !== null && configFields[key].valid(value) && !deferred.includes(key));
       if (settings.length) {
         this.#db.prepare('INSERT INTO venue_config(venue_id) VALUES (?) ON CONFLICT(venue_id) DO NOTHING').run(actor.venueId);
         this.#db.prepare(`UPDATE venue_config SET ${settings.map(([key]) => `${configFields[key].column} = ?`).join(', ')} WHERE venue_id = ?`)
           .run(...settings.map(([, value]) => value), actor.venueId);
       }
       this.#db.prepare(`UPDATE catalog_imports SET state = 'published', published_at = ? WHERE id = ?`).run(Date.now(), entry.id);
-      this.#event(actor.venueId, null, 'menu_import_published', actor.id, null, { importId: entry.id, items: items.length });
+      this.#event(actor.venueId, null, 'menu_import_published', actor.id, null, { importId: entry.id, items: items.length, deferredSettings: deferred });
     });
     return this.catalog(actor.venueId);
+  }
+
+  // Tonight has rounds: an open order, or one already dated to the current business date.
+  #nightBusy(venueId, config) {
+    return Boolean(this.#db.prepare('SELECT 1 FROM orders WHERE venue_id = ? AND (closed_at IS NULL OR business_date = ?) LIMIT 1')
+      .get(venueId, businessDate(Date.now(), config)));
   }
 
   #catalogRow(actor, itemId) {
@@ -517,6 +530,11 @@ export class RoundsService {
       }
       const config = this.config(actor.venueId);
       requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
+      // One guest cannot hold every pickup word: a few unclaimed rounds at a time.
+      const waiting = this.#db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE venue_id = ? AND customer_id = ? AND owner_id IS NULL
+        AND closed_at IS NULL`).get(actor.venueId, actor.id).n;
+      requireCondition(waiting < maxWaitingPerGuest, 409, 'too_many_waiting_orders',
+        `You already have ${maxWaitingPerGuest} rounds waiting for a bartender. Pick those up first.`);
       const { lines, money } = priceCheckout(selections, tipBps, (itemId) => this.#venueItem(actor.venueId, itemId), config.taxBps);
       // A close-out venue can only sell drinks that map to a Toast item, or the sheet could not be rung in.
       requireCondition(config.posRoute !== 'toast_closeout' || lines.every((line) => line.externalId), 422, 'item_unavailable',
@@ -555,7 +573,9 @@ export class RoundsService {
 
   #capacity(order, ownerId, limit) {
     const required = this.#lines(order.id).reduce((sum, line) => sum + (line.prepared ? 0 : line.prep_seconds), 0);
-    requireCondition(this.#workload(order.venue_id, ownerId) + required <= limit,
+    const workload = this.#workload(order.venue_id, ownerId);
+    // An idle bartender can always take one round, however large, or a big round could never be claimed.
+    requireCondition(workload === 0 || workload + required <= limit,
       409, 'queue_capacity', 'This bartender has reached the preparation limit.');
   }
 
@@ -664,6 +684,8 @@ export class RoundsService {
       requireCondition(order.service_issue && order.fulfillment === 'held' && order.closed_at === null && order.payment_state === 'capture_confirmed',
         409, 'resume_blocked', 'This round has no open service issue that can be resumed.');
       const ready = this.#lines(id).every((line) => line.prepared === 1);
+      // A held round leaves the owner's workload; taking it back must fit their limit like a claim does.
+      if (order.owner_id) this.#capacity(order, order.owner_id, this.config(actor.venueId).capacitySeconds);
       this.#advance(order, { fulfillment: ready ? 'ready' : 'preparing', service_issue: null }, 'service_resumed', actor.id,
         { reason: JSON.parse(order.service_issue).reason });
     });
@@ -749,11 +771,16 @@ export class RoundsService {
       'That POS route needs an integration Rounds does not have yet.');
     transaction(this.#db, () => {
       const current = this.config(actor.venueId);
+      // The business date's definition (time zone, close-out hour) can only move when tonight has no rounds;
+      // otherwise moving it first would let the route guard below compare against the wrong night.
+      const datingChange = ['timeZone', 'closeoutHour'].some((key) => patch[key] !== undefined && patch[key] !== current[key]);
+      if (datingChange) {
+        requireCondition(!this.#nightBusy(actor.venueId, current), 409, 'business_day_change_blocked',
+          'Change the business day settings after tonight’s close, when no rounds are open.');
+      }
       if (patch.posRoute !== undefined && patch.posRoute !== current.posRoute) {
         // Never switch mid-night: every order of a business date must follow one route.
-        const busy = this.#db.prepare('SELECT 1 FROM orders WHERE venue_id = ? AND (closed_at IS NULL OR business_date = ?) LIMIT 1')
-          .get(actor.venueId, businessDate(Date.now(), current));
-        requireCondition(!busy, 409, 'route_change_blocked', 'Change the POS route after tonight’s close, when no rounds are open.');
+        requireCondition(!this.#nightBusy(actor.venueId, current), 409, 'route_change_blocked', 'Change the POS route after tonight’s close, when no rounds are open.');
         this.#event(actor.venueId, null, 'venue.pos_route_changed', actor.id, null, { from: current.posRoute, to: patch.posRoute });
       }
       this.#db.prepare('INSERT INTO venue_config(venue_id) VALUES (?) ON CONFLICT(venue_id) DO NOTHING').run(actor.venueId);

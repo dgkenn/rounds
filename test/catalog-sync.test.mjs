@@ -53,6 +53,7 @@ test('prototype catalog seeds and existing pricing is unchanged', async (t) => {
 
 test('venue tax rate drives checkout', async (t) => {
   const { service } = setup(t);
+  assert.equal(service.updateConfig(manager, { timeZone: 'America/Chicago', closeoutHour: 3, roundsPaymentGuid: null }).timeZone, 'America/Chicago');
   assert.equal(service.updateConfig(manager, { taxBps: 700 }).taxBps, 700);
   assert.equal((await service.checkout(customer, order([{ itemId: 'm0', quantity: 2 }]))).money.tax, 224);
   assert.throws(() => service.updateConfig(manager, { taxBps: 2600 }), code('invalid_configuration'));
@@ -60,7 +61,8 @@ test('venue tax rate drives checkout', async (t) => {
   assert.throws(() => service.updateConfig(manager, { timeZone: 'Mars/Olympus' }), code('invalid_configuration'));
   assert.throws(() => service.updateConfig(manager, { closeoutHour: 24 }), code('invalid_configuration'));
   assert.throws(() => service.updateConfig(manager, { roundsPaymentGuid: 'not a guid!' }), code('invalid_configuration'));
-  assert.equal(service.updateConfig(manager, { timeZone: 'America/Chicago', closeoutHour: 3, roundsPaymentGuid: null }).timeZone, 'America/Chicago');
+  // With a round open, the business day stays put (see closeout-service.test.mjs).
+  assert.throws(() => service.updateConfig(manager, { timeZone: 'America/Denver' }), code('business_day_change_blocked'));
 });
 
 test('import produces a reviewable diff and publishes nothing until approved', async (t) => {

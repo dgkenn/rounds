@@ -111,11 +111,17 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       const path = url.pathname;
       if (!['GET', 'POST'].includes(req.method)) throw fail(405, 'METHOD_DENIED', 'This method is not supported.');
       if (path.startsWith('/api/')) {
-        const bucket = `${req.socket.remoteAddress}:${req.headers['x-rounds-session'] ?? 'guest'}`;
+        // A real session gets its own bucket; a made-up token falls back to the address. Phones in a bar share one address,
+        // so session-less reads (the menu every device polls) are not counted there, or one busy room would lock staff out.
+        const token = req.headers['x-rounds-session'];
+        const known = typeof token === 'string' && sessions.get(token) ? token : null;
         const now = Date.now();
-        let count = limits.get(bucket);
-        if (!count || count.until < now) { count = { hits: 0, until: now + 60_000 }; limits.set(bucket, count); }
-        if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
+        if (known || req.method !== 'GET') {
+          const bucket = known ? `session:${known}` : `address:${req.socket.remoteAddress}`;
+          let count = limits.get(bucket);
+          if (!count || count.until < now) { count = { hits: 0, until: now + 60_000 }; limits.set(bucket, count); }
+          if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
+        }
         if (limits.size > 1000) for (const [key, value] of limits) if (value.until < now) limits.delete(key);
         if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode, productionEnabled: false, toastMode: toast.mode } });
         const accountToken = readCookie(req.headers.cookie, 'rounds_account');
