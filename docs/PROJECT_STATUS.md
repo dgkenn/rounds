@@ -7,7 +7,7 @@
 | Command | Result |
 | --- | --- |
 | `npm test` | 141 tests: 141 pass, 0 fail |
-| `npm run test:browser` | 39 tests: 39 pass in a single run |
+| `npm run test:browser` | 43 tests: 43 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 
@@ -46,7 +46,34 @@ Four testers (guest, bartender, manager, HTTP API plus demo pages) catalogued ev
 - **Follow-up fixes from the testers' notes.** Checkout carries the total the guest reviewed; if a price or the tax rate changed in between, the server refuses with `price_changed` and nothing is authorized. The bartender's waiting list is now first come, first served (big tips still jump ahead); the two big-tip browser tests were updated to that rule on purpose. Bartenders see a "Claims are paused" notice with Review disabled, a failed or unknown capture is a warning that says not to make the drinks, and a manager refund or cancel of a round they are making raises a "Stop" warning instead of the ticket vanishing. Held rows show the guest's name. Times show in the venue's time zone. Queue capacity is 30 to 3,600 seconds on both the screen and the server. The close-out simulator refuses settled (verified or waived) nights and offers the "Check voided" mistake. A second tab that finds its bag already sent says so. The demo's sample-order button explains when no drinks are switched on.
 - **Not changed, for a decision:** a partial refund of any amount still closes an unserved order (the refund dialog says so); any local user can mint a staff session in this local simulation (documented limit).
 
-## Money audit (this revision)
+## Pickup QR and code-word fallback (this revision)
+
+- **The QR is a link.** It holds `https://<host>/#claim=<order id>.<claim token>` (the old `rounds:claim:` text is still read).
+  - Any camera app, an iPad's included, opens the order on the bar device. Before, scanning only worked in browsers with a built-in QR reader; elsewhere the scan button was simply hidden.
+  - The code is in the URL fragment, which browsers never send to a server. The app removes it from the address bar once read.
+  - Opened on a bartender workspace, the link goes straight to "Check eligibility & claim", where the server still checks the claim token.
+  - A guest who scans their own QR is told to show it at the bar.
+- **Easier to scan.** The full four-module quiet zone the QR spec requires (it was two), and quartile error correction (was medium).
+- **Guest phone.**
+  - Tapping the QR opens it as large as the screen allows, on white, with the code underneath.
+  - The screen stays awake while a QR is showing.
+  - The QR is stored on the phone, so it survives a reload with no signal.
+  - The fallback line now spells out the guest's own code: "Tell the bartender Green 1, Anchor and your last name".
+- **Bartender.**
+  - The camera window always has "Type the code instead".
+  - After 8 seconds with no read, it suggests brightness or typing. If it keeps seeing a QR that isn't a Rounds code, it says so.
+  - If the camera is denied, missing or stops, the window closes and the cursor lands in the code search, with the reason.
+  - A scanned order that isn't on the list is fetched once. If it still can't be claimed, the reason is given: claimed by whom, cancelled or expired, or not ready.
+  - The code search forgives a one-letter typo in a word ("tigr" finds TIGER). A number must be the whole order number ("12" no longer matches 112). Enter opens the order when exactly one matches.
+- **Demo fixes.**
+  - The demo scanner reads the newest walk-up guest's QR even before the bar's list refreshes.
+  - The walk-up guest session is saved where the scanner looks. Before, it never was, so the demo scan could report "No guest QR in view" with guests waiting.
+- **Tests:**
+  - 4 new browser tests (`qr-robust.spec`): claim link, guest self-scan, typo, number and Enter search, enlarged QR and offline reload.
+  - Changed on purpose: the QR-contents assertion in `http.test` (the link form) and the fallback text in `pickup-code.spec`.
+- **Not done (needs approval):** a JavaScript QR decoder (jsQR, Apache-2.0) for in-app camera scanning on browsers without a built-in reader. Installing a new dependency was blocked in this session. The camera-app link covers those devices for now.
+
+## Money audit (earlier this session)
 
 Four read-only testers attacked checkout pricing, the payment lifecycle, refunds and the ledger, and the nightly close-out. Their scripts are not in the repo.
 

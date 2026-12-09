@@ -232,7 +232,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
             const order = service.getOrder(actor, id);
             if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
-            const svg = await QRCode.toString(`rounds:claim:${order.id}:${order.claimToken}`, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
+            // A link to this app, so a bar device's own camera app can open the order. The code is in the fragment: browsers never send it.
+            // Full four-module quiet zone and quartile error correction: scans through glare, cracks and a dim screen.
+            const origin = isPublic ? `https://${publicHost}` : `http://${req.headers.host}`;
+            const svg = await QRCode.toString(`${origin}/#claim=${order.id}.${order.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
             res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
             return res.end(svg);
           }

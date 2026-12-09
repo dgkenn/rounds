@@ -61,7 +61,7 @@ const state = {
   menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
   account: null, signIn: false, signInError: '', signInName: '',
   customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'Popular', search: '',
-  lookup: '', scanToken: '', scanOrder: '', currentOrder: '', qrUrls: new Map(), refunds: {},
+  lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
 };
 
@@ -198,6 +198,7 @@ async function loadWorkspace() {
     state.loading = false;
     render();
     await refresh({ quiet: false });
+    await consumeClaimLink();
   } catch (error) {
     if (version !== workspaceVersion) return;
     if (error.code === 'SIGN_IN_REQUIRED') return showSignIn('Your sign-in has ended. Sign in again.');
@@ -216,7 +217,15 @@ async function restoreWorkspace(version, actor) {
   const refunds = actor.role === 'manager' ? await read(accountKey('refunds', actor), {}) : {};
   if (version !== workspaceVersion) return;
   state.orders = orders;
-  if (actor.role === 'customer') state.basket = normalizedBasket(local);
+  if (actor.role === 'customer') {
+    state.basket = normalizedBasket(local);
+    const saved = await read(accountKey('qr', actor), {});
+    for (const [id, svg] of Object.entries(saved ?? {})) {
+      if (!state.qrUrls.has(id) && typeof svg === 'string' && orders.some(order => order.id === id && !order.ownerId && !order.closedAt)) {
+        state.qrUrls.set(id, URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })));
+      }
+    }
+  }
   if (actor.role === 'manager') [state.dashboard, state.refunds] = [local, refunds];
 }
 
@@ -396,6 +405,7 @@ async function signOut() {
 }
 
 async function start() {
+  takeClaimLink();
   try {
     state.account = await request('/account', { token: null });
   } catch (error) {
@@ -575,7 +585,8 @@ function handoffHero(order, ready) {
 let wakeLock = null;
 let wakeRequest = null;
 async function syncWakeLock() {
-  const wanted = document.visibilityState === 'visible' && Boolean(document.querySelector('.pickup-hero.is-handoff'));
+  // A phone in line at the bar must not go dark on its QR either.
+  const wanted = document.visibilityState === 'visible' && Boolean(document.querySelector('.pickup-hero.is-handoff, .pickup-hero.has-qr, dialog.qr-dialog[open]'));
   if (wanted && !wakeLock && !wakeRequest && navigator.wakeLock) {
     wakeRequest = navigator.wakeLock.request('screen')
       .then(lock => { wakeLock = lock; lock.addEventListener?.('release', () => { if (wakeLock === lock) wakeLock = null; }); })
@@ -607,16 +618,28 @@ function customerOrders() {
   const handoff = Boolean(current.ownerId) && current.payment.state === 'capture_confirmed' && ['preparing', 'ready'].includes(current.fulfillment) && !current.issue;
   // A QR already on the phone stays up offline or after the session expires: the bartender's device checks it against the server.
   const availableQr = allowQr && (state.qrUrls.has(current.id) || (state.online && !state.sessionExpired));
-  const qr = availableQr ? `<div class="qr-box" id="pickup-qr" data-order="${escape(current.id)}">${state.qrUrls.has(current.id)
+  const qr = availableQr ? `<button type="button" class="qr-box" id="pickup-qr" data-action="qr-full" data-value="${escape(current.id)}" data-order="${escape(current.id)}" title="Tap to make the QR bigger">${state.qrUrls.has(current.id)
     ? `<img width="320" height="320" src="${escape(state.qrUrls.get(current.id))}" alt="Pickup QR for the bartender">`
-    : '<span>Loading pickup QR…</span>'}</div>` : '';
+    : '<span>Loading pickup QR…</span>'}</button>` : '';
+  const spoken = `${say(current.color)} ${current.number}, ${say(current.word)}`;
   const actions = [
     allowQr ? option('Cancel order', 'cancel-order', current.id, { className: 'btn btn-danger', disabled: prohibited() }) : '',
     current.fulfillment === 'served' && !current.confirmed ? option('Confirm receipt', 'confirm-receipt', current.id, { className: 'btn btn-primary', disabled: prohibited() }) : '',
   ].join('');
-  return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : marquee(current) ? ' is-big-tip' : ''}" aria-labelledby="pickup-title"><h2 id="pickup-title" class="sr-only">Order status</h2>${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : marquee(current) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}<div aria-label="${escape(`${current.color} ${current.number}, ${current.word}`)}" role="img"><p class="pickup-name">${escape(say(current.color))} ${escape(current.number)}</p><p class="pickup-word">${escape(say(current.word))}</p></div>${qr ? '<p class="pickup-fallback">QR code not working? Give the bartender this code and your last name.</p>' : ''}<div class="pickup-status"><strong>${escape(status)}</strong>${paymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</section>`}
+  return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : marquee(current) ? ' is-big-tip' : ''}" aria-labelledby="pickup-title"><h2 id="pickup-title" class="sr-only">Order status</h2>${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : marquee(current) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}<div aria-label="${escape(`${current.color} ${current.number}, ${current.word}`)}" role="img"><p class="pickup-name">${escape(say(current.color))} ${escape(current.number)}</p><p class="pickup-word">${escape(say(current.word))}</p></div>${qr ? `<p class="pickup-fallback">QR not scanning? Tell the bartender <strong>${escape(spoken)}</strong>${current.lastName ? ' and your last name' : ''}. Tap the QR to make it bigger.</p>` : ''}<div class="pickup-status"><strong>${escape(status)}</strong>${paymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</section>`}
     <aside class="panel receipt">${panelHeading('Order details', chip(`#${String(current.number)}`))}<div class="panel-body stack"><p class="fine-print">${escape(timestamp(current.createdAt))}, Simulated transaction</p>${current.items.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${line.quantity} × ${money(line.unitPrice)}</span></div>`).join('')}${priceLines(current.money)}${current.payment.refunded ? `<div class="receipt-line"><strong>Confirmed refunds</strong><span>${money(current.payment.refunded)}</span></div>` : ''}</div></aside>
     ${ordered.length > 1 ? `<section class="panel history">${panelHeading('Order history')}<div class="panel-body history-list">${ordered.map(order => option(`<strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><span>${escape(timestamp(order.createdAt))}, ${money(order.money.total)}</span>`, 'choose-order', order.id, { className: `history-button${order.id === current.id ? ' selected' : ''}`, pressed: order.id === current.id })).join('')}</div></section>` : ''}</div>`;
+}
+
+// The QR as large as the screen allows, on white, with the code under it. The screen stays on while it is shown.
+function showQrFull(id) {
+  const order = findOrder(id);
+  const url = state.qrUrls.get(id);
+  if (!order || !url) return;
+  openDialog('Show this at the bar', `<div class="qr-full"><img src="${escape(url)}" alt="Enlarged pickup QR for the bartender"><p class="qr-full-code">${escape(say(order.color))} ${escape(order.number)}</p><p class="qr-full-word">${escape(say(order.word))}</p><p class="fine-print">Turn your brightness up. If it still will not scan, read the bartender these words.</p></div>`);
+  dialog.classList.add('qr-dialog');
+  dialog.addEventListener('close', () => { dialog.classList.remove('qr-dialog'); syncWakeLock(); }, { once: true });
+  syncWakeLock();
 }
 
 const qrLoading = new Set();
@@ -632,11 +655,15 @@ async function loadQr() {
     if (state.session?.token !== token) return;
     const url = URL.createObjectURL(image);
     state.qrUrls.set(id, url);
+    // Kept on the phone, so the QR still shows after a reload with no signal at the bar.
+    const svg = await image.text();
+    const waiting = new Set(state.orders.filter(order => !order.ownerId && !order.closedAt).map(order => order.id));
+    await update(accountKey('qr'), previous => Object.fromEntries([...Object.entries(previous ?? {}).filter(([key]) => waiting.has(key)), [id, svg]])).catch(() => {});
     const target = $('#pickup-qr');
     if (target?.dataset.order === id) target.innerHTML = `<img width="320" height="320" src="${escape(url)}" alt="Pickup QR for the bartender">`;
   } catch {
     const target = $('#pickup-qr');
-    if (target?.dataset.order === id) target.textContent = 'QR unavailable. Show the order word, color, and number.';
+    if (target?.dataset.order === id) target.textContent = 'QR unavailable. Tell the bartender your color, number and word.';
   } finally {
     qrLoading.delete(id);
   }
@@ -687,18 +714,35 @@ const bigTipChip = order => (order.bigTip === true ? '<span class="chip chip-big
 
 function claimPanel() {
   const scannerSupported = Boolean(window.BarcodeDetector && navigator.mediaDevices?.getUserMedia);
+  // Without a QR reader in this browser, the device's own camera app still works: the code is a link that opens the order here.
   const scanner = scannerSupported
     ? option(`${icon('scan')} Scan pickup QR`, 'scan', '', { className: 'btn wide', disabled: prohibited() })
-    : '';
+    : '<p class="fine-print scan-hint">Scan pickup QRs with this device’s Camera app; the order opens here. Or type the code below.</p>';
   const demo = `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><div class="scanner-view" aria-hidden="true"><span class="scanner-frame"></span><span class="scanner-line"></span></div><div class="scanner-copy"><p class="scanner-title">Demo scanner</p><p class="fine-print">Stands in for the bar tablet’s camera. It reads the pickup QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-small', disabled: prohibited() || Boolean(state.config?.paused) })}<p class="fine-print" id="demo-scan-note" role="status"></p></div></section>`;
   const scanned = state.scanToken ? `<p class="inline-success">Pickup QR detected. Select the order that matches the guest’s word and number.</p>${option('Use manual matching', 'clear-scan', '', { className: 'btn btn-small' })}` : '';
   return `<aside class="panel claim" aria-label="Find an order">${panelHeading(`${icon('scan')} Find an order`, chip(count(waitingOrders().length, 'waiting order')))}<div class="panel-body stack">${demo}${scanner}${scanned}<div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by word, color, number or last name" placeholder="Code or last name" autocomplete="off"></div><div id="waiting-orders" class="waiting-orders">${claimRows()}</div></div></aside>`;
 }
 
+// One edit apart (a typo, a dropped or doubled letter): "tigr", "tigger" and "tiger" all find TIGER.
+function nearlyEqual(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i += 1;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
+}
+
+// A typed number must be the whole order number ("12" is not 112); words may be partial or one typo off.
+function lookupMatch(order, term) {
+  if (/^\d+$/.test(term)) return String(order.number) === term;
+  const fields = clean(`${order.word} ${order.color} ${order.customerName}`).split(/\s+/u);
+  if (clean(`${order.word} ${order.color} ${order.customerName}`).includes(term)) return true;
+  return term.length >= 4 && fields.some(field => nearlyEqual(term, field));
+}
+
 function claimRows() {
   const search = clean(state.lookup);
   const words = search.split(/\s+/u).filter(Boolean);
-  const matches = waitingOrders().filter(order => words.every(word => clean(`${order.word} ${order.color} ${order.number} ${order.customerName}`).includes(word)));
+  const matches = waitingOrders().filter(order => words.every(word => lookupMatch(order, word)));
   if (!matches.length) return empty(search ? 'No matching orders' : 'No orders waiting', search ? 'Check the code or last name with the guest.' : 'Authorized orders appear here when guests check out.', 'scan');
   return matches.map(order => `<div class="claim-row${order.bigTip === true ? ' is-big-tip' : ''}">${identity(order)}<div class="claim-guest">${guestCard(order, `, ${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</div>${option('Review', 'claim', order.id, { className: 'btn btn-small', disabled: prohibited() || Boolean(state.config?.paused), ariaLabel: `Review order ${order.word} ${order.number}` })}</div>`).join('');
 }
@@ -1325,20 +1369,60 @@ async function managerAction(path, body, success) {
   }, success);
 }
 
-const scanPattern = /^rounds:claim:(?:([0-9a-f-]{36}):)?([A-Za-z0-9_-]+)$/;
+// A pickup QR holds a link to this app, "https://<host>/#claim=<order id>.<token>", so any camera app (an iPad's included)
+// opens the order on the bar device. The older "rounds:claim:<id>:<token>" text is still read.
+const claimText = /^rounds:claim:(?:([0-9a-f-]{36}):)?([A-Za-z0-9_-]{16,})$/;
+const claimLink = /^https?:\/\/[^\s#]+#claim=([0-9a-f-]{36})\.([A-Za-z0-9_-]{16,})$/;
+function parseScan(raw) {
+  const text = String(raw ?? '').trim();
+  const match = claimText.exec(text) ?? claimLink.exec(text);
+  return match ? { id: match[1] ?? '', token: match[2] } : null;
+}
 
-function applyScan(raw) {
-  const match = scanPattern.exec(raw ?? '');
-  if (!match) return false;
-  const [, id, token] = match;
-  const order = id ? waitingOrders().find(entry => entry.id === id) : undefined;
-  state.scanToken = token;
-  state.scanOrder = order?.id ?? '';
+// Why a scanned pickup code is not on the waiting list, in words the bartender can act on.
+function scanMiss(order) {
+  if (!order) return 'This pickup code is not waiting here. Ask the guest for their code word or last name.';
+  if (order.ownerId) return `${staffName(order.ownerId) ?? 'Another bartender'} already claimed this order${order.fulfillment === 'served' ? ' and handed it off' : ''}.`;
+  if (order.fulfillment === 'cancelled' || order.closedAt) return 'This order was cancelled or expired. Nothing was charged. Ask the guest to order again.';
+  return 'This order is not ready to claim yet. Ask the guest to check their phone.';
+}
+
+async function applyScan(raw) {
+  const scan = parseScan(raw);
+  if (!scan) return false;
   feedback('scan');
+  let order = scan.id ? waitingOrders().find(entry => entry.id === scan.id) : undefined;
+  // A guest who just checked out may not be on this device's list yet: fetch once before giving up.
+  if (scan.id && !order) {
+    await refresh({ forceRender: true });
+    order = waitingOrders().find(entry => entry.id === scan.id);
+  }
+  state.scanToken = order || !scan.id ? scan.token : '';
+  state.scanOrder = order?.id ?? '';
   render();
   if (order) orderDialog(order, 'claim');
-  else $('#lookup')?.focus();
+  else {
+    if (scan.id) toast(scanMiss(findOrder(scan.id)), 'warning');
+    $('#lookup')?.focus();
+  }
   return true;
+}
+
+// A pickup link opened by the tablet's camera app lands here. It is applied on the bartender workspace and then
+// removed from the address bar, so the code does not linger in the tab.
+function takeClaimLink() {
+  if (!location.hash.startsWith('#claim=')) return;
+  const raw = location.href;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!parseScan(raw)) return;
+  if (state.role === 'bartender') state.pendingClaim = raw;
+  else toast('That pickup code is for the bartender. Show it at the bar.', 'warning');
+}
+async function consumeClaimLink() {
+  if (!state.pendingClaim || state.role !== 'bartender' || state.loading || !state.session) return;
+  const raw = state.pendingClaim;
+  state.pendingClaim = '';
+  await applyScan(raw);
 }
 
 // Demo only: stands in for the bar tablet's camera by reading the pickup QR shown on this browser's Customer tab.
@@ -1351,16 +1435,16 @@ async function demoScan() {
   try {
     const guest = await read(sessionKey('customer'));
     if (guest?.token) {
-      const waiting = new Set(waitingOrders().map(order => order.id));
+      // Whatever the guest's phone is showing, even if this device's list has not caught up yet: applyScan fetches it.
       const showing = (await request('/orders', { token: guest.token }))
-        .filter(order => order.claimToken && waiting.has(order.id))
+        .filter(order => order.claimToken)
         .sort((a, b) => b.createdAt - a.createdAt)[0];
       if (showing) raw = `rounds:claim:${showing.id}:${showing.claimToken}`;
     }
   } catch { /* Nothing readable in view; the note below says so. */ }
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) await new Promise(resolve => setTimeout(resolve, 700));
   view?.classList.remove('scanning');
-  if (!applyScan(raw)) {
+  if (!await applyScan(raw)) {
     const note = $('#demo-scan-note');
     if (note) note.textContent = 'No guest QR in view. Place an order on the Customer tab first.';
   }
@@ -1368,16 +1452,25 @@ async function demoScan() {
 
 async function scanPickup() {
   if (!window.BarcodeDetector || !navigator.mediaDevices?.getUserMedia || prohibited()) return;
-  openDialog('Scan pickup QR', '<div class="stack"><p>Point the camera at the guest’s pickup QR.</p><video id="pickup-camera" autoplay muted playsinline></video><p id="scan-note" class="fine-print" role="status">Requesting camera access…</p></div>');
+  openDialog('Scan pickup QR', `<div class="stack"><p>Point the camera at the guest’s pickup QR.</p><video id="pickup-camera" autoplay muted playsinline></video><p id="scan-note" class="fine-print" role="status">Requesting camera access…</p>${option(`${icon('search')} Type the code instead`, 'type-code', '', { className: 'btn wide' })}</div>`);
   const video = $('#pickup-camera');
   const note = $('#scan-note');
   let stream;
   let scanInterval;
   let closed = false;
   let detecting = false;
+  let startedAt = 0;
+  let strangers = 0;
   function stopCamera() {
     clearInterval(scanInterval);
     stream?.getTracks().forEach(track => track.stop());
+  }
+  // The camera cannot help: close it and put the bartender straight into the code search, with the reason.
+  function fallBack(message) {
+    stopCamera();
+    if (!closed) dialog.close();
+    toast(message, 'warning');
+    $('#lookup')?.focus();
   }
   dialog.addEventListener('close', () => { closed = true; stopCamera(); }, { once: true });
   try {
@@ -1387,26 +1480,32 @@ async function scanPickup() {
     video.srcObject = stream;
     await video.play();
     note.textContent = 'Scanning for a Rounds pickup code.';
+    startedAt = Date.now();
     scanInterval = setInterval(async () => {
       if (detecting || closed) return;
       detecting = true;
       try {
         const results = await detector.detect(video);
         if (closed) return;
-        const raw = results.find(match => scanPattern.test(match.rawValue))?.rawValue;
-        if (!raw) return;
-        dialog.close();
-        applyScan(raw);
+        const raw = results.find(match => parseScan(match.rawValue))?.rawValue;
+        if (raw) {
+          dialog.close();
+          await applyScan(raw);
+          return;
+        }
+        if (results.length) strangers += 1;
+        if (strangers >= 3) note.textContent = 'That QR is not a Rounds pickup code. Ask the guest to open My orders in Rounds.';
+        else if (Date.now() - startedAt > 8000) note.textContent = 'Still nothing? Ask the guest to turn their brightness up and tap the QR to enlarge it, or type the code instead.';
       } catch {
-        stopCamera();
-        note.textContent = 'Camera scanning stopped. Close this window and match the pickup details manually.';
+        fallBack('The camera stopped. Type the guest’s code word, number or last name.');
       } finally {
         detecting = false;
       }
     }, 300);
-  } catch {
-    stopCamera();
-    if (!closed) note.textContent = 'Camera scanning is unavailable. Close this window and use the word, color, and number.';
+  } catch (error) {
+    fallBack(error?.name === 'NotAllowedError'
+      ? 'Camera access is off for Rounds. Type the guest’s code word, number or last name, or allow the camera in the browser settings.'
+      : 'The camera is not available. Type the guest’s code word, number or last name.');
   }
 }
 
@@ -1457,6 +1556,8 @@ const actionHandlers = {
   scan: scanPickup,
   'clear-scan': () => { state.scanToken = ''; state.scanOrder = ''; render(); },
   'demo-scan': demoScan,
+  'type-code': () => { dialog.close(); $('#lookup')?.focus(); },
+  'qr-full': showQrFull,
   claim: id => orderDialog(findOrder(id), 'claim'),
   serve: id => orderDialog(findOrder(id), 'serve'),
   transfer: id => orderDialog(findOrder(id), 'transfer'),
@@ -1542,6 +1643,16 @@ document.addEventListener('change', event => {
   }
 });
 
+// Enter in the code search opens the order when exactly one matches.
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.target.id !== 'lookup') return;
+  event.preventDefault();
+  const search = clean(state.lookup).split(/\s+/u).filter(Boolean);
+  const matches = search.length ? waitingOrders().filter(order => search.every(term => lookupMatch(order, term))) : [];
+  if (matches.length === 1) orderDialog(matches[0], 'claim');
+  else if (matches.length > 1) toast(`${matches.length} orders match. Ask for the number or last name too.`);
+});
+
 document.addEventListener('submit', event => {
   if (event.target.id === 'sign-in-form') { event.preventDefault(); if (!state.busy) signIn(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
@@ -1565,6 +1676,8 @@ document.addEventListener('submit', event => {
 
 $('#close-dialog').addEventListener('click', () => dialog.close());
 window.addEventListener('offline', () => { setConnection(false); render(); });
+// The app already open on the bar tablet when the camera app hands it a pickup link.
+window.addEventListener('hashchange', () => { takeClaimLink(); consumeClaimLink(); });
 window.addEventListener('online', () => refresh({ forceRender: true }));
 document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 3500);

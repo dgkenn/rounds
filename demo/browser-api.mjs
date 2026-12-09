@@ -86,7 +86,10 @@ export function createDemoApi() {
         if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
         const order = service.getOrder(actor, id);
         if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
-        return { svg: await QRCode.toString(`rounds:claim:${order.id}:${order.claimToken}`, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' }) };
+        // Same shape as the server: a link back to this page where the page has a web address, the plain claim text otherwise.
+        const page = /^https?:$/.test(globalThis.location?.protocol ?? '') ? `${location.origin}${location.pathname}` : null;
+        const text = page ? `${page}#claim=${order.id}.${order.claimToken}` : `rounds:claim:${order.id}:${order.claimToken}`;
+        return { svg: await QRCode.toString(text, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' }) };
       }
       if (method === 'POST' && action && action !== 'qr') return { data: await service[orderActions[action]](actor, id, body) };
     }

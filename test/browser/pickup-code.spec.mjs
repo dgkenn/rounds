@@ -25,7 +25,10 @@ test('the pickup QR is big enough to scan, the word code is the fallback, and st
   await expect(qr).toBeVisible();
   const box = await qr.boundingBox();
   expect(box.width).toBeGreaterThanOrEqual(240);
-  await expect(page.getByText('QR code not working? Give the bartender this code and your last name.', { exact: true })).toBeVisible();
+  // The fallback now spells out this guest's own code, so they can read it aloud.
+  const fallback = page.locator('.pickup-fallback');
+  await expect(fallback).toBeVisible();
+  await expect(fallback).toContainText(/QR not scanning\? Tell the bartender [A-Z][a-z]+ \d+, [A-Z][a-z]+ and your last name\./);
 
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await page.getByRole('searchbox', { name: /word, color, number or last name/i }).fill('okafor');

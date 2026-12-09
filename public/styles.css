@@ -475,3 +475,13 @@ dialog::backdrop { background: #0d0b09d0; }
 
 /* Popular tab: one line that says why these come first. */
 .popular-lead { margin: 0 0 4px; color: var(--muted); font-size: .95rem; }
+
+/* Pickup QR: a tap target that opens the enlarged view. */
+button.qr-box { border: 0; font: inherit; cursor: zoom-in; }
+button.qr-box:focus-visible { outline: 3px solid var(--focus, #E8A33D); outline-offset: 3px; }
+dialog.qr-dialog { background: #fff; color: #1D1815; width: min(100vw, 560px); max-height: 100dvh; }
+.qr-full { display: grid; justify-items: center; gap: 6px; text-align: center; }
+.qr-full img { width: min(100%, 78dvh, 520px); height: auto; background: #fff; image-rendering: pixelated; }
+.qr-full-code { font: 800 clamp(2.4rem, 11vw, 3.6rem)/1 'Big Shoulders Display', system-ui, sans-serif; margin: 6px 0 0; }
+.qr-full-word { font-weight: 700; font-size: clamp(1.4rem, 6vw, 2rem); letter-spacing: .04em; margin: 0; }
+.scan-hint { margin: 0; }

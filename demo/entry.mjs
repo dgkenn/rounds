@@ -148,7 +148,13 @@ let guestIndex = Math.floor(Math.random() * guests.length);
 
 // The walk-up guest's session is kept where the bar's demo scanner looks for a guest QR.
 // Every sample order comes from its own walk-up guest, as in a real bar (one guest may only hold a few waiting rounds).
-const walkUpGuest = () => sessions.create('customer');
+// Saved under the guest session key in this page's own store, which is where the demo scanner reads the QR from.
+async function walkUpGuest() {
+  const guest = sessions.create('customer');
+  // Not awaited: a browser storage that never answers must not stop the demo from starting.
+  import('../public/storage.js').then(({ write }) => write('session:customer', guest)).catch(() => {});
+  return guest;
+}
 
 async function guestOrder(guest, tipBps = null) {
   const items = simpleItems();
@@ -189,13 +195,13 @@ const waitingCount = () => service.listOrders(staff('bartender-a'))
   .filter((order) => order.payment.state === 'authorization_confirmed' && !order.ownerId && !order.closedAt).length;
 
 async function topUp(target) {
-  while (waitingCount() < target) await guestOrder(walkUpGuest());
+  while (waitingCount() < target) await guestOrder(await walkUpGuest());
 }
 
 async function seed() {
   if (role === 'customer') return;
   if (firstRun && role === 'bartender') {
-    await prepared(await claimed(await guestOrder(walkUpGuest()), 'bartender-a'), 'bartender-a', false);
+    await prepared(await claimed(await guestOrder(sessions.create('customer')), 'bartender-a'), 'bartender-a', false);
   }
   if (firstRun && role === 'manager') {
     // The manager page shows the Toast route: menu imported from simulated Toast, sales closed out nightly.
@@ -207,10 +213,10 @@ async function seed() {
     }
     service.updateConfig(manager, { posRoute: 'toast_closeout', taxBps: 700, capacitySeconds: 3600 });
     const done = [];
-    for (let i = 0; i < 6; i++) done.push(await served(await guestOrder(walkUpGuest()), i % 2 ? 'bartender-b' : 'bartender-a'));
+    for (let i = 0; i < 6; i++) done.push(await served(await guestOrder(sessions.create('customer')), i % 2 ? 'bartender-b' : 'bartender-a'));
     const refundee = done[2];
     await service.refund(manager, refundee.id, { version: refundee.version, amount: refundee.items[0].unitPrice, idempotencyKey: crypto.randomUUID() });
-    await prepared(await claimed(await guestOrder(walkUpGuest()), 'bartender-b'), 'bartender-b', false);
+    await prepared(await claimed(await guestOrder(sessions.create('customer')), 'bartender-b'), 'bartender-b', false);
   }
   await topUp(3);
   await saveNow();
@@ -236,7 +242,7 @@ strip.addEventListener('click', async (event) => {
     button.disabled = true;
     try {
       const big = button.dataset.demo === 'big';
-      const order = await guestOrder(walkUpGuest(), big ? 3000 : 2000);
+      const order = await guestOrder(await walkUpGuest(), big ? 3000 : 2000);
       await saveNow();
       note.textContent = big
         ? `${order.customerName ?? 'A guest'} just ordered with a 30% tip. Watch it go to the top of the waiting list, marked Big tip.`

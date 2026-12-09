@@ -1,0 +1,90 @@
+import { test, expect } from '@playwright/test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApplication } from '../../src/server.mjs';
+
+let app, address, directory;
+test.beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'rounds-browser-qr-'));
+  app = await createApplication({ dataDir: directory, workerInterval: 1000 });
+  address = await app.listen(0);
+});
+test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+
+// A guest order placed straight through the API, as a second phone would.
+async function guestOrder(page) {
+  return page.evaluate(async () => {
+    const post = (path, body, token) => fetch(`/api${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token && { 'X-Rounds-Session': token }) }, body: JSON.stringify(body) }).then(r => r.json());
+    const { data: session } = await post('/session', { role: 'customer' });
+    const menu = (await (await fetch('/api/menu')).json()).data.items;
+    const item = menu.find(entry => entry.available && !entry.requiredModifier);
+    const { data: order } = await post('/orders', { items: [{ itemId: item.id, quantity: 1 }], tipBps: 2000, lastName: 'Okafor', firstName: 'Ada', idempotencyKey: crypto.randomUUID() }, session.token);
+    return order;
+  });
+}
+
+test('a pickup link opened by the bar device camera goes straight to the claim, and the code leaves the address bar', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await expect(page.getByRole('searchbox', { name: /word, color, number or last name/i })).toBeVisible();
+  const order = await guestOrder(page);
+  await page.goto(`${address}/#claim=${order.id}.${order.claimToken}`);
+  await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible();
+  await expect(page.getByText('QR matched this order.', { exact: false })).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('');
+  await page.getByLabel(/I matched the guest/).check();
+  await page.getByRole('button', { name: 'Claim & capture demo payment' }).click();
+  await expect(page.locator('.ticket')).toHaveCount(1);
+  // The same code again says why it is not waiting, instead of doing nothing.
+  await page.goto(`${address}/#claim=${order.id}.${order.claimToken}`);
+  await expect(page.locator('#toast')).toContainText('already claimed this order');
+  expect(errors).toEqual([]);
+});
+
+test('a guest who scans their own QR is told to show it at the bar', async ({ page }) => {
+  await page.goto(address);
+  const order = await guestOrder(page);
+  await page.goto(`${address}/#claim=${order.id}.${order.claimToken}`);
+  await expect(page.locator('#toast')).toHaveText('That pickup code is for the bartender. Show it at the bar.');
+  expect(new URL(page.url()).hash).toBe('');
+});
+
+test('the code search forgives a typo, wants the whole number, and Enter opens the only match', async ({ page }) => {
+  await page.goto(address);
+  const order = await guestOrder(page);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: /word, color, number or last name/i });
+  await expect(page.locator('.claim-row')).toHaveCount(1);
+  const word = order.word.toLowerCase();
+  await search.fill(word.slice(0, 2) + word.slice(3));
+  await expect(page.locator('.claim-row')).toHaveCount(1);
+  await search.fill(`1${order.number}`);
+  await expect(page.locator('.claim-row')).toHaveCount(0);
+  await search.fill(String(order.number));
+  await expect(page.locator('.claim-row')).toHaveCount(1);
+  await search.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible();
+});
+
+test('the guest can enlarge the QR, and it stays on the phone through an offline reload', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  const qr = page.getByRole('img', { name: 'Pickup QR for the bartender' });
+  await expect(qr).toBeVisible();
+  await qr.click();
+  const big = page.getByRole('img', { name: 'Enlarged pickup QR for the bartender' });
+  await expect(big).toBeVisible();
+  expect((await big.boundingBox()).width).toBeGreaterThanOrEqual(300);
+  await expect(page.locator('.qr-full-code')).toHaveText(/^[A-Z][a-z]+ \d+$/);
+  await page.getByRole('button', { name: 'Close dialog' }).click();
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByRole('button', { name: /My orders/ }).click().catch(() => {});
+  await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
+});

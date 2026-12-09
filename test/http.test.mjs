@@ -211,7 +211,8 @@ test('the pickup QR carries the order id with the claim token so a scan opens th
   const guest = await session('customer');
   const order = (await request('/api/orders', guest.token, orderInput())).body.data;
   const svg = await (await fetch(`${url}/api/orders/${order.id}/qr`, { headers: { 'X-Rounds-Session': guest.token } })).text();
-  const expected = await QRCode.toString(`rounds:claim:${order.id}:${order.claimToken}`, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
+  // A link back to this server, with the order id and claim token in the fragment (never sent to a server), full quiet zone, quartile ECC.
+  const expected = await QRCode.toString(`${url}/#claim=${order.id}.${order.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
   assert.equal(svg, expected);
 });
 
