@@ -6,10 +6,27 @@
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 163 tests: 163 pass, 0 fail |
+| `npm test` | 186 tests: 186 pass, 0 fail |
 | `npm run test:browser` | 54 tests: 54 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
+
+## Payments break round and the real Square sandbox (this revision)
+
+- **Real sandbox contract run.** `npm run test:square-sandbox` (`test/live/square-sandbox.live.mjs`, not part of `npm test`) drives the order service against Square's real sandbox with Square's test tokens. 4 of 4 pass:
+  - hold, capture on claim, then a partial refund, each checked against Square's own record
+  - a guest cancel voids the hold
+  - declined, bad-CVV, bad-postal-code and invalid tokens never become a hold
+  - a dropped connection after Square took the payment is recovered with the same key, and exactly one Square payment exists
+  - In this container Node needs `NODE_USE_ENV_PROXY=1` to reach Square through the proxy.
+- **Break round.** An independent reviewer wrote 23 attack tests (`test/payments-break.test.mjs`).
+  - Held up: double charges or captures, release before capture, refund over-draws (including two servers racing), lease expiry, key reuse across guests or orders, venue and role boundaries, forged evidence, the expiry race, lost and pending refunds, and token leakage.
+  - Findings, now fixed:
+    1. Square reporting an already-captured payment at checkout was accepted as a hold. It now stays unknown and blocked.
+    2. A void that found the money already captured closed the round as a failed void, hiding the charge. It now stays unknown and blocked, and reconciliation reports a `captured_outside_rounds` error. This one test was rewritten to check that chosen fix instead of the reviewer's alternative (a refundable state).
+    3. The dashboard said payments were simulated while Square was on. It now names Square sandbox.
+    4. The simulated capture-failure switch was silently ignored with Square, so a real sandbox capture went through. It is now refused unless payments are simulated.
+  - Still open (informational): the single-use card token stays in the stored authorization parameters. It never appears in responses, events or logs.
 
 ## Payments, account settings and the bar directory (this revision)
 

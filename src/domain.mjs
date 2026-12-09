@@ -825,6 +825,9 @@ export class RoundsService {
       requireCondition(Object.hasOwn(configFields, key) && configFields[key].valid(value), 422, 'invalid_configuration',
         'A configuration field has an invalid name or value.');
     }
+    // The capture-failure switch is a simulator rehearsal. With a real provider it would be ignored and the guest charged.
+    requireCondition(patch.captureFailure !== true || this.payments.kind === 'simulator', 422, 'simulator_only',
+      'Simulated capture failures work only with simulated payments.');
     requireCondition(patch.posRoute === undefined || supportedRoutes.has(patch.posRoute), 422, 'route_unsupported',
       'That POS route needs an integration Rounds does not have yet.');
     transaction(this.#db, () => {
@@ -1371,6 +1374,9 @@ export class RoundsService {
       if (simulatedPayments && op.state === 'failed' && evidence?.state !== 'declined') {
         finding('error', 'missing_decline_evidence', 'A declined payment operation lacks corresponding simulator evidence.', op.order_id);
       }
+      if (op.state === 'unknown' && op.last_error === 'square_already_captured') {
+        finding('error', 'captured_outside_rounds', `Square shows this payment already captured while Rounds expected ${op.kind === 'void' ? 'to release' : 'a hold'}. Review it in Square and refund there if the guest was not served.`, op.order_id);
+      }
       if (['pending', 'unknown'].includes(op.state)) {
         finding('warning', 'payment_pending', `The ${op.kind} outcome still needs verification.`, op.order_id);
         if (op.kind === 'capture') pendingCapture.add(op.order_id);
@@ -1501,9 +1507,13 @@ export class RoundsService {
       reconciliation: this.#compareSimulator(actor.venueId, accounting),
       closeoutExport: this.#closeoutExport(actor.venueId, accounting),
       integrations: [
-        { name: 'Payments', state: 'simulation', detail: 'Persistent local provider simulator' },
+        this.payments.kind === 'simulator'
+          ? { name: 'Payments', state: 'simulation', detail: 'Persistent local provider simulator' }
+          : { name: 'Payments', state: 'sandbox', detail: this.payments.label },
         { name: 'Point of sale', state: 'simulation', detail: 'Persistent local sale, refund and handoff records' },
-        { name: 'Square', state: 'disabled', detail: 'Awaiting sandbox and hardware verification' },
+        this.payments.kind === 'simulator'
+          ? { name: 'Square', state: 'disabled', detail: 'Awaiting sandbox and hardware verification' }
+          : { name: 'Square', state: 'sandbox', detail: 'Test cards only. Production Square is not enabled.' },
         { name: 'Merchant settlement', state: 'unverified', detail: 'Payout and bank deposit evidence unavailable' },
       ],
     };

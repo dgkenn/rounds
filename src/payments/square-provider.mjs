@@ -153,7 +153,9 @@ export class SquarePayments {
     const payment = this.#checkPayment(reply.body?.payment, params);
     const status = payment.status;
     if (kind === 'authorize') {
-      if (status === 'APPROVED' || status === 'COMPLETED') return this.#evidence('authorize', params, 'confirmed', payment.id, params.amount);
+      if (status === 'APPROVED') return this.#evidence('authorize', params, 'confirmed', payment.id, params.amount);
+      // Already captured: money moved before any claim or ID check. Never shown as a releasable hold; kept unknown for review.
+      if (status === 'COMPLETED') throw new ProviderRetry('square_already_captured');
       if (status === 'FAILED') return this.#evidence('authorize', params, 'declined', payment.id, params.amount, this.#reason({ errors: payment.card_details?.errors }));
       if (status === 'CANCELED') return this.#evidence('authorize', params, 'declined', payment.id, params.amount, 'authorization_expired');
       throw new ProviderRetry('square_pending');
@@ -166,7 +168,9 @@ export class SquarePayments {
     }
     if (kind === 'void') {
       if (status === 'CANCELED') return this.#evidence('void', params, 'confirmed', payment.id, params.amount);
-      if (status === 'COMPLETED') return this.#evidence('void', params, 'declined', payment.id, params.amount, 'already_captured');
+      // Captured outside this void (Square dashboard, another app): the guest was charged. Closing the round as a failed void
+      // would hide the money, so it stays unknown and blocked, and reconciliation reports it as an error for review.
+      if (status === 'COMPLETED') throw new ProviderRetry('square_already_captured');
       return null; // Still APPROVED: not cancelled yet.
     }
     throw new ProviderRetry('square_unknown_kind');
