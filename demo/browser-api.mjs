@@ -69,7 +69,8 @@ export function createDemoApi() {
     if (method === 'POST' && path === '/api/simulator/toast/enter') {
       requireManager();
       if (!entryMistakes.includes(body.mistake)) throw fail(422, 'invalid_mistake', 'Choose a supported simulated entry.');
-      const { sheet } = service.getCloseout(actor, body.closeoutId);
+      const { sheet, state: closeoutState } = service.getCloseout(actor, body.closeoutId);
+      if (['waived', 'verified'].includes(closeoutState)) throw fail(409, 'closeout_closed', 'This close-out is already settled. Nothing was entered.');
       const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
       if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
       const entered = simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,

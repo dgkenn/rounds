@@ -6,8 +6,8 @@
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 121 tests: 121 pass, 0 fail |
-| `npm run test:browser` | 36 tests: 36 pass in a single run; `bar-lookup.spec` 40/40 with `--repeat-each 10` |
+| `npm test` | 122 tests: 122 pass, 0 fail |
+| `npm run test:browser` | 37 tests: 37 pass in a single run; `bar-lookup.spec` 40/40 with `--repeat-each 10` |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 
@@ -43,7 +43,8 @@ Four testers (guest, bartender, manager, HTTP API plus demo pages) catalogued ev
 - **Bartender and manager screens.** Actions attempted offline were dropped silently (they now say nothing was sent); long names overflowed tickets at 390 px; the payment type ID could not be cleared; a waive reason with a line break was refused after the dialog had closed.
 - **Demo pages.** sql.js ran out of memory after about 58 actions or two idle minutes; the pages now use the memory-growth build and save only databases that changed (2,000 actions and 150 s idle pass). Two tabs of one demo page overwrote each other and Reset hung with a second tab open; a second tab now says the demo is open elsewhere. The demo also gained `/api/login` and `/api/logout` parity, and sample orders come from separate walk-up guests.
 - **Tests.** The long-standing intermittent scanner test was a real race (two separate bounding-box reads straddling a redraw); it now measures in one step, same assertions. `color-match.spec` uses one guest per colour because of the new per-guest cap, and `app.spec` waits for the bag to show the item before reloading; assertions are unchanged in both.
-- **Not changed (by design or documented):** a partial refund closes an unserved order; the bartender gets no notice when a manager refunds mid-preparation; the waiting list is newest first; timestamps use the browser's time zone; any local user can mint a staff session in this local simulation.
+- **Follow-up fixes from the testers' notes.** Checkout carries the total the guest reviewed; if a price or the tax rate changed in between, the server refuses with `price_changed` and nothing is authorized. The bartender's waiting list is now first come, first served (big tips still jump ahead); the two big-tip browser tests were updated to that rule on purpose. Bartenders see a "Claims are paused" notice with Review disabled, a failed or unknown capture is a warning that says not to make the drinks, and a manager refund or cancel of a round they are making raises a "Stop" warning instead of the ticket vanishing. Held rows show the guest's name. Times show in the venue's time zone. Queue capacity is 30 to 3,600 seconds on both the screen and the server. The close-out simulator refuses settled (verified or waived) nights and offers the "Check voided" mistake. A second tab that finds its bag already sent says so. The demo's sample-order button explains when no drinks are switched on.
+- **Not changed, for a decision:** a partial refund of any amount still closes an unserved order (the refund dialog says so); any local user can mint a staff session in this local simulation (documented limit).
 
 ## Rounds Bridge: Toast menu import and nightly close-out (this revision)
 

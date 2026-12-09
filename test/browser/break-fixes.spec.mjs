@@ -100,3 +100,39 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
   await expect(page.locator('.ticket')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+const venue = 'small-victories';
+const managerActor = { venueId: venue, role: 'manager', id: 'manager-a' };
+async function walkUp(id, lastName) {
+  const { randomUUID } = await import('node:crypto');
+  return app.service.checkout({ venueId: venue, role: 'customer', id }, { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, firstName: 'Sam', lastName, idempotencyKey: randomUUID() });
+}
+async function claimInUi(page) {
+  await page.getByRole('button', { name: /^Review order / }).first().click();
+  await page.getByRole('dialog').getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+}
+
+test('the bartender sees claims paused, a failed capture as a warning, and a manager refund mid-preparation', async ({ page }) => {
+  await start();
+  await walkUp('guest-1', 'Early');
+  await walkUp('guest-2', 'Later');
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  // First come, first served.
+  await expect(page.locator('#waiting-orders .claim-row .guest-last')).toHaveText(['Early', 'Later']);
+  app.service.updateConfig(managerActor, { paused: true });
+  await expect(page.getByText('Claims are paused', { exact: true })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole('button', { name: /^Review order / }).first()).toBeDisabled();
+  app.service.updateConfig(managerActor, { paused: false, captureFailure: true });
+  await expect(page.getByRole('button', { name: /^Review order / }).first()).toBeEnabled({ timeout: 10000 });
+  await claimInUi(page);
+  await expect(page.locator('.toast')).toContainText('Capture failed, so the order is closed and nothing was charged');
+  await expect(page.locator('.toast')).toHaveClass(/toast-warning/);
+  await claimInUi(page);
+  await expect(page.getByRole('button', { name: /^Mark prepared/ })).toBeVisible();
+  const [mine] = app.service.listOrders({ venueId: venue, role: 'bartender', id: 'bartender-a' }).filter(order => order.ownerId === 'bartender-a' && !order.closedAt);
+  const { randomUUID } = await import('node:crypto');
+  await app.service.refund(managerActor, mine.id, { version: mine.version, amount: mine.money.total, idempotencyKey: randomUUID() });
+  await expect(page.locator('.toast')).toContainText('closed by a manager', { timeout: 10000 });
+});

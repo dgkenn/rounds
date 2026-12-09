@@ -544,3 +544,19 @@ test('an idle bartender can claim a round bigger than the preparation limit, and
   await service.claim(bartender, next.id, { version: fresh.version, eligible: true });
   assert.throws(() => service.resumeService(bartender, big.id, { version: held.version }), code('queue_capacity'));
 });
+
+test('a price change between review and authorization refuses the order instead of charging a surprise total', async (t) => {
+  const { service } = setup(t);
+  const reviewed = (await service.checkout({ ...customer, id: 'guest-probe' }, input())).money.total;
+  service.updateConfig(manager, { taxBps: 1000 });
+  await assert.rejects(service.checkout(customer, input({ expectedTotal: reviewed })), code('price_changed'));
+  assert.equal(service.listOrders(customer).length, 0);
+  const current = (await service.checkout({ ...customer, id: 'guest-probe-2' }, input())).money.total;
+  assert.notEqual(current, reviewed);
+  const now = await service.checkout(customer, input({ expectedTotal: current }));
+  assert.equal(now.money.taxBps, 1000);
+  await assert.rejects(service.checkout(customer, input({ expectedTotal: -1 })), code('invalid_request'));
+  // Queue capacity matches the manager screen: 30 to 3600 seconds.
+  assert.throws(() => service.updateConfig(manager, { capacitySeconds: 0 }), code('invalid_configuration'));
+  assert.equal(service.updateConfig(manager, { capacitySeconds: 3600 }).capacitySeconds, 3600);
+});

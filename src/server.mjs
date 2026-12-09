@@ -211,7 +211,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           // Simulated Toast only: stands in for the manager ringing the sheet into Toast.
           if (!toast.simulator) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
           if (!entryMistakes.includes(body.mistake)) throw fail(422, 'invalid_mistake', 'Choose a supported simulated entry.');
-          const { sheet } = service.getCloseout(actor, body.closeoutId);
+          const { sheet, state: closeoutState } = service.getCloseout(actor, body.closeoutId);
+          if (['waived', 'verified'].includes(closeoutState)) throw fail(409, 'closeout_closed', 'This close-out is already settled. Nothing was entered.');
           const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
           if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
           const entered = toast.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,

@@ -170,6 +170,8 @@ test('HTTP close-out lifecycle is manager-only and works end to end in simulated
   assert.equal((await request(`/api/closeouts/${issued.id}/entered`, manager.token, { revision: issued.revision })).body.data.state, 'entered');
   const verified = (await request(`/api/closeouts/${issued.id}/verify`, manager.token, {})).body.data;
   assert.equal(verified.state, 'verified');
+  // A settled night cannot be rung into simulated Toast again.
+  assert.equal((await request('/api/simulator/toast/enter', manager.token, { closeoutId: issued.id, mistake: 'none' })).status, 409);
   const listed = (await request('/api/closeouts', manager.token)).body.data;
   assert.deepEqual(listed.closeouts.map(row => row.state), ['verified']);
   assert.equal((await request(`/api/orders/${placed.id}`, manager.token)).body.data.pos.state, 'closeout_verified');
@@ -233,7 +235,7 @@ test('a room full of phones polling the menu does not rate-limit staff, and a ma
 test('the menu shows venue operations only to staff, odd request targets get 400, and JSON means exactly application/json', async t => {
   const { request, session, url } = await setup(t);
   const anonymous = (await request('/api/menu')).body.data.config;
-  for (const hidden of ['roundsPaymentGuid', 'posRoute', 'captureFailure', 'posOffline', 'timeZone', 'capacitySeconds']) assert.equal(anonymous[hidden], undefined, hidden);
+  for (const hidden of ['roundsPaymentGuid', 'posRoute', 'captureFailure', 'posOffline', 'closeoutHour', 'capacitySeconds']) assert.equal(anonymous[hidden], undefined, hidden);
   assert.equal(anonymous.taxBps, 625);
   const guest = await session('customer');
   assert.equal((await request('/api/menu', guest.token)).body.data.config.posRoute, undefined);

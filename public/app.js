@@ -8,7 +8,12 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&a
 const human = value => String(value ?? '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const say = value => human(String(value ?? '').toLowerCase());
 const clean = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/['’‘`.]/g, '').toLowerCase().trim();
-const timestamp = value => value ? new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+// Times read in the bar's own time zone, whatever the device is set to.
+const timestamp = value => {
+  if (!value) return '—';
+  const options = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+  try { return new Date(value).toLocaleString(undefined, { ...options, timeZone: state.config?.timeZone }); } catch { return new Date(value).toLocaleString(undefined, options); }
+};
 const count = (quantity, noun) => `${quantity} ${noun}${quantity === 1 ? '' : 's'}`;
 const basketDefault = { items: [], tipBps: 2000, firstName: '', lastName: '', pending: null };
 const content = $('#content');
@@ -246,6 +251,11 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
       feedback('claimed');
       toast('Your bartender has your order.');
     }
+    // A manager's refund or cancel closes a round the bartender may be making: say so instead of letting the ticket vanish.
+    if (actor.role === 'bartender' && state.revalidated) {
+      const stopped = orders.filter(order => order.closedAt && order.fulfillment !== 'served' && state.orders.some(previous => previous.id === order.id && !previous.closedAt && previous.ownerId === actor.id));
+      if (stopped.length) toast(`Stop: ${stopped.map(order => `${say(order.word)} ${order.number}`).join(', ')} ${stopped.length === 1 ? 'was' : 'were'} closed by a manager (refund or cancel). Do not hand ${stopped.length === 1 ? 'it' : 'them'} off.`, 'warning');
+    }
     Object.assign(state, changes);
     await Promise.all(saves);
     if (version !== workspaceVersion) return;
@@ -293,6 +303,7 @@ function renderNotices() {
     notices.push(`<div class="notice warning"><div><strong>Connection unavailable</strong><p>Showing last saved information. Ordering and service actions are paused until the server reconnects.</p></div>${option('Reconnect', 'reconnect', '', { className: 'btn btn-small' })}</div>`);
   }
   if (state.online && state.session && !state.revalidated && !state.sessionExpired) notices.push('<div class="notice"><p>Checking current order ownership and payment status. Saved information is read-only.</p></div>');
+  if (state.config?.paused && state.role === 'bartender') notices.push('<div class="notice warning"><div><strong>Claims are paused</strong><p>A manager paused intake. Finish the orders you already have; waiting orders can be claimed when intake resumes.</p></div></div>');
   if (state.config?.paused && state.role === 'customer') notices.push('<div class="notice warning"><div><strong>New orders are paused</strong><p>Already claimed orders can finish service. Waiting orders cannot be claimed until intake resumes.</p></div></div>');
   if (state.config?.rushMode && state.role === 'customer') notices.push('<div class="notice"><div><strong>Rush mode</strong><p>The bar is busy. Watch your order status before coming to the pickup point.</p></div></div>');
   $('#notices').innerHTML = notices.join('');
@@ -647,12 +658,15 @@ function resumable(order) {
 function heldRow(order) {
   const detail = order.issue ? `Reported ${timestamp(order.issue.reportedAt)}, ${statusWords.held}` : statusWords[order.fulfillment] ?? human(order.fulfillment);
   const actions = resumable(order) ? `<div class="button-row">${option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() })}${option('Resume', 'resume', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited(), ariaLabel: `Resume order ${order.word} ${order.number}` })}</div>` : '';
-  return `<div class="list-row held-row"><div><strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><p>${escape(detail)}</p><div class="chip-row">${paymentChip(order)}${issueChip(order)}</div></div>${actions}</div>`;
+  const guest = [order.firstName, order.lastName].filter(Boolean).join(' ') || (order.customerName && order.customerName !== 'Guest' ? order.customerName : '');
+  return `<div class="list-row held-row"><div><strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}${guest ? ` · ${escape(guest)}` : ''}</strong><p>${escape(detail)}</p><div class="chip-row">${paymentChip(order)}${issueChip(order)}</div></div>${actions}</div>`;
 }
 
 // Big tips go first, then everyone else in the order the server lists them.
 function waitingOrders() {
-  const waiting = state.orders.filter(order => !order.ownerId && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting');
+  // First come, first served (big tips still jump ahead): the guest who has waited longest is at the top.
+  const waiting = state.orders.filter(order => !order.ownerId && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting')
+    .sort((a, b) => a.createdAt - b.createdAt);
   return [...waiting.filter(order => order.bigTip === true), ...waiting.filter(order => order.bigTip !== true)];
 }
 
@@ -673,7 +687,7 @@ function claimRows() {
   const words = search.split(/\s+/u).filter(Boolean);
   const matches = waitingOrders().filter(order => words.every(word => clean(`${order.word} ${order.color} ${order.number} ${order.customerName}`).includes(word)));
   if (!matches.length) return empty(search ? 'No matching orders' : 'No orders waiting', search ? 'Check the code or last name with the guest.' : 'Authorized orders appear here when guests check out.', 'scan');
-  return matches.map(order => `<div class="claim-row${order.bigTip === true ? ' is-big-tip' : ''}">${identity(order)}<div class="claim-guest">${guestCard(order, `, ${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</div>${option('Review', 'claim', order.id, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Review order ${order.word} ${order.number}` })}</div>`).join('');
+  return matches.map(order => `<div class="claim-row${order.bigTip === true ? ' is-big-tip' : ''}">${identity(order)}<div class="claim-guest">${guestCard(order, `, ${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</div>${option('Review', 'claim', order.id, { className: 'btn btn-small', disabled: prohibited() || Boolean(state.config?.paused), ariaLabel: `Review order ${order.word} ${order.number}` })}</div>`).join('');
 }
 
 function ticket(order) {
@@ -735,7 +749,7 @@ function controlsPanel() {
   ];
   const tools = `<details class="rehearsal"><summary>Rehearsal tools <span class="chip">Simulation only</span></summary><div class="stack">${rehearsal.map(toggle).join('')}</div></details>`;
   return `<section class="panel">${panelHeading('Service controls')}<div class="panel-body stack">${service.map(toggle).join('')}${tools}
-    <form id="capacity-form" class="capacity-form"><label for="capacity">Queue capacity, estimated seconds</label><div><input id="capacity" name="seconds" type="number" inputmode="numeric" min="30" max="600" value="${escape(state.config.capacitySeconds)}" required${prohibited() ? ' disabled' : ''}><button class="btn"${prohibited() ? ' disabled' : ''}>Save</button></div></form>${settingsForm()}</div></section>`;
+    <form id="capacity-form" class="capacity-form"><label for="capacity">Queue capacity, estimated seconds</label><div><input id="capacity" name="seconds" type="number" inputmode="numeric" min="30" max="3600" value="${escape(state.config.capacitySeconds)}" required${prohibited() ? ' disabled' : ''}><button class="btn"${prohibited() ? ' disabled' : ''}>Save</button></div></form>${settingsForm()}</div></section>`;
 }
 
 function availabilityPanel() {
@@ -787,7 +801,7 @@ const blockedLabels = {
   required_modifiers: 'Needs a required modifier choice', priced_modifiers: 'Has modifiers that change the price', tax_rate_differs: 'Uses a different tax rate',
 };
 const closeoutStateLabels = { draft: 'Superseded', issued: 'Issued', entered: 'Entered', verified: 'Verified', discrepancy: 'Discrepancy', waived: 'Waived' };
-const simulatedEntries = [['none', 'Correct entry'], ['wrong_quantity', 'Wrong quantity'], ['missing_item', 'Missing item'], ['wrong_tip', 'Wrong tip'], ['duplicate', 'Entered twice'], ['next_day', 'Entered next day']];
+const simulatedEntries = [['none', 'Correct entry'], ['wrong_quantity', 'Wrong quantity'], ['missing_item', 'Missing item'], ['wrong_tip', 'Wrong tip'], ['duplicate', 'Entered twice'], ['next_day', 'Entered next day'], ['voided', 'Check voided']];
 const findingLabels = {
   not_found: 'Check not found', voided_check: 'Check voided', entered_on_wrong_date: 'Wrong business date', duplicate_check: 'Entered twice',
   missing_item: 'Missing item', quantity_mismatch: 'Wrong quantity', price_mismatch: 'Wrong price', unexpected_item: 'Extra item',
@@ -987,7 +1001,8 @@ async function perform(work, success) {
   try {
     const result = await work();
     const message = typeof success === 'function' ? success(result) : success;
-    if (message) toast(message);
+    if (message?.text) toast(message.text, message.type);
+    else if (message) toast(message);
   } catch (error) {
     if (error.status === 0 || error.status >= 500) setConnection(false);
     if (error.status === 401) state.sessionExpired = true;
@@ -1060,6 +1075,8 @@ function checkoutReview() {
   const items = basket.items;
   if (items.some(row => !state.menu.find(item => item.id === row.itemId)?.available)) return;
   const named = Boolean(firstName || lastName);
+  const estimate = cartEstimate();
+  const reviewedTotal = estimate.total;
   const lines = items.map(row => { const item = state.menu.find(entry => entry.id === row.itemId); return `<li>${row.quantity} × ${escape(item?.name ?? row.itemId)}${row.modifier ? `, ${escape(row.modifier)}` : ''}</li>`; }).join('');
   const black = state.config?.black;
   const blackNote = !black ? '' : basket.tipBps >= black.minTipBps
@@ -1069,9 +1086,9 @@ function checkoutReview() {
   const bigNote = !big ? '' : bigTipped(basket.tipBps)
     ? '<p class="inline-success">Big tip: your pickup code gets marquee lights, and your order goes to the top of the bartender’s list.</p>'
     : '';
-  openDialog('Review demo order', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(cartEstimate(), true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
+  openDialog('Review demo order', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(estimate, true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
     dialog.close();
-    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName });
+    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName, expectedTotal: reviewedTotal });
   });
 }
 
@@ -1081,7 +1098,7 @@ function confirmedRejection(error) {
   return [400, 409, 422, 503].includes(error.status) && new Set([
     'invalid_request', 'invalid_items', 'invalid_quantity', 'invalid_modifier',
     'invalid_tip', 'invalid_customer_name', 'invalid_operation_key', 'venue_paused',
-    'item_unavailable', 'intake_capacity', 'stale_version', 'invalid_version',
+    'item_unavailable', 'intake_capacity', 'price_changed', 'too_many_waiting_orders', 'stale_version', 'invalid_version',
     'invalid_refund', 'refund_exceeds_balance', 'refund_blocked', 'refund_pending',
   ]).has(error.code);
 }
@@ -1097,6 +1114,7 @@ async function sendCheckout(reviewed) {
       }
       if (current.pending) throw new Error('An authorization is already recorded. Retry the original request from your bag.');
       const picks = items => JSON.stringify(items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })));
+      if (!current.items.length) throw new Error('This bag was already sent, probably from another tab. Check My orders.');
       if (picks(current.items) !== picks(reviewed.items) || current.tipBps !== reviewed.tipBps) throw new Error('Your bag changed. Review the updated order.');
       return { ...current, pending: { ...reviewed, idempotencyKey: crypto.randomUUID() } };
     }, { durable: true });
@@ -1120,6 +1138,14 @@ async function sendCheckout(reviewed) {
       throw error;
     }
   }, order => paymentLabels[order.payment.state] ?? 'Order recorded.');
+}
+
+// What the bartender needs to hear after a claim: only a confirmed capture means "make the drinks".
+function claimOutcome(result) {
+  const payment = result.payment.state;
+  if (payment === 'capture_confirmed') return paymentLabels[payment];
+  if (payment === 'capture_failed') return { text: 'Capture failed, so the order is closed and nothing was charged. Ask the guest to order again.', type: 'warning' };
+  return { text: `${paymentLabels[payment] ?? human(payment)}. Do not make these drinks until the capture confirms.`, type: 'warning' };
 }
 
 function mutateOrder(order, action, body, message) {
@@ -1148,7 +1174,7 @@ function orderDialog(order, action) {
     const warning = unavailable.length ? `<p class="inline-warning">Marked unavailable on the menu: ${unavailable.map(escape).join(', ')}. Confirm you can make it before claiming.</p>` : '';
     openDialog(claim ? 'Check eligibility & claim' : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label><p class="fine-print">${claim ? 'Claiming attempts a simulated capture. Prepare the order after the capture is confirmed.' : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary">${claim ? 'Claim & capture demo payment' : 'Mark handed off'}</button></form>`, form => {
       dialog.close();
-      return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? (paymentLabels[result.payment.state] ?? human(result.payment.state)) : 'Handoff recorded.');
+      return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? claimOutcome(result) : 'Handoff recorded.');
     });
   }
   if (action === 'transfer') {

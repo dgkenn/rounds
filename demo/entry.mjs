@@ -141,6 +141,7 @@ const walkUpGuest = () => sessions.create('customer');
 
 async function guestOrder(guest, tipBps = null) {
   const items = simpleItems();
+  if (!items.length) throw new Error('No drinks are switched on. Turn one on in Menu availability, then try again.');
   const count = 1 + Math.floor(Math.random() * 3);
   const chosen = Array.from({ length: count }, (_, i) => items[(guestIndex * 7 + i * 5) % items.length]);
   const lines = [...new Map(chosen.map((item) => [item.id, { itemId: item.id, quantity: 1 }])).values()];

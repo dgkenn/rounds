@@ -24,8 +24,8 @@ const isBoolean = (value) => typeof value === 'boolean';
 const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);
 const maxWaitingPerGuest = 3;
 // What a guest or an anonymous caller may see of the venue settings: what the menu and bag need, nothing operational.
-export const guestConfig = ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip }) =>
-  ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip });
+export const guestConfig = ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone }) =>
+  ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone });
 const supportedRoutes = new Set(['simulator', 'toast_closeout']);
 const integerBetween = (low, high) => (value) => Number.isSafeInteger(value) && value >= low && value <= high;
 const isTimeZone = (value) => {
@@ -37,7 +37,7 @@ const isPaymentGuid = (value) => value === null || (typeof value === 'string' &&
 const configFields = Object.freeze({
   paused: { column: 'paused', valid: isBoolean }, rushMode: { column: 'rush_mode', valid: isBoolean },
   posOffline: { column: 'pos_offline', valid: isBoolean }, captureFailure: { column: 'capture_failure', valid: isBoolean },
-  capacitySeconds: { column: 'capacity_seconds', valid: integerBetween(0, 3600) },
+  capacitySeconds: { column: 'capacity_seconds', valid: integerBetween(30, 3600) },
   taxBps: { column: 'tax_bps', valid: integerBetween(0, 2500) },
   timeZone: { column: 'time_zone', valid: isTimeZone },
   closeoutHour: { column: 'closeout_hour', valid: integerBetween(0, 23) },
@@ -125,7 +125,10 @@ function checkoutDetails(request) {
     return { itemId, quantity, modifier };
   });
   requireCondition(count <= 20, 422, 'invalid_quantity', 'A round can contain at most 20 drinks.');
-  return { idempotencyKey, selections, customerName: customerName.trim() || 'Guest', firstName: firstName.trim(), lastName: lastName.trim(), tipBps };
+  // The total the guest reviewed, if the client sends it: a price or tax change in between refuses the order instead of charging a surprise.
+  const { expectedTotal } = request;
+  requireCondition(expectedTotal === undefined || (Number.isSafeInteger(expectedTotal) && expectedTotal >= 0), 422, 'invalid_request', 'The reviewed total is invalid.');
+  return { idempotencyKey, selections, customerName: customerName.trim() || 'Guest', firstName: firstName.trim(), lastName: lastName.trim(), tipBps, expectedTotal };
 }
 
 function priceCheckout(selections, tipBps, lookup, taxBps) {
@@ -522,8 +525,9 @@ export class RoundsService {
 
   async checkout(actor, request) {
     requireActor(actor, 'customer');
-    const { idempotencyKey, selections, customerName, firstName, lastName, tipBps } = checkoutDetails(request);
-    const requestSnapshot = JSON.stringify({ selections, customerName, tipBps, ...(firstName || lastName ? { firstName, lastName } : {}) });
+    const { idempotencyKey, selections, customerName, firstName, lastName, tipBps, expectedTotal } = checkoutDetails(request);
+    const requestSnapshot = JSON.stringify({ selections, customerName, tipBps, ...(firstName || lastName ? { firstName, lastName } : {}),
+      ...(expectedTotal === undefined ? {} : { expectedTotal }) });
     const { id, key } = transaction(this.#db, () => {
       const existing = this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? AND customer_id = ? AND checkout_key = ?')
         .get(actor.venueId, actor.id, idempotencyKey);
@@ -539,6 +543,8 @@ export class RoundsService {
       requireCondition(waiting < maxWaitingPerGuest, 409, 'too_many_waiting_orders',
         `You already have ${maxWaitingPerGuest} rounds waiting for a bartender. Pick those up first.`);
       const { lines, money } = priceCheckout(selections, tipBps, (itemId) => this.#venueItem(actor.venueId, itemId), config.taxBps);
+      requireCondition(expectedTotal === undefined || expectedTotal === money.total, 409, 'price_changed',
+        'Prices changed since you reviewed this order. Nothing was authorized; review the new total.');
       // A close-out venue can only sell drinks that map to a Toast item, or the sheet could not be rung in.
       requireCondition(config.posRoute !== 'toast_closeout' || lines.every((line) => line.externalId), 422, 'item_unavailable',
         'A selected item is not on this venue’s POS menu.');
