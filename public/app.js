@@ -164,6 +164,8 @@ function staffName(id) {
 }
 
 function selectRole(role) {
+  if (state.accountPage && state.role === role) { state.accountPage = false; render(); return; }
+  state.accountPage = false;
   if (!allowedRoles().includes(role) || state.role === role || state.busy) return;
   state.role = role;
   savePreference('role', role);
@@ -368,7 +370,7 @@ function render() {
   const focusAction = focus?.dataset.action;
   const focusValue = focus?.dataset.value;
   const previousPosition = focus instanceof HTMLInputElement && ['text', 'search'].includes(focus.type) ? [focus.selectionStart, focus.selectionEnd] : null;
-  $('#account').innerHTML = state.account?.username && !state.signIn ? `${hosted() ? `<span class="account-name">${escape(state.account.name)}</span>` : ''}${option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' })}` : '';
+  $('#account').innerHTML = state.account?.username && !state.signIn ? `${hosted() ? option(`<span class="account-avatar" aria-hidden="true">${escape(initials(state.account.name))}</span><span class="account-name">${escape(state.account.name)}</span>`, 'open-account', '', { className: `account-button${state.accountPage ? ' current' : ''}`, ariaLabel: `Account settings for ${state.account.name}` }) : ''}${option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' })}` : '';
   if (state.pickBar) {
     $('#roles').innerHTML = '';
     $('#notices').innerHTML = '';
@@ -383,7 +385,12 @@ function render() {
     if (!focus || !focus.isConnected || focus === document.body) $(state.signInName ? '#sign-in-password' : '#sign-in-username')?.focus();
     return;
   }
-  $('#roles').innerHTML = Object.entries(roles).filter(([key]) => allowedRoles().includes(key)).map(([key, label]) => option(`${icon({ customer: 'bag', bartender: 'board', manager: 'settings' }[key])}<span>${label}</span>`, 'role', key, { className: `role-button${state.role === key ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key })).join('');
+  $('#roles').innerHTML = Object.entries(roles).filter(([key]) => allowedRoles().includes(key)).map(([key, label]) => option(`${icon({ customer: 'bag', bartender: 'board', manager: 'settings' }[key])}<span>${label}</span>`, 'role', key, { className: `role-button${state.role === key && !state.accountPage ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key && !state.accountPage })).join('');
+  if (state.accountPage && state.account) {
+    $('#notices').innerHTML = '';
+    content.innerHTML = accountPage();
+    return;
+  }
   renderNotices();
   if (state.loading) content.innerHTML = '<div class="empty loading" role="status">Loading the workspace…</div>';
   else if (state.role === 'customer') content.innerHTML = customerWorkspace();
@@ -418,7 +425,8 @@ function signInScreen() {
   const fields = signUp
     ? `<div class="field"><label for="sign-up-name">Your name</label><input id="sign-up-name" name="name" autocomplete="name" required maxlength="60"></div>
       <div class="field"><label for="sign-in-username">Email</label><input id="sign-in-username" name="username" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required value="${escape(state.signInName)}"></div>
-      <div class="field"><label for="sign-in-password">Password</label><input id="sign-in-password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-hint">At least 8 characters.</p></div>`
+      <div class="field"><label for="sign-in-password">Password</label><input id="sign-in-password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-hint">At least 8 characters.</p></div>
+      <label class="check-field"><input type="checkbox" name="adult" id="sign-up-adult" required><span>I’m 21 or older. Bartenders check ID at pickup.</span></label>`
     : `<div class="field"><label for="sign-in-username">Email or username</label><input id="sign-in-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${escape(state.signInName)}"></div>
       <div class="field"><label for="sign-in-password">Password</label><input id="sign-in-password" name="password" type="password" autocomplete="current-password" required></div>`;
   const switcher = options.signUp
@@ -487,13 +495,14 @@ async function signIn(form) {
   state.signInName = String(fields.get('username') ?? '').trim();
   const remember = fields.get('remember') === 'on';
   const body = signUp
-    ? { name: String(fields.get('name') ?? '').trim(), email: state.signInName, password: String(fields.get('password') ?? ''), remember }
+    ? { name: String(fields.get('name') ?? '').trim(), email: state.signInName, password: String(fields.get('password') ?? ''), remember, adult: fields.get('adult') === 'on' }
     : { username: state.signInName, password: String(fields.get('password') ?? ''), remember };
   state.busy = true;
   render();
   try {
     const account = await request(signUp ? '/signup' : '/login', { method: 'POST', token: null, body });
     Object.assign(state, { signIn: false, signInError: '', busy: false, signUp: false, account });
+    applyAccountSettings();
     await acceptInvite();
     loadWorkspace();
   } catch (error) {
@@ -546,15 +555,24 @@ async function start({ picked = false } = {}) {
   if (!picked) {
     takeLinks();
     takeClaimLink();
-    const [options, bars, account] = await Promise.all([
+    const [options, bars, account, payOptions] = await Promise.all([
       request('/sign-in-options', { token: null }).catch(() => null),
       request('/bars', { token: null }).catch(() => []),
       request('/account', { token: null }).catch(error => error),
+      request('/payment-options', { token: null }).catch(() => null),
     ]);
     state.options = options;
+    state.payOptions = payOptions ?? { provider: 'simulator', methods: ['simulated'] };
+    if (squareOn()) {
+      const pill = document.querySelector('.mode-pill');
+      if (pill) pill.lastChild.textContent = 'Square sandbox';
+      const foot = document.querySelector('.footer span:last-child');
+      if (foot) foot.textContent = 'Square sandbox: test cards only, no real money. Simulated POS.';
+    }
     state.bars = Array.isArray(bars) ? bars : [];
     const signedOut = account instanceof Error && account.code === 'SIGN_IN_REQUIRED';
     state.account = account instanceof Error ? null : account;
+    applyAccountSettings();
     if (state.venueId && state.options?.venues && !Object.hasOwn(state.options.venues, state.venueId)) {
       toast('That bar is not on Rounds yet. Pick one from the list.', 'warning');
       state.venueId = null;
@@ -562,7 +580,7 @@ async function start({ picked = false } = {}) {
     }
     // Staff go straight to the bar they work at, and an invite names its own bar. Guests pick from the list.
     // Locally (and in the demo pages) the one bar is used.
-    if (!state.venueId) state.venueId = Object.keys(state.account?.roles ?? {})[0] ?? (state.invite ? Object.keys(state.options?.venues ?? {})[0] : null) ?? null;
+    if (!state.venueId) state.venueId = state.account?.settings?.homeVenue ?? Object.keys(state.account?.roles ?? {})[0] ?? (state.invite ? Object.keys(state.options?.venues ?? {})[0] : null) ?? null;
     if (state.venueId) savePreference('venue', state.venueId);
     if (!state.venueId && state.options?.required && state.bars.length) { state.pickBar = true; render(); return; }
     state.venueId ??= 'small-victories';
@@ -1352,6 +1370,8 @@ function changeQuantity(index, amount) {
 
 async function checkoutReview() {
   await basketWrite;
+  // Accounts made with Google or Apple confirm 21+ once, before their first round.
+  if (hosted() && state.account && !state.account.owner && state.account.adultConfirmed === false) return confirmAge();
   if (prohibited() || !state.durable || state.config?.paused || state.basket.pending || !state.basket.items.length) return;
   const basket = state.basket;
   const firstName = $('#guest-first')?.value.trim() ?? '';
@@ -1370,10 +1390,214 @@ async function checkoutReview() {
   const bigNote = !big ? '' : bigTipped(basket.tipBps)
     ? '<p class="inline-success">Big tip: your pickup code gets marquee lights, and your order goes to the top of the bartender’s list.</p>'
     : '';
-  openDialog('Review your round', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(estimate, true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
+  openDialog('Review your round', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(estimate, true)}${payPicker()}<p class="fine-print">${squareOn() ? 'Your card is held, not charged, until a bartender checks your ID and claims the round. Square sandbox: test cards only, no real money.' : 'Rounds records a simulated authorization. Staff check eligibility before simulated capture.'} The server records final prices when the order is placed.</p><p class="form-error" id="pay-error" role="alert" hidden></p><button class="btn btn-primary wide" id="pay-submit">${squareOn() ? `Hold ${money(reviewedTotal)} and place round` : 'Authorize demo order'}</button><div id="google-pay-button" hidden></div></form>`, async () => {
+    const payment = await paymentToken(reviewedTotal);
+    if (!payment) return;
     dialog.close();
-    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName, expectedTotal: reviewedTotal });
+    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName, expectedTotal: reviewedTotal, payment });
   });
+  setupPayPicker(reviewedTotal, payment => {
+    dialog.close();
+    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName, expectedTotal: reviewedTotal, payment });
+  });
+}
+
+// ---- Paying: Square's Web Payments SDK (sandbox) or the labelled simulator ---------------------------------------------
+// Card numbers are typed into Square's own secure field (an iframe from Square); Rounds receives only a one-time token.
+const squareOn = () => state.payOptions?.provider === 'square_sandbox';
+const payLabels = { card: 'Card', apple_pay: 'Apple Pay', google_pay: 'Google Pay', venmo: 'Venmo', simulated: 'Demo payment' };
+const payIcons = {
+  card: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2.5 9.5h19" stroke="currentColor" stroke-width="2.4"/><path d="M6 15h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  apple_pay: appleMarkSmall(),
+  google_pay: '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>',
+  venmo: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#3D95CE"/><path d="M16.9 6.2c.5.8.7 1.6.7 2.6 0 3.3-2.8 7.5-5 10.5H7.5L5.5 6.9l4.5-.4 1.1 8.7c1-1.7 2.3-4.3 2.3-6.1 0-1-.2-1.7-.4-2.2l3.9-.7z" fill="#fff"/></svg>',
+  simulated: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 12.5l2.6 2.6L16 9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+function appleMarkSmall() { return appleMark.replace('class="provider-mark"', ''); }
+
+function payPicker() {
+  const offered = state.payOptions?.methods ?? ['simulated'];
+  const preferred = state.account?.settings?.payMethod;
+  const first = offered.includes(preferred) ? preferred : offered[0];
+  const methods = squareOn() ? ['card', 'apple_pay', 'google_pay', 'venmo'] : ['simulated', 'card', 'apple_pay', 'google_pay', 'venmo'];
+  const tiles = methods.map(method => {
+    const on = offered.includes(method);
+    const note = method === 'venmo' ? 'Soon' : on ? '' : 'Needs Square';
+    return `<label class="pay-tile${on ? '' : ' is-off'}" data-method="${method}"><input type="radio" name="method" value="${method}"${method === first ? ' checked' : ''}${on ? '' : ' disabled'}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${note ? `<span class="pay-note">${note}</span>` : ''}</label>`;
+  }).join('');
+  return `<fieldset class="pay-methods"><legend>Pay with</legend><div class="pay-grid">${tiles}</div>
+    ${squareOn() ? '<div id="card-container" class="card-field" aria-label="Card details"><p class="fine-print">Loading Square’s secure card field…</p></div>' : '<p class="fine-print pay-sim-note">This server runs simulated payments, so no card is asked for. Card, Apple Pay and Google Pay turn on when the Square sandbox keys are set.</p>'}
+    <p class="fine-print">Venmo is coming: it needs a PayPal (Braintree) account, which Square does not offer.</p></fieldset>`;
+}
+
+let squareSdk = null;
+let squareMethods = {};
+function loadSquare() {
+  if (window.Square) return Promise.resolve(window.Square);
+  squareSdk ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = state.payOptions.sdk;
+    script.onload = () => window.Square ? resolve(window.Square) : reject(new Error('Square did not load.'));
+    script.onerror = () => { squareSdk = null; reject(new Error('Square could not be reached.')); };
+    document.head.append(script);
+  });
+  return squareSdk;
+}
+
+function payError(message) {
+  const box = $('#pay-error');
+  if (!box) return;
+  box.textContent = message ?? '';
+  box.hidden = !message;
+}
+
+// Builds Square's card field and wallet buttons inside the review dialog. Wallets the device cannot use are greyed out.
+async function setupPayPicker(totalCents, sendWithToken) {
+  const form = $('#dialog-content form');
+  const sync = () => {
+    const method = form?.querySelector('input[name="method"]:checked')?.value;
+    $('#card-container')?.toggleAttribute('hidden', method !== 'card');
+    $('#google-pay-button')?.toggleAttribute('hidden', method !== 'google_pay');
+    $('#pay-submit')?.toggleAttribute('hidden', method === 'google_pay');
+    const submit = $('#pay-submit');
+    if (submit && squareOn()) submit.textContent = method === 'apple_pay' ? `Pay with Apple Pay · hold ${money(totalCents)}` : `Hold ${money(totalCents)} and place round`;
+    payError('');
+  };
+  form?.addEventListener('change', event => { if (event.target.name === 'method') sync(); });
+  sync();
+  if (!squareOn()) return;
+  squareMethods = {};
+  try {
+    const Square = await loadSquare();
+    const payments = Square.payments(state.payOptions.applicationId, state.payOptions.locationId);
+    const card = await payments.card({ style: {
+      '.input-container': { borderColor: '#54493F', borderRadius: '6px' }, '.input-container.is-focus': { borderColor: '#E8A33D' },
+      '.message-text': { color: '#B9AEA4' }, '.message-icon': { color: '#B9AEA4' }, input: { backgroundColor: '#1D1815', color: '#F3ECE4', fontSize: '16px' },
+      'input::placeholder': { color: '#998D83' } } });
+    if (!dialog.open) return card.destroy?.();
+    $('#card-container').innerHTML = '';
+    await card.attach('#card-container');
+    squareMethods.card = card;
+    const request = () => payments.paymentRequest({ countryCode: 'US', currencyCode: 'USD', total: { amount: (totalCents / 100).toFixed(2), label: 'Rounds' } });
+    try { squareMethods.apple_pay = await payments.applePay(request()); } catch { disableTile('apple_pay', 'Unavailable'); }
+    try {
+      const googlePay = await payments.googlePay(request());
+      await googlePay.attach('#google-pay-button', { buttonColor: 'white', buttonSizeMode: 'fill', buttonType: 'order' });
+      squareMethods.google_pay = googlePay;
+      $('#google-pay-button').addEventListener('click', async () => {
+        const payment = await paymentToken(totalCents, 'google_pay');
+        if (payment) sendWithToken(payment);
+      });
+    } catch { disableTile('google_pay', 'Unavailable'); }
+    sync();
+  } catch (error) {
+    payError(`${error.message ?? 'Square could not be reached.'} Nothing was charged. Try again in a moment.`);
+  }
+}
+
+function disableTile(method, note) {
+  const tile = document.querySelector(`.pay-tile[data-method="${method}"]`);
+  if (!tile) return;
+  tile.classList.add('is-off');
+  const input = tile.querySelector('input');
+  if (input.checked) { input.checked = false; const card = document.querySelector('.pay-tile[data-method="card"] input'); if (card) card.checked = true; }
+  input.disabled = true;
+  tile.querySelector('.pay-note')?.remove();
+  tile.insertAdjacentHTML('beforeend', `<span class="pay-note">${note}</span>`);
+}
+
+// Returns { method, sourceId } or null (and says why in the dialog).
+async function paymentToken(totalCents, chosen) {
+  const method = chosen ?? $('#dialog-content input[name="method"]:checked')?.value;
+  if (!method) { payError('Choose how to pay.'); return null; }
+  if (!squareOn()) return { method: 'simulated' };
+  const source = squareMethods[method];
+  if (!source) { payError(`${payLabels[method]} is still loading or not available here.`); return null; }
+  const submit = $('#pay-submit');
+  if (submit?.disabled) return null;
+  if (submit) submit.disabled = true;
+  try {
+    const result = await source.tokenize();
+    if (result.status === 'OK' && result.token) return { method, sourceId: result.token };
+    if (result.status === 'Cancel') return null;
+    payError(result.errors?.[0]?.message ?? 'Check the card details and try again.');
+  } catch (error) {
+    payError(error?.message ?? 'That payment method did not respond. Nothing was charged.');
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+  return null;
+}
+
+function confirmAge() {
+  openDialog('One quick check', `<form class="stack"><p>Rounds serves drinks to guests <strong>21 and older</strong>. Bartenders check ID when you pick up.</p><button class="btn btn-primary wide">I’m 21 or older</button></form>`, async () => {
+    dialog.close();
+    try {
+      state.account = await request('/account/confirm-age', { method: 'POST', body: {}, token: null });
+      checkoutReview();
+    } catch (error) { toast(error.message, 'warning'); }
+  });
+}
+
+// ---- Account settings ----------------------------------------------------------------------------------------------
+const tipOptions = [0, 1800, 2000, 2500, 3000];
+function initials(name = '') { return name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase() || 'R'; }
+
+function applyAccountSettings() {
+  const tip = state.account?.settings?.defaultTipBps;
+  if (Number.isSafeInteger(tip)) basketDefault.tipBps = tip;
+}
+
+function accountPage() {
+  const account = state.account;
+  const since = account.memberSince ? new Date(account.memberSince).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : null;
+  const ways = [account.hasPassword && 'email and password', account.linked?.google && 'Google', account.linked?.apple && 'Apple'].filter(Boolean);
+  const staffAt = Object.entries(account.roles ?? {}).map(([venue, role]) => `${escape(state.options?.venues?.[venue] ?? venue)} · ${role === 'manager' ? 'Manager' : 'Bartender'}`);
+  const head = `<header class="account-head"><span class="account-avatar large" aria-hidden="true">${escape(initials(account.name))}</span><div><h1>${escape(account.name)}</h1><p class="muted">${escape(account.email ?? account.username ?? '')}${since ? ` · On Rounds since ${since}` : ''}</p>${staffAt.length ? `<p class="account-badges">${staffAt.map(text => `<span class="badge">${text}</span>`).join('')}</p>` : ''}</div>${option('Done', 'close-account', '', { className: 'btn btn-small' })}</header>`;
+  if (account.owner) {
+    return `<section class="account-page">${head}<div class="account-card"><h2>Owner sign-in</h2><p>The owner username and password are set in the server’s settings (ROUNDS_OWNER_*), not here.</p>${option('Sign out other devices', 'sign-out-others', '', { className: 'btn' })}</div></section>`;
+  }
+  const settings = account.settings ?? {};
+  const tips = tipOptions.map(bps => `<label class="chip-choice"><input type="radio" name="defaultTipBps" value="${bps}"${settings.defaultTipBps === bps ? ' checked' : ''}><span>${bps ? `${bps / 100}%` : 'No tip'}</span></label>`).join('');
+  const pays = ['card', 'apple_pay', 'google_pay', 'venmo'].map(method => `<label class="pay-tile${method === 'venmo' ? ' is-off' : ''}"><input type="radio" name="payMethod" value="${method}"${settings.payMethod === method ? ' checked' : ''}${method === 'venmo' ? ' disabled' : ''}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${method === 'venmo' ? '<span class="pay-note">Soon</span>' : ''}</label>`).join('');
+  const bars = (state.bars ?? []).filter(bar => bar.onRounds).map(bar => `<option value="${escape(bar.id)}"${settings.homeVenue === bar.id ? ' selected' : ''}>${escape(bar.name)}</option>`).join('');
+  const provider = squareOn() ? 'Square sandbox — test cards only, no real money.' : 'Simulated payments — no card is asked for and no money moves.';
+  return `<section class="account-page">${head}
+    <form id="account-form" class="account-card stack">
+      <h2>Profile and ordering</h2>
+      <div class="field"><label for="account-name">Name on your rounds</label><input id="account-name" name="name" autocomplete="name" maxlength="60" required value="${escape(account.name)}"></div>
+      <fieldset class="field"><legend>Default tip</legend><div class="chip-row">${tips}</div><p class="field-hint">Starts every new round. You can change it at checkout.</p></fieldset>
+      <fieldset class="field"><legend>Preferred way to pay</legend><div class="pay-grid">${pays}</div><p class="field-hint">${provider} Rounds never sees or stores card numbers: they go into Square’s secure field at checkout.</p></fieldset>
+      <div class="field"><label for="account-bar">Your bar</label><select id="account-bar" name="homeVenue"><option value="">Ask me each time</option>${bars}</select><p class="field-hint">Opens first when you come back.</p></div>
+      <button class="btn btn-primary" type="submit"${state.busy ? ' disabled' : ''}>Save settings</button>
+    </form>
+    <form id="password-form" class="account-card stack">
+      <h2>Sign-in and security</h2>
+      <p class="muted">Signs in with ${ways.length ? ways.join(', ') : 'Google or Apple'}.</p>
+      ${account.hasPassword ? '<div class="field"><label for="current-password">Current password</label><input id="current-password" name="current" type="password" autocomplete="current-password" required></div>' : ''}
+      ${account.hasPassword || account.email ? `<div class="field"><label for="new-password">${account.hasPassword ? 'New password' : 'Add a password'}</label><input id="new-password" name="next" type="password" autocomplete="new-password" minlength="8" required><p class="field-hint">At least 8 characters. Other devices are signed out.</p></div>
+      <button class="btn" type="submit"${state.busy ? ' disabled' : ''}>${account.hasPassword ? 'Change password' : 'Add password'}</button>` : ''}
+      <div class="account-row"><div><strong>Lost a phone?</strong><p class="muted">Sign out everywhere except here.</p></div>${option('Sign out other devices', 'sign-out-others', '', { className: 'btn' })}</div>
+    </form>
+    <div class="account-card danger-zone"><h2>Delete account</h2><p class="muted">Removes your sign-in, settings and any staff access. Past orders stay in the bar’s records as receipts.</p>${option('Delete my account', 'delete-account', '', { className: 'btn btn-danger' })}</div>
+  </section>`;
+}
+
+async function accountCall(path, body, success) {
+  state.busy = true;
+  render();
+  try {
+    const result = await request(path, { method: 'POST', body, token: null });
+    if (result?.userId) { state.account = result; applyAccountSettings(); }
+    toast(typeof success === 'function' ? success(result) : success);
+    return result;
+  } catch (error) {
+    toast(error.message, 'warning');
+    return null;
+  } finally {
+    state.busy = false;
+    render();
+  }
 }
 
 function confirmedRejection(error) {
@@ -1385,7 +1609,7 @@ function confirmedRejection(error) {
     'invalid_request', 'invalid_items', 'invalid_quantity', 'invalid_modifier',
     'invalid_tip', 'invalid_customer_name', 'invalid_operation_key', 'venue_paused',
     'item_unavailable', 'intake_capacity', 'price_changed', 'nothing_to_charge', 'order_too_large', 'too_many_waiting_orders', 'stale_version', 'invalid_version',
-    'invalid_refund', 'refund_exceeds_balance', 'refund_blocked', 'refund_pending',
+    'invalid_refund', 'refund_exceeds_balance', 'refund_blocked', 'refund_pending', 'invalid_payment', 'payment_required',
   ]).has(error.code);
 }
 
@@ -1460,7 +1684,7 @@ function orderDialog(order, action) {
     const scanToken = state.scanToken;
     const unavailable = claim ? [...new Set(order.items.filter(line => state.menu.find(item => item.id === line.itemId)?.available === false).map(line => line.name))] : [];
     const warning = unavailable.length ? `<p class="inline-warning">Marked unavailable on the menu: ${unavailable.map(escape).join(', ')}. Confirm you can make it before claiming.</p>` : '';
-    openDialog(claim ? 'Check eligibility & claim' : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label><p class="fine-print">${claim ? 'Claiming attempts a simulated capture. Prepare the order after the capture is confirmed.' : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary">${claim ? 'Claim & capture demo payment' : 'Mark handed off'}</button></form>`, form => {
+    openDialog(claim ? 'Check eligibility & claim' : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label><p class="fine-print">${claim ? `Claiming ${squareOn() ? 'captures the guest’s held payment (Square sandbox)' : 'attempts a simulated capture'}. Prepare the order after the capture is confirmed.` : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary">${claim ? (squareOn() ? 'Claim & capture payment' : 'Claim & capture demo payment') : 'Mark handed off'}</button></form>`, form => {
       dialog.close();
       return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? claimOutcome(result) : 'Handoff recorded.');
     });
@@ -1803,6 +2027,13 @@ const actionHandlers = {
   category: category => { state.category = category; render(); },
   add: addItem,
   'sign-out': signOut,
+  'open-account': () => { state.accountPage = !state.accountPage; render(); window.scrollTo({ top: 0 }); },
+  'close-account': () => { state.accountPage = false; render(); },
+  'sign-out-others': () => accountCall('/account/sign-out-others', {}, result => result.ended === 1 ? 'Signed out of 1 other device.' : `Signed out of ${result.ended} other devices.`),
+  'delete-account': () => openDialog('Delete your account?', `<form class="stack"><p>This removes your sign-in, settings and any staff access. It cannot be undone.</p>${state.account?.hasPassword ? '<div class="field"><label for="delete-password">Your password</label><input id="delete-password" name="password" type="password" autocomplete="current-password" required></div>' : ''}<div class="field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" autocomplete="off" autocapitalize="characters" required pattern="DELETE"></div><button class="btn btn-danger wide">Delete my account</button></form>`, async form => {
+    const done = await accountCall('/account/delete', { password: String(form.get('password') ?? ''), confirm: String(form.get('confirm') ?? '') }, 'Your account was deleted.');
+    if (done) { dialog.close(); state.accountPage = false; state.account = null; showSignIn(); }
+  }),
   'pick-bar': pickBar,
   'change-bar': () => { state.pickBar = true; state.barSearch = ''; render(); },
   'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
@@ -1940,6 +2171,22 @@ document.addEventListener('keydown', event => {
 document.addEventListener('submit', event => {
   if (event.target.id === 'sign-in-form') { event.preventDefault(); if (!state.busy) signIn(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
+  if (event.target.id === 'account-form') {
+    event.preventDefault();
+    if (state.busy) return;
+    const form = new FormData(event.target);
+    const tip = form.get('defaultTipBps');
+    accountCall('/account/settings', { name: String(form.get('name') ?? ''), ...(tip !== null ? { defaultTipBps: Number(tip) } : {}),
+      payMethod: form.get('payMethod') || null, homeVenue: form.get('homeVenue') || null }, 'Settings saved.');
+    return;
+  }
+  if (event.target.id === 'password-form') {
+    event.preventDefault();
+    if (state.busy) return;
+    const form = new FormData(event.target);
+    accountCall('/account/password', { current: String(form.get('current') ?? ''), next: String(form.get('next') ?? '') }, 'Password saved. Other devices were signed out.');
+    return;
+  }
   if (event.target.id === 'grant-form') {
     event.preventDefault();
     const fields = new FormData(event.target);

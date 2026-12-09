@@ -12,6 +12,16 @@ export class SimulatorRetry extends Error {
 
 export class ProviderSimulator {
   #db;
+  // True when payments go to a real provider (Square sandbox): this simulator then holds no payment records, so its stand-in
+  // POS cannot cross-check the capture or refund itself. Rounds still sends a POS sale only after a confirmed capture.
+  paymentsElsewhere = false;
+
+  // The stand-in POS tables point at this simulator's own capture and refund records, which do not exist when Square takes
+  // the payments; their foreign keys are relaxed for this connection only, in that mode only.
+  usePaymentsElsewhere() {
+    this.paymentsElsewhere = true;
+    this.#db.exec('PRAGMA foreign_keys = OFF');
+  }
 
   constructor(path) {
     this.#db = connect(path);
@@ -157,8 +167,8 @@ export class ProviderSimulator {
     const blocked = (reason) => ({ state: 'declined', reason });
     if (kind === 'pos_sale') {
       const capture = this.lookup(captureKey);
-      if (current || revision !== 1 || capture?.kind !== 'capture' || capture.result.state !== 'confirmed' ||
-        capture.orderId !== orderId || capture.venueId !== venueId || capture.result.amount !== total) {
+      if (current || revision !== 1 || (!this.paymentsElsewhere && (capture?.kind !== 'capture' || capture.result.state !== 'confirmed' ||
+        capture.orderId !== orderId || capture.venueId !== venueId || capture.result.amount !== total))) {
         return blocked('invalid_pos_sale');
       }
       const id = `sim-pos-${randomUUID()}`;
@@ -169,8 +179,8 @@ export class ProviderSimulator {
     if (!current || revision !== current.revision + 1) return blocked('invalid_pos_revision');
     if (kind === 'pos_refund') {
       const refund = this.lookup(refundKey);
-      if (refund?.kind !== 'refund' || refund.result.state !== 'confirmed' || refund.orderId !== orderId ||
-        refund.venueId !== venueId || refund.result.amount !== amount) return blocked('invalid_pos_refund');
+      if (!this.paymentsElsewhere && (refund?.kind !== 'refund' || refund.result.state !== 'confirmed' || refund.orderId !== orderId ||
+        refund.venueId !== venueId || refund.result.amount !== amount)) return blocked('invalid_pos_refund');
       this.#db.prepare('INSERT INTO pos_refunds(refund_key, pos_id) VALUES (?, ?)').run(refundKey, current.id);
       this.#db.prepare('UPDATE pos_orders SET revision = ?, refunded = refunded + ? WHERE id = ?').run(revision, amount, current.id);
     } else {

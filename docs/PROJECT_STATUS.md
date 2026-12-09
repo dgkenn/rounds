@@ -6,12 +6,41 @@
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 150 tests: 150 pass, 0 fail |
-| `npm run test:browser` | 49 tests: 49 pass in a single run |
+| `npm test` | 163 tests: 163 pass, 0 fail |
+| `npm run test:browser` | 54 tests: 54 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 
-## Hosting on Render, durable storage and accounts (this revision)
+## Payments, account settings and the bar directory (this revision)
+
+- **Square sandbox behind the payment port.** `src/payments/square-provider.mjs` implements `execute`/`lookup` against `connect.squareupsandbox.com`, on when the three `SQUARE_SANDBOX_*` settings are present.
+  - Each operation key is Square's idempotency key.
+  - `lookup` reads Square's own record of the payment or refund, and accepts it only for this order, location, amount and currency.
+  - Network errors, 5xx, 429, 401/403, a key Square says was reused with other details, and a refund still `PENDING` all stay unknown and blocked.
+  - The domain now passes the operation kind to `lookup`.
+- **Checkout.**
+  - Checkout takes `payment: { method, sourceId }`. With Square on, a round without a token is refused (`payment_required`).
+  - The token goes into the authorization's stored parameters, not the checkout snapshot, so a retry reuses the original authorization.
+  - The page loads Square's Web Payments SDK only when Square is on. The content-security policy then allows Square, Google Pay and Cardinal, and otherwise blocks all outside scripts and frames.
+- **Pay with picker.**
+  - Card goes into Square's secure field. Apple Pay and Google Pay are greyed out when the device cannot use them.
+  - Venmo shows "Soon". Square does not offer it; it needs PayPal / Braintree.
+  - In simulation the picker shows "Demo payment" and the other methods greyed out.
+- **Account page** (click your name):
+  - name, default tip, preferred payment method and home bar
+  - change or add a password, which signs out other devices
+  - sign out other devices
+  - delete account
+- **21+.** Email sign-ups confirm they are 21 or older. Google and Apple accounts confirm it once, before their first round.
+- **Reconciliation with Square.** The simulator holds no payment records, so the payment cross-checks are skipped and a `provider_not_reconciled` warning is shown. The stand-in POS accepts a sale without its own capture record. Rounds still sends a POS sale only after a confirmed capture.
+- **Tests.**
+  - 10 unit tests in `test/square-provider.test.mjs`, using an in-memory Square: hold and capture, decline, lost response then the same key, outage during capture, void, pending refund, record mismatch, reused key, and server options and CSP.
+  - 2 HTTP tests for settings and payment options.
+  - 3 browser tests: settings and the pay picker, and the Square card and Google Pay with a stubbed SDK.
+  - Mutation checks: disabling the record check and the reused-key guard each failed a test.
+- **Not verified.** Square's real sandbox was not called from here: there are no keys in this container. Apple Pay needs domain registration.
+
+## Hosting on Render, durable storage and accounts (earlier this session)
 
 - **Render deploy fixed.** The Render service builds from Docker, and the repo had no `Dockerfile`, so every build failed. The image now runs the server with runtime dependencies only. Verified live at https://roundsdrinks.onrender.com.
 - **Storage across restarts.** Litestream streams the four SQLite files to an S3-compatible bucket (Cloudflare R2 free tier) and restores them at start. Inactive until the `LITESTREAM_*` variables are set on Render. Not yet exercised against a real bucket.

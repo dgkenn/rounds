@@ -140,8 +140,17 @@ function checkoutDetails(request) {
   // The total the guest reviewed, if the client sends it: a price or tax change in between refuses the order instead of charging a surprise.
   const { expectedTotal } = request;
   requireCondition(expectedTotal === undefined || (Number.isSafeInteger(expectedTotal) && expectedTotal >= 0), 422, 'invalid_request', 'The reviewed total is invalid.');
-  return { idempotencyKey, selections, customerName: customerName.trim() || 'Guest', firstName: firstName.trim(), lastName: lastName.trim(), tipBps, expectedTotal };
+  // How the guest pays: a one-time token from the provider's own secure field (Square Web Payments SDK). Never card data.
+  const { payment } = request;
+  requireCondition(payment === undefined || (payment && typeof payment === 'object' && !Array.isArray(payment)
+    && paymentMethods.includes(payment.method)
+    && (payment.sourceId === undefined || (typeof payment.sourceId === 'string' && /^[A-Za-z0-9:_.-]{1,512}$/.test(payment.sourceId)))),
+  422, 'invalid_payment', 'Choose a payment method and try again.');
+  return { idempotencyKey, selections, customerName: customerName.trim() || 'Guest', firstName: firstName.trim(), lastName: lastName.trim(), tipBps, expectedTotal,
+    payment: payment && { method: payment.method, ...(payment.sourceId ? { sourceId: payment.sourceId } : {}) } };
 }
+
+export const paymentMethods = ['card', 'apple_pay', 'google_pay', 'simulated'];
 
 function priceCheckout(selections, tipBps, lookup, taxBps) {
   const lines = selections.flatMap(({ itemId, quantity, modifier }) => {
@@ -207,6 +216,7 @@ export class RoundsService {
     try {
       this.simulator = new ProviderSimulator(providerPath);
       this.payments = payments(this.simulator);
+      if (this.payments.kind !== 'simulator') this.simulator.usePaymentsElsewhere();
     } catch (error) {
       this.simulator?.close();
       this.#db.close();
@@ -552,7 +562,7 @@ export class RoundsService {
 
   async checkout(actor, request) {
     requireActor(actor, this.#staff, 'customer');
-    const { idempotencyKey, selections, customerName, firstName, lastName, tipBps, expectedTotal } = checkoutDetails(request);
+    const { idempotencyKey, selections, customerName, firstName, lastName, tipBps, expectedTotal, payment } = checkoutDetails(request);
     const requestSnapshot = JSON.stringify({ selections, customerName, tipBps, ...(firstName || lastName ? { firstName, lastName } : {}),
       ...(expectedTotal === undefined ? {} : { expectedTotal }) });
     const { id, key } = transaction(this.#db, () => {
@@ -562,6 +572,10 @@ export class RoundsService {
         requireCondition(existing.checkout_request === requestSnapshot, 409, 'idempotency_conflict', 'This checkout key belongs to a different round.');
         return { id: existing.id, key: this.#db.prepare(`SELECT key FROM payment_operations WHERE order_id = ? AND kind = 'authorize'`).get(existing.id).key };
       }
+      // A real provider needs the guest's one-time payment token; the simulator needs none. Checked only for a new round:
+      // a retry of an existing one reuses its original authorization and parameters.
+      requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
+        'Add a card, Apple Pay or Google Pay to place this round.');
       const config = this.config(actor.venueId);
       requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
       // One guest cannot hold every pickup word: a few unclaimed rounds at a time.
@@ -592,7 +606,8 @@ export class RoundsService {
         external_item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       lines.forEach((line, index) => insertLine.run(randomUUID(), id, index, line.id, line.name, line.price, line.prepSeconds, line.modifier,
         line.externalId ?? null));
-      const key = this.#newPayment(this.#order(id), 'authorize', { expiresAt });
+      const key = this.#newPayment(this.#order(id), 'authorize', { expiresAt,
+        ...(payment ? { method: payment.method } : {}), ...(this.payments.requiresSource ? { sourceId: payment.sourceId } : {}) });
       this.#event(actor.venueId, id, 'authorization_requested', actor.id, 1, { total: money.total });
       return { id, key };
     });
@@ -874,11 +889,11 @@ export class RoundsService {
     const params = JSON.parse(op.params);
     let evidence;
     try {
-      evidence = await this.payments.lookup(key, params);
+      evidence = await this.payments.lookup(key, params, op.kind);
       if (!evidence) {
         await this.payments.execute(key, op.kind, params, extras);
         // Read the provider's committed record independently of the command response.
-        evidence = await this.payments.lookup(key, params);
+        evidence = await this.payments.lookup(key, params, op.kind);
       }
     } catch (error) {
       // Anything the adapter did not expect is an unknown outcome too: kept blocked and visible, retried with the same key,
@@ -1323,6 +1338,10 @@ export class RoundsService {
     const operationByKey = new Map(operations.map((op) => [op.key, op]));
     const outboxByKey = new Map(outbox.map((op) => [op.key, op]));
     const effects = this.simulator.effects(venueId);
+    // With a real provider (Square sandbox) the simulator holds no payment records, so only the local journal, ledger and POS
+    // checks apply here; the payments are checked against Square's own dashboard for now.
+    const simulatedPayments = this.payments.kind === 'simulator';
+    if (!simulatedPayments) finding('warning', 'provider_not_reconciled', `${this.payments.label}: payments are not compared with the provider’s records here yet.`);
     const evidenceByKey = new Map(effects.map((effect) => [effect.key, effect]));
     const ledgerByKey = new Map();
     for (const posting of ledger) {
@@ -1345,11 +1364,11 @@ export class RoundsService {
     for (const op of operations) {
       const evidence = evidenceByKey.get(op.key)?.result;
       const params = JSON.parse(op.params);
-      if (op.state === 'succeeded' && (evidence?.state !== 'confirmed' || evidence.amount !== params.amount ||
+      if (simulatedPayments && op.state === 'succeeded' && (evidence?.state !== 'confirmed' || evidence.amount !== params.amount ||
         evidence.currency !== params.currency || evidence.providerId !== orderById.get(op.order_id).provider_id)) {
         finding('error', 'payment_evidence_mismatch', 'A confirmed payment operation lacks matching independent evidence.', op.order_id);
       }
-      if (op.state === 'failed' && evidence?.state !== 'declined') {
+      if (simulatedPayments && op.state === 'failed' && evidence?.state !== 'declined') {
         finding('error', 'missing_decline_evidence', 'A declined payment operation lacks corresponding simulator evidence.', op.order_id);
       }
       if (['pending', 'unknown'].includes(op.state)) {
@@ -1370,7 +1389,7 @@ export class RoundsService {
       }
     }
 
-    const paymentByOrder = new Map(this.simulator.payments(venueId).map((payment) => [payment.order_id, payment]));
+    const paymentByOrder = new Map((simulatedPayments ? this.simulator.payments(venueId) : []).map((payment) => [payment.order_id, payment]));
     const overdueBefore = addDays(businessDate(Date.now(), this.config(venueId)), -1);
     const coveredSales = new Set(this.#db.prepare(`SELECT members.ref FROM closeout_members AS members
       JOIN closeouts ON closeouts.id = members.closeout_id WHERE members.venue_id = ? AND members.kind = 'sale'
@@ -1395,7 +1414,7 @@ export class RoundsService {
     for (const order of orders) {
       const money = JSON.parse(order.money);
       const payment = paymentByOrder.get(order.id);
-      if (order.provider_id && (!payment || payment.id !== order.provider_id || payment.amount !== money.total || payment.currency !== order.currency)) {
+      if (simulatedPayments && order.provider_id && (!payment || payment.id !== order.provider_id || payment.amount !== money.total || payment.currency !== order.currency)) {
         finding('error', 'payment_record_mismatch', 'The simulator payment record differs from the order snapshot.', order.id);
       }
       if (payment && ((order.payment_state === 'authorization_confirmed' && payment.state !== 'authorized') ||
@@ -1406,7 +1425,7 @@ export class RoundsService {
         finding('error', 'void_failed', 'The provider declined the void. The release of this hold requires review.', order.id);
       }
       if (confirmedCapture.has(order.id) !== capturedPayments.has(order.payment_state) ||
-        (confirmedCapture.has(order.id) && (payment?.state !== 'captured' || (order.pos_route !== 'toast_closeout' && !posSales.has(order.id)))) ||
+        (confirmedCapture.has(order.id) && ((simulatedPayments && payment?.state !== 'captured') || (order.pos_route !== 'toast_closeout' && !posSales.has(order.id)))) ||
         (payment?.state === 'captured' && !confirmedCapture.has(order.id) && !pendingCapture.has(order.id))) {
         finding('error', 'capture_state_mismatch', 'Capture, payment state and POS intent do not agree.', order.id);
       }

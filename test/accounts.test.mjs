@@ -32,7 +32,7 @@ async function setup(t, options = {}) {
   const ownerCookie = cookieOf(await call('/api/login', { body: { username: owner.username, password: owner.password } }));
   const session = async (cookie, role, extra = {}) => call('/api/session', { cookie, body: { role, ...extra } });
   const signUp = async (email, name = 'Ada Okafor') => {
-    const result = await call('/api/signup', { body: { email, password: guestPassword, name } });
+    const result = await call('/api/signup', { body: { email, password: guestPassword, name, adult: true } });
     assert.equal(result.status, 200, JSON.stringify(result.body));
     return cookieOf(result);
   };
@@ -58,12 +58,12 @@ test('guests sign up with email, sign in again by email, and cannot reuse an ema
   assert.equal(account.email, 'ada@example.com');
   assert.equal(account.owner, false);
   assert.deepEqual(account.roles, {});
-  const again = await call('/api/signup', { body: { email: 'ada@example.com', password: guestPassword, name: 'Someone' } });
+  const again = await call('/api/signup', { body: { email: 'ada@example.com', password: guestPassword, name: 'Someone', adult: true } });
   assert.equal(again.status, 409);
   assert.equal(again.body.error.code, 'EMAIL_TAKEN');
-  assert.equal((await call('/api/signup', { body: { email: 'new@example.com', password: 'short', name: 'Bo' } })).body.error.code, 'WEAK_PASSWORD');
-  assert.equal((await call('/api/signup', { body: { email: 'not an email', password: guestPassword, name: 'Bo' } })).body.error.code, 'INVALID_EMAIL');
-  assert.equal((await call('/api/signup', { body: { email: 'bo@example.com', password: guestPassword, name: '   ' } })).body.error.code, 'NAME_REQUIRED');
+  assert.equal((await call('/api/signup', { body: { email: 'new@example.com', password: 'short', name: 'Bo', adult: true } })).body.error.code, 'WEAK_PASSWORD');
+  assert.equal((await call('/api/signup', { body: { email: 'not an email', password: guestPassword, name: 'Bo', adult: true } })).body.error.code, 'INVALID_EMAIL');
+  assert.equal((await call('/api/signup', { body: { email: 'bo@example.com', password: guestPassword, name: '   ', adult: true } })).body.error.code, 'NAME_REQUIRED');
   const signIn = await call('/api/login', { body: { username: ' ADA@example.com ', password: guestPassword } });
   assert.equal(signIn.status, 200);
   assert.ok(cookieOf(signIn));
@@ -311,4 +311,56 @@ test('the bar directory is public, puts bars on Rounds first, and the owner can 
   assert.equal((await session(cookie, 'manager')).status, 201);
   const guest = (await session(cookie, 'customer')).body.data;
   assert.equal((await call('/api/staff/grant', { cookie, token: guest.token, body: { email: 'kim@example.com', role: 'manager' } })).body.error.code, 'OWNER_REQUIRED');
+});
+
+test('sign-up needs the 21+ confirmation; settings change only checked fields; passwords, other devices and deletion', async (t) => {
+  const { call, cookieOf, ownerCookie, signUp } = await setup(t);
+  const underage = await call('/api/signup', { body: { email: 'kid@example.com', password: guestPassword, name: 'Kid' } });
+  assert.equal(underage.body.error.code, 'AGE_REQUIRED');
+  const cookie = await signUp('sam@example.com', 'Sam Lee');
+  const fresh = (await call('/api/account', { cookie })).body.data;
+  assert.equal(fresh.adultConfirmed, true);
+  assert.deepEqual(fresh.settings, { defaultTipBps: 2000, payMethod: null, homeVenue: null });
+  assert.equal(fresh.hasPassword, true);
+
+  const saved = await call('/api/account/settings', { cookie, body: { name: '  Sam  Q. Lee ', defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'small-victories', email: 'evil@example.com' } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.data.name, 'Sam Q. Lee');
+  assert.equal(saved.body.data.email, 'sam@example.com', 'email is not a setting');
+  assert.deepEqual(saved.body.data.settings, { defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'small-victories' });
+  for (const [body, codeName] of [[{ defaultTipBps: 1234 }, 'INVALID_TIP'], [{ payMethod: 'venmo' }, 'INVALID_PAYMENT'],
+    [{ homeVenue: 'bell-in-hand' }, 'INVALID_VENUE'], [{ name: '' }, 'NAME_REQUIRED']]) {
+    assert.equal((await call('/api/account/settings', { cookie, body })).body.error.code, codeName);
+  }
+  assert.equal((await call('/api/account/settings', { cookie: ownerCookie, body: { name: 'X' } })).body.error.code, 'OWNER_SETTINGS');
+
+  // A second device, then a password change: the old password stops, the other device is signed out, this one stays.
+  const phone = cookieOf(await call('/api/login', { body: { username: 'sam@example.com', password: guestPassword } }));
+  assert.equal((await call('/api/account/password', { cookie, body: { current: 'not it at all', next: 'brand new pass 1' } })).body.error.code, 'WRONG_PASSWORD');
+  assert.equal((await call('/api/account/password', { cookie, body: { current: guestPassword, next: 'brand new pass 1' } })).status, 200);
+  assert.equal((await call('/api/account', { cookie: phone })).status, 401);
+  assert.equal((await call('/api/account', { cookie })).status, 200);
+  assert.equal((await call('/api/login', { body: { username: 'sam@example.com', password: guestPassword } })).status, 401);
+
+  const laptop = cookieOf(await call('/api/login', { body: { username: 'sam@example.com', password: 'brand new pass 1' } }));
+  assert.equal((await call('/api/account/sign-out-others', { cookie, body: {} })).body.data.ended, 1);
+  assert.equal((await call('/api/account', { cookie: laptop })).status, 401);
+
+  assert.equal((await call('/api/account/delete', { cookie, body: { password: 'brand new pass 1' } })).body.error.code, 'CONFIRM_DELETE');
+  assert.equal((await call('/api/account/delete', { cookie, body: { password: 'wrong', confirm: 'DELETE' } })).body.error.code, 'WRONG_PASSWORD');
+  assert.equal((await call('/api/account/delete', { cookie, body: { password: 'brand new pass 1', confirm: 'DELETE' } })).status, 200);
+  assert.equal((await call('/api/account', { cookie })).status, 401);
+  assert.equal((await call('/api/login', { body: { username: 'sam@example.com', password: 'brand new pass 1' } })).status, 401);
+  // The email is free again.
+  assert.ok(await signUp('sam@example.com', 'Sam Again'));
+});
+
+test('payment options say which provider is on; the simulator needs no card and its page loads no outside scripts', async (t) => {
+  const { call } = await setup(t);
+  const options = await call('/api/payment-options');
+  assert.deepEqual(options.body.data.methods, ['simulated']);
+  assert.equal(options.body.data.provider, 'simulator');
+  const page = await fetch(new URL('/', (await setup(t)).url));
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self';/);
+  assert.match(page.headers.get('content-security-policy'), /frame-src 'none'/);
 });

@@ -8,6 +8,7 @@ import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
 import { Identity, ownerId, rememberSeconds } from './identity.mjs';
 import { barDirectory } from './bars.mjs';
+import { SquarePayments, squareSettings } from './payments/square-provider.mjs';
 import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
 import { businessDate } from './bridge/business-date.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
@@ -89,7 +90,7 @@ async function formOf(req) {
 // With the owner sign-in on, guests and staff have accounts too (identity.mjs): guests sign up with email, Google or Apple,
 // and staff join through the owner's invite links. oauth: { google, apple } settings (oauth.mjs), plus fetchImpl for tests.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
-  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null } } = {}) {
+  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
     throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
@@ -102,7 +103,20 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
   const identity = owner ? new Identity(sessions.db, { owner, venues }) : null;
   const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black, bigTip,
-    ...(identity && { staff: identity }) });
+    ...(identity && { staff: identity }),
+    // Square sandbox (test cards only) when its three settings are present; otherwise the labelled simulator.
+    ...(square && { payments: () => new SquarePayments({ ...square, journalPath: resolve(dataDir, 'square-journal.sqlite') }) }) });
+  const paymentOptions = square
+    ? { provider: 'square_sandbox', label: service.payments.label, applicationId: square.applicationId, locationId: square.locationId,
+      sdk: 'https://sandbox.web.squarecdn.com/v1/square.js', methods: ['card', 'apple_pay', 'google_pay'] }
+    : { provider: 'simulator', label: service.payments.label, methods: ['simulated'] };
+  // Square's secure card field and wallets load from Square, Google Pay and Cardinal (3-D Secure); allowed only when Square is on.
+  const squareCsp = square ? {
+    script: ' https://sandbox.web.squarecdn.com https://*.squarecdn.com https://js.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com',
+    connect: ' https://pci-connect.squareupsandbox.com https://*.squarecdn.com https://*.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com https://o160250.ingest.sentry.io',
+    frame: ' https://*.squarecdn.com https://*.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com',
+    style: ' https://*.squarecdn.com', font: ' https://*.squarecdn.com', img: ' https:',
+  } : { script: '', connect: '', frame: '', style: '', font: '', img: '' };
   const providers = identity ? Object.fromEntries([
     oauth.google && ['google', googleProvider(oauth.google, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
     oauth.apple && ['apple', appleProvider(oauth.apple, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
@@ -135,7 +149,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'${squareCsp.script}; style-src 'self' 'unsafe-inline'${squareCsp.style}; img-src 'self' blob: data:${squareCsp.img}; connect-src 'self'${squareCsp.connect}; font-src 'self'${squareCsp.font}; frame-src ${squareCsp.frame ? squareCsp.frame.trim() : "'none'"}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     res.setHeader('Cache-Control', 'no-store');
     const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
     try {
@@ -181,6 +195,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'GET' && path === '/api/sign-in-options') {
           return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), venues } });
         }
+        if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: paymentOptions });
         // The bar picker, before sign-in: bars on Rounds first, the rest greyed out.
         if (req.method === 'GET' && path === '/api/bars') return json(200, { data: barDirectory() });
         if (req.method === 'POST' && path === '/api/login') {
@@ -200,7 +215,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const body = await bodyOf(req);
           if (signUps.locked(address)) { res.setHeader('Retry-After', '3600'); throw fail(429, 'SIGN_UP_LOCKED', 'Too many new accounts from this network. Try again later.'); }
           signUps.fail(address);
-          const userId = await identity.signUp({ email: body.email, password: body.password, name: body.name });
+          const userId = await identity.signUp({ email: body.email, password: body.password, name: body.name, adult: body.adult });
           return signedInAs(userId, body.remember === true);
         }
         if (req.method === 'POST' && path === '/api/logout') {
@@ -212,6 +227,33 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (identity && !signedIn) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to use Rounds.');
         if (req.method === 'GET' && path === '/api/account') {
           return json(200, { data: identity ? { ...identity.profile(signedIn), required: true } : { username: null, required: false } });
+        }
+        // Account settings. Password checks count toward the same lockout as sign-in.
+        if (req.method === 'POST' && path.startsWith('/api/account/')) {
+          if (!identity) throw fail(404, 'NOT_FOUND', 'Accounts are not set up on this server.');
+          const body = await bodyOf(req);
+          const action = path.slice('/api/account/'.length);
+          const profile = () => ({ ...identity.profile(signedIn), required: true });
+          const checked = async (work) => {
+            if (addressFailures.locked(address) || accountFailures.locked(signedIn)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+            try { return await work(); } catch (error) {
+              if (error.code === 'WRONG_PASSWORD') { addressFailures.fail(address); accountFailures.fail(signedIn); }
+              throw error;
+            }
+          };
+          if (action === 'settings') { identity.updateSettings(signedIn, body); return json(200, { data: profile() }); }
+          if (action === 'confirm-age') { identity.confirmAdult(signedIn); return json(200, { data: profile() }); }
+          if (action === 'password') {
+            await checked(() => identity.setPassword(signedIn, { current: body.current, next: body.next }, accountToken));
+            return json(200, { data: profile() });
+          }
+          if (action === 'sign-out-others') return json(200, { data: { ended: identity.endOtherSessions(signedIn, accountToken) } });
+          if (action === 'delete') {
+            await checked(() => identity.deleteAccount(signedIn, { password: body.password, confirm: body.confirm }));
+            res.setHeader('Set-Cookie', accountCookie('', null));
+            return json(200, { data: { username: null, required: true } });
+          }
+          throw fail(404, 'NOT_FOUND', 'Unknown account action.');
         }
         if (req.method === 'POST' && path === '/api/invites/accept') {
           if (!identity) throw fail(404, 'NOT_FOUND', 'Invites are not set up on this server.');
@@ -412,14 +454,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const publicHost = process.env.ROUNDS_PUBLIC_HOST ?? process.env.RENDER_EXTERNAL_HOSTNAME ?? null;
   // Google and Apple sign-in need an https address to send guests back to, so they are offered only on the public host.
   const oauth = publicHost ? oauthSettings() : { google: null, apple: null };
+  // Square sandbox: SQUARE_SANDBOX_ACCESS_TOKEN, SQUARE_SANDBOX_LOCATION_ID and SQUARE_SANDBOX_APPLICATION_ID. Test cards only.
+  const square = squareSettings();
   const app = await createApplication({ mode: process.env.ROUNDS_MODE ?? 'simulation', host: publicHost ? '0.0.0.0' : process.env.HOST ?? '127.0.0.1',
-    owner, publicHost, oauth, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
+    owner, publicHost, oauth, square, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
     // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
     black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null,
     // Demo only: ROUNDS_BIG_TIP=demo flags tips of 25% or more to the guest and the bartender.
     bigTip: process.env.ROUNDS_BIG_TIP === 'demo' ? { minTipBps: 2500 } : null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
-  console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\nLOCAL SIMULATION — no real payments. Press Ctrl+C to stop.`);
+  console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
   if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);
   console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');
   let closing = false;

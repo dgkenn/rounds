@@ -44,6 +44,11 @@ test('a guest from the bar QR signs up with email and sees only the guest app', 
   await page.getByLabel('Your name').fill('Ada Okafor');
   await page.getByLabel('Password').fill('guest password 9');
   await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('alert')).toContainText('21 or older');
+  await page.getByLabel('Your name').fill('Ada Okafor');
+  await page.getByLabel('Password').fill('guest password 9');
+  await page.getByLabel('I’m 21 or older', { exact: false }).check();
+  await page.getByRole('button', { name: 'Create account' }).click();
 
   await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Customer', exact: true })).toBeVisible();
@@ -88,6 +93,7 @@ test('the owner invites a bartender by link; the bartender joins with their own 
   await samPage.getByLabel('Your name').fill('Sam Reyes');
   await samPage.getByLabel('Email').fill('sam@example.com');
   await samPage.getByLabel('Password').fill('sam password 77');
+  await samPage.getByLabel('I’m 21 or older', { exact: false }).check();
   await samPage.getByRole('button', { name: 'Create account' }).click();
   await expect(samPage.getByText('You joined Small Victories as a bartender.')).toBeVisible();
   await expect(samPage.getByRole('heading', { name: 'Sam Reyes’s queue' })).toBeVisible();
@@ -139,6 +145,7 @@ test('a staff member who made their own account is added by the owner by email',
   await kim.getByLabel('Your name').fill('Kim Park');
   await kim.getByLabel('Email').fill('kim@example.com');
   await kim.getByLabel('Password').fill('kim password 88');
+  await kim.getByLabel('I’m 21 or older', { exact: false }).check();
   await kim.getByRole('button', { name: 'Create account' }).click();
   await expect(kim.getByRole('button', { name: 'Bartender', exact: true })).toHaveCount(0);
 
@@ -158,4 +165,50 @@ test('a staff member who made their own account is added by the owner by email',
   await expect(ownerPage.getByText('kim@example.com was added to the staff.')).toBeVisible();
   await kim.reload();
   await expect(kim.getByRole('button', { name: 'Manager', exact: true })).toBeVisible();
+});
+
+test('a guest edits settings: the default tip starts the next round, the bar is remembered, and checkout shows how to pay', async ({ browser }) => {
+  const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`${address}/?venue=small-victories`);
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  await page.getByLabel('Your name').fill('Lee Chen');
+  await page.getByLabel('Email').fill('lee@example.com');
+  await page.getByLabel('Password').fill('lee password 55');
+  await page.getByLabel('I’m 21 or older', { exact: false }).check();
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Account settings for Lee Chen' }).click();
+  await expect(page.getByRole('heading', { name: 'Lee Chen' })).toBeVisible();
+  await page.getByLabel('Name on your rounds').fill('Lee C.');
+  await page.getByRole('radio', { name: '25%' }).check();
+  await page.getByRole('radio', { name: 'Apple Pay' }).check();
+  await expect(page.locator('input[name="payMethod"][value="venmo"]')).toBeDisabled();
+  await page.getByLabel('Your bar').selectOption('small-victories');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('Settings saved.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Lee C.' })).toBeVisible();
+  expect(await noSideScroll(page)).toBe(true);
+  await page.screenshot({ path: 'test-results/account-settings.png', fullPage: true });
+
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await expect(page.getByRole('button', { name: '25%' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  await expect(page.getByRole('group', { name: 'Pay with' })).toBeVisible();
+  await expect(page.locator('input[name="method"][value="simulated"]')).toBeChecked();
+  for (const method of ['card', 'apple_pay', 'google_pay', 'venmo']) await expect(page.locator(`input[name="method"][value="${method}"]`)).toBeDisabled();
+  await page.screenshot({ path: 'test-results/pay-with.png' });
+  await page.getByRole('button', { name: 'Authorize demo order' }).click();
+  await expect(page.getByText(/authoriz/i).first()).toBeVisible();
+
+  // The remembered bar opens first after signing out and back in, without the picker.
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.goto(address);
+  await page.getByLabel('Email or username').fill('lee@example.com');
+  await page.getByLabel('Password').fill('lee password 55');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByText('Small Victories', { exact: false }).first()).toBeVisible();
+  expect(errors).toEqual([]);
 });

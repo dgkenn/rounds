@@ -496,7 +496,7 @@ dialog.qr-dialog { background: #fff; color: #1D1815; width: min(100vw, 560px); m
 .sign-in-switch { margin: 18px 0 0; text-align: center; color: var(--muted); }
 .link-button { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .field-hint { margin: 6px 0 0; color: var(--muted); font-size: .85rem; }
-.account-name { margin-right: 8px; color: var(--muted); font-size: .9rem; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }
+.account-name { color: var(--text); font-size: .9rem; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }
 .invite-form { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: end; }
 .invite-link { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--grain-strong); border-radius: var(--r-control); }
 .invite-link input { width: 100%; }
@@ -535,3 +535,51 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #4A361C; 
 .bar-option.is-off { opacity: .45; filter: grayscale(1); cursor: not-allowed; }
 .bar-later { font-size: .8rem; color: var(--muted); }
 .venue-change { margin-left: 6px; font-size: .85rem; color: var(--muted); }
+
+/* Account button in the header: initials badge plus name. */
+.account-button { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 12px 4px 4px; border: 1px solid var(--grain-strong); border-radius: 999px; background: var(--bartop); color: var(--text); cursor: pointer; font: inherit; }
+.account-button:hover, .account-button:focus-visible, .account-button.current { border-color: var(--amber); background: var(--amber-wash); }
+.account-avatar { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--amber); color: var(--amber-ink); font-weight: 700; font-size: .8rem; letter-spacing: .02em; flex: none; }
+.account-avatar.large { width: 64px; height: 64px; font-size: 1.4rem; font-family: var(--display); }
+@media (max-width: 600px) { .account-button { padding-right: 4px; } }
+
+/* Account settings page */
+.account-page { max-width: 720px; margin: 0 auto; display: grid; gap: 16px; }
+.account-head { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; padding: 8px 0 4px; }
+.account-head h1 { margin: 0; font-family: var(--display); font-size: clamp(2rem, 6vw, 2.8rem); line-height: 1; text-transform: uppercase; letter-spacing: .01em; }
+.account-head p { margin: 4px 0 0; }
+.account-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.badge { display: inline-block; padding: 2px 10px; border-radius: 999px; background: var(--amber-wash); color: var(--amber); font-size: .8rem; font-weight: 600; }
+.account-card { padding: 20px; border: 1px solid var(--grain); border-radius: var(--r-sheet); background: var(--bartop); }
+.account-card h2 { margin: 0 0 4px; font-size: 1.05rem; }
+.account-card fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.account-card legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
+.account-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 16px; margin-top: 4px; border-top: 1px solid var(--grain); }
+.account-row p { margin: 2px 0 0; }
+.danger-zone { border-color: #5A2E25; }
+.danger-zone h2 { color: var(--danger); }
+.muted { color: var(--muted); }
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip-choice { position: relative; }
+.chip-choice input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.chip-choice span { display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border: 1px solid var(--grain-strong); border-radius: 999px; font-weight: 600; }
+.chip-choice input:checked + span { border-color: var(--amber); background: var(--amber); color: var(--amber-ink); }
+.chip-choice input:focus-visible + span { outline: 2px solid var(--amber); outline-offset: 2px; }
+@media (max-width: 600px) { .account-head { grid-template-columns: auto 1fr; } .account-head > .btn { grid-column: 1 / -1; } .account-row { flex-direction: column; align-items: stretch; } }
+
+/* Pay with: tiles for each method; ones this device or server cannot use are greyed out. */
+.pay-methods { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 10px; }
+.pay-methods legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
+.pay-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.pay-tile { position: relative; display: grid; justify-items: center; align-content: center; gap: 4px; min-height: 76px; padding: 10px 6px; border: 1px solid var(--grain-strong); border-radius: var(--r-control); background: var(--wood); cursor: pointer; text-align: center; transition: border-color .15s, background .15s; }
+.pay-tile input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: inherit; }
+.pay-tile:has(input:checked) { border-color: var(--amber); background: var(--amber-wash); box-shadow: inset 0 0 0 1px var(--amber); }
+.pay-tile:has(input:focus-visible) { outline: 2px solid var(--amber); outline-offset: 2px; }
+.pay-tile.is-off { cursor: not-allowed; opacity: .45; filter: grayscale(1); }
+.pay-icon { display: grid; place-items: center; width: 28px; height: 28px; color: var(--text); }
+.pay-icon svg { width: 26px; height: 26px; }
+.pay-name { font-size: .85rem; font-weight: 600; }
+.pay-note { padding: 0 7px; border-radius: 999px; background: var(--grain-strong); color: var(--text); font-size: .62rem; font-weight: 700; letter-spacing: .04em; line-height: 1.6; text-transform: uppercase; max-width: 100%; }
+.card-field { min-height: 90px; }
+.card-field[hidden], #google-pay-button[hidden], #pay-submit[hidden] { display: none; }
+#google-pay-button { min-height: 48px; }

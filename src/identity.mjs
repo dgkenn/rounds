@@ -14,6 +14,8 @@ export const rememberSeconds = 30 * 86400;
 const browserSessionMs = 12 * 3600_000;
 const inviteMs = 7 * 86400_000;
 const stateMs = 10 * 60_000;
+export const tipChoices = [0, 1800, 2000, 2500, 3000];
+export const payChoices = ['card', 'apple_pay', 'google_pay'];
 // A real, fixed hash, so a sign-in for an email that has no account costs the same as a wrong password.
 const decoyHash = await hashPassword(randomBytes(12).toString('base64url'));
 
@@ -53,6 +55,10 @@ export class Identity {
       CREATE TABLE IF NOT EXISTS sign_in_states (
         state_hash TEXT PRIMARY KEY, provider TEXT NOT NULL, binder_hash TEXT NOT NULL, verifier TEXT NOT NULL,
         nonce TEXT NOT NULL, remember INTEGER NOT NULL, expires_at INTEGER NOT NULL);`);
+    // Added after launch: guest settings and the 21+ confirmation. ADD COLUMN fails harmlessly once it exists.
+    for (const column of ["settings TEXT NOT NULL DEFAULT '{}'", 'adult_confirmed_at INTEGER']) {
+      try { db.exec(`ALTER TABLE users ADD COLUMN ${column}`); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
+    }
     const now = Date.now();
     db.prepare('DELETE FROM user_sessions WHERE expires_at < ?').run(now);
     db.prepare('DELETE FROM sign_in_states WHERE expires_at < ?').run(now);
@@ -65,17 +71,18 @@ export class Identity {
 
   // ---- Password accounts -------------------------------------------------------------------------------------------
 
-  async signUp({ email, password, name }) {
+  async signUp({ email, password, name, adult }) {
     const address = normalEmail(email);
     if (!address) throw fail(422, 'INVALID_EMAIL', 'Enter a valid email address.');
     if (typeof password !== 'string' || password.length < 8 || password.length > 200) throw fail(422, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
     const displayName = cleanName(name);
     if (!displayName) throw fail(422, 'NAME_REQUIRED', 'Enter your name.');
+    if (adult !== true) throw fail(422, 'AGE_REQUIRED', 'Confirm that you are 21 or older.');
     const hash = await hashPassword(password);
     const id = randomUUID();
     try {
-      this.#db.prepare('INSERT INTO users (id, email, email_verified, password_hash, name, created_at) VALUES (?, ?, 0, ?, ?, ?)')
-        .run(id, address, hash, displayName, Date.now());
+      this.#db.prepare('INSERT INTO users (id, email, email_verified, password_hash, name, created_at, adult_confirmed_at) VALUES (?, ?, 0, ?, ?, ?, ?)')
+        .run(id, address, hash, displayName, Date.now(), Date.now());
     } catch (error) {
       if (/UNIQUE/.test(error.message)) throw fail(409, 'EMAIL_TAKEN', 'An account already uses that email. Sign in instead.');
       throw error;
@@ -182,10 +189,101 @@ export class Identity {
       return { userId, name: 'Owner', email: null, owner: true, username: this.#owner.username,
         roles: Object.fromEntries(venues.map((venue) => [venue, 'manager'])) };
     }
-    const user = this.#db.prepare('SELECT id, email, name FROM users WHERE id = ?').get(userId);
+    const user = this.#db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     if (!user) return null;
     const roles = Object.fromEntries(this.#db.prepare('SELECT venue_id, role FROM staff WHERE user_id = ?').all(userId).map((row) => [row.venue_id, row.role]));
-    return { userId, name: user.name, email: user.email, owner: false, username: user.email ?? user.name, roles };
+    return { userId, name: user.name, email: user.email, owner: false, username: user.email ?? user.name, roles,
+      settings: this.#settings(user), hasPassword: Boolean(user.password_hash), linked: { google: Boolean(user.google_sub), apple: Boolean(user.apple_sub) },
+      adultConfirmed: Boolean(user.adult_confirmed_at), memberSince: user.created_at };
+  }
+
+  // ---- Account settings (guests and staff; the owner's sign-in lives in the server environment) ------------------------
+
+  #settings(user) {
+    let saved = {};
+    try { saved = JSON.parse(user.settings ?? '{}'); } catch { saved = {}; }
+    return { defaultTipBps: saved.defaultTipBps ?? 2000, payMethod: saved.payMethod ?? null, homeVenue: saved.homeVenue ?? null };
+  }
+
+  #user(userId) {
+    if (userId === ownerId) throw fail(403, 'OWNER_SETTINGS', 'The owner sign-in is set in the server settings, not here.');
+    const user = this.#db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!user) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to continue.');
+    return user;
+  }
+
+  // Only the listed fields, each checked; anything else in the request is ignored.
+  updateSettings(userId, changes) {
+    const user = this.#user(userId);
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw fail(400, 'INVALID_SETTINGS', 'Send the settings to change.');
+    const next = this.#settings(user);
+    let name = user.name;
+    if (changes.name !== undefined) {
+      name = cleanName(changes.name);
+      if (!name) throw fail(422, 'NAME_REQUIRED', 'Enter your name.');
+    }
+    if (changes.defaultTipBps !== undefined) {
+      if (!tipChoices.includes(changes.defaultTipBps)) throw fail(422, 'INVALID_TIP', 'Pick one of the tip options.');
+      next.defaultTipBps = changes.defaultTipBps;
+    }
+    if (changes.payMethod !== undefined) {
+      if (changes.payMethod !== null && !payChoices.includes(changes.payMethod)) throw fail(422, 'INVALID_PAYMENT', 'Pick a payment method Rounds offers.');
+      next.payMethod = changes.payMethod;
+    }
+    if (changes.homeVenue !== undefined) {
+      if (changes.homeVenue !== null && !Object.hasOwn(this.venues, changes.homeVenue)) throw fail(422, 'INVALID_VENUE', 'Pick a bar that is on Rounds.');
+      next.homeVenue = changes.homeVenue;
+    }
+    this.#db.prepare('UPDATE users SET name = ?, settings = ? WHERE id = ?').run(name, JSON.stringify(next), userId);
+    return this.profile(userId);
+  }
+
+  confirmAdult(userId) {
+    this.#user(userId);
+    this.#db.prepare('UPDATE users SET adult_confirmed_at = COALESCE(adult_confirmed_at, ?) WHERE id = ?').run(Date.now(), userId);
+    return this.profile(userId);
+  }
+
+  // Change a password (the current one is required) or add one to a Google or Apple account that has a confirmed email.
+  // Every other signed-in device is signed out; this one stays.
+  async setPassword(userId, { current, next }, keepToken) {
+    const user = this.#user(userId);
+    if (typeof next !== 'string' || next.length < 8 || next.length > 200) throw fail(422, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
+    if (user.password_hash) {
+      if (!(await verifyPassword(typeof current === 'string' ? current : '', user.password_hash))) throw fail(403, 'WRONG_PASSWORD', 'Your current password is not right.');
+    } else if (!user.email || !user.email_verified) {
+      throw fail(422, 'NO_EMAIL', 'This account has no confirmed email to sign in with. Keep using Google or Apple.');
+    }
+    const hash = await hashPassword(next);
+    this.#tx(() => {
+      this.#db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId);
+      this.#endOthers(userId, keepToken);
+    });
+  }
+
+  #endOthers(userId, keepToken) {
+    this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash != ?').run(userId, isToken(keepToken) ? digest(keepToken) : '');
+  }
+
+  // Sign out every other device (a lost phone). The owner can use this too.
+  endOtherSessions(userId, keepToken) {
+    const result = this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token_hash != ?').run(userId, isToken(keepToken) ? digest(keepToken) : '');
+    return result.changes;
+  }
+
+  // Deletes the account, its sign-ins and its staff places. Past orders stay in the bar's records (they are receipts),
+  // under the order's own name, not linked back to a person who can sign in.
+  async deleteAccount(userId, { password, confirm }) {
+    const user = this.#user(userId);
+    if (confirm !== 'DELETE') throw fail(422, 'CONFIRM_DELETE', 'Type DELETE to confirm.');
+    if (user.password_hash && !(await verifyPassword(typeof password === 'string' ? password : '', user.password_hash))) {
+      throw fail(403, 'WRONG_PASSWORD', 'Your password is not right.');
+    }
+    this.#tx(() => {
+      this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
+      this.#db.prepare('DELETE FROM staff WHERE user_id = ?').run(userId);
+      this.#db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    });
   }
 
   // Names of everyone who can own orders at a venue, for staff screens (transfer, tips, event log).
