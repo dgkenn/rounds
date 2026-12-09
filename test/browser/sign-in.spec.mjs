@@ -29,7 +29,7 @@ for (const [device, viewport] of [['phone', { width: 390, height: 844 }], ['lapt
     await page.getByLabel('Username').fill(username);
     await page.getByLabel('Password').fill('wrong password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await expect(page.getByText('That username and password do not match.')).toBeVisible();
+    await expect(page.getByText('That email or username and password do not match.')).toBeVisible();
 
     await page.getByLabel('Password').fill(password);
     await page.getByLabel('Remember me on this device').check();

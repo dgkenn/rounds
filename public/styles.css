@@ -485,3 +485,23 @@ dialog.qr-dialog { background: #fff; color: #1D1815; width: min(100vw, 560px); m
 .qr-full-code { font: 800 clamp(2.4rem, 11vw, 3.6rem)/1 'Big Shoulders Display', system-ui, sans-serif; margin: 6px 0 0; }
 .qr-full-word { font-weight: 700; font-size: clamp(1.4rem, 6vw, 2rem); letter-spacing: .04em; margin: 0; }
 .scan-hint { margin: 0; }
+
+/* Accounts: Google, Apple and email sign-in, and the owner's staff page. */
+.sign-in-venue { margin: 0 0 10px; color: var(--muted); }
+.sign-in-invite { margin: 0 0 14px; }
+.provider-list { display: grid; gap: 10px; margin-bottom: 4px; }
+.provider-button { justify-content: center; min-height: 48px; text-decoration: none; }
+.or-divider { display: flex; align-items: center; gap: 12px; margin: 18px 0; color: var(--muted); font-size: .9rem; }
+.or-divider::before, .or-divider::after { content: ''; flex: 1; border-top: 1px solid var(--grain-strong); }
+.sign-in-switch { margin: 18px 0 0; text-align: center; color: var(--muted); }
+.link-button { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.field-hint { margin: 6px 0 0; color: var(--muted); font-size: .85rem; }
+.account-name { margin-right: 8px; color: var(--muted); font-size: .9rem; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }
+.invite-form { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: end; }
+.invite-link { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--grain-strong); border-radius: var(--r-control); }
+.invite-link input { width: 100%; }
+.button-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.bar-qr { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 20px; align-items: center; }
+.bar-qr img { width: 100%; background: #fff; border-radius: var(--r-control); }
+.bar-qr .btn { justify-self: start; }
+@media (max-width: 600px) { .invite-form, .bar-qr { grid-template-columns: 1fr; } .account-name { display: none; } }

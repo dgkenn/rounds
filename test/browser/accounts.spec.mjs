@@ -1,0 +1,104 @@
+import { test, expect } from '@playwright/test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApplication } from '../../src/server.mjs';
+import { hashPassword } from '../../src/accounts.mjs';
+
+// Test-only credentials, never used anywhere else.
+const owner = { username: 'owner-test', password: 'correct horse 42' };
+let app, address, directory;
+test.beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'rounds-browser-accounts-'));
+  // Google and Apple are "set up" with dummy settings so their buttons show; nothing here follows them off the site.
+  const { generateKeyPairSync } = await import('node:crypto');
+  const appleKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  app = await createApplication({ dataDir: directory, workerInterval: 1000, owner: { username: owner.username, passwordHash: await hashPassword(owner.password) },
+    oauth: { google: { clientId: 'test-client', clientSecret: 'test-secret' }, apple: { servicesId: 'com.example.test', teamId: 'TEAM', keyId: 'KEY', privateKey: appleKey } } });
+  address = await app.listen(0);
+});
+test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+
+const noSideScroll = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+test('a guest from the bar QR signs up with email and sees only the guest app', async ({ browser }) => {
+  const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`${address}/?venue=small-victories`);
+  await expect(page.getByText('Ordering at', { exact: false })).toContainText('Small Victories');
+  await expect(page).toHaveURL(`${address}/`);
+  await expect(page.getByRole('link', { name: 'Continue with Google' })).toHaveAttribute('href', '/auth/google/start?remember=1');
+  await expect(page.getByRole('link', { name: 'Continue with Apple' })).toHaveAttribute('href', '/auth/apple/start?remember=1');
+  expect(await noSideScroll(page)).toBe(true);
+
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  await expect(page.getByRole('heading', { name: 'Create your Rounds account' })).toBeVisible();
+  await page.getByLabel('Your name').fill('Ada Okafor');
+  await page.getByLabel('Email').fill('ada@example.com');
+  await page.getByLabel('Password').fill('short');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('alert')).toContainText('at least 8 characters');
+  await page.getByLabel('Your name').fill('Ada Okafor');
+  await page.getByLabel('Password').fill('guest password 9');
+  await page.getByRole('button', { name: 'Create account' }).click();
+
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Customer', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Bartender', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Manager', exact: true })).toHaveCount(0);
+  expect(await noSideScroll(page)).toBe(true);
+
+  // Signing out and back in by email lands in the same account.
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.getByLabel('Email or username').fill('ADA@example.com');
+  await page.getByLabel('Password').fill('guest password 9');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('the owner invites a bartender by link; the bartender joins with their own account and loses access when removed', async ({ browser }) => {
+  const ownerPage = await (await browser.newContext({ viewport: { width: 1366, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] })).newPage();
+  const errors = []; ownerPage.on('pageerror', error => errors.push(error.message));
+  await ownerPage.goto(address);
+  await ownerPage.getByLabel('Email or username').fill(owner.username);
+  await ownerPage.getByLabel('Password').fill(owner.password);
+  await ownerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Manager', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Staff & bar QR' }).click();
+  await expect(ownerPage.getByRole('img', { name: 'QR code that opens Rounds at Small Victories' })).toBeVisible();
+  await expect(ownerPage.getByText('No staff yet')).toBeVisible();
+  await ownerPage.getByLabel('Name', { exact: true }).fill('Sam');
+  await ownerPage.getByLabel('Role').selectOption('bartender');
+  await ownerPage.getByRole('button', { name: 'Create invite link' }).click();
+  const link = await ownerPage.getByLabel('Invite link').inputValue();
+  expect(link).toMatch(/\/#invite=[A-Za-z0-9_-]{43}$/);
+  await ownerPage.getByRole('button', { name: 'Copy link' }).click();
+  expect(await ownerPage.evaluate(() => navigator.clipboard.readText())).toBe(link);
+  await expect(ownerPage.getByText('Pending invites')).toBeVisible();
+
+  const samPage = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  samPage.on('pageerror', error => errors.push(error.message));
+  await samPage.goto(link);
+  await expect(samPage.getByText('You have a staff invite.')).toBeVisible();
+  await samPage.getByRole('button', { name: 'Create an account' }).click();
+  await samPage.getByLabel('Your name').fill('Sam Reyes');
+  await samPage.getByLabel('Email').fill('sam@example.com');
+  await samPage.getByLabel('Password').fill('sam password 77');
+  await samPage.getByRole('button', { name: 'Create account' }).click();
+  await expect(samPage.getByText('You joined Small Victories as a bartender.')).toBeVisible();
+  await expect(samPage.getByRole('heading', { name: 'Sam Reyes’s queue' })).toBeVisible();
+  await expect(samPage.getByRole('button', { name: 'Manager', exact: true })).toHaveCount(0);
+  await expect(samPage.getByRole('button', { name: 'Bartender A' })).toHaveCount(0);
+
+  // The owner sees Sam on the team and removes him; Sam's bar screen stops working.
+  await ownerPage.getByRole('button', { name: 'Staff & bar QR' }).click();
+  await expect(ownerPage.getByText('sam@example.com', { exact: false })).toBeVisible();
+  await ownerPage.getByRole('button', { name: 'Remove', exact: true }).click();
+  await ownerPage.locator('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(ownerPage.getByText('Sam was removed from the staff.')).toBeVisible();
+  await samPage.reload();
+  await expect(samPage.getByRole('button', { name: 'Bartender', exact: true })).toHaveCount(0);
+  await expect(samPage.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});

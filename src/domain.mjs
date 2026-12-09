@@ -9,7 +9,10 @@ import { ProviderSimulator, SimulatorRetry } from './simulator.mjs';
 import { ProviderRetry } from './payments/provider.mjs';
 import { SimulatorPayments } from './payments/simulator-provider.mjs';
 
-const staffIds = new Set(['bartender-a', 'bartender-b']);
+// Local rehearsal stations. The hosted app passes its own staff directory (identity.mjs) to RoundsService instead.
+const localStaff = Object.freeze({ isBartender: (venueId, id) => id === 'bartender-a' || id === 'bartender-b' });
+// Venues this build serves: id → name. The bar's QR opens the app at one of them (?venue=<id>).
+export const venues = Object.freeze({ 'small-victories': 'Small Victories' });
 const words = `ANCHOR BISON CACTUS DELTA EAGLE FALCON GUITAR HARBOR IGLOO JUNGLE KETTLE LEMON MANGO NEPTUNE ORBIT PIANO QUARTZ ROCKET SUNSET TIGER VELVET WALRUS YACHT ZEBRA BAMBOO COPPER DOLPHIN FOREST HAMMER JASPER KOALA MAPLE OCEAN PEPPER RAVEN SILVER TULIP VICTOR WILLOW YUKON`.split(' ');
 // Pickup colours, by order number. Every name here needs a matching screen colour in public/styles.css (.c-<name>).
 export const orderColors = ['BLUE', 'GREEN', 'LILAC', 'CORAL', 'WHITE'];
@@ -76,10 +79,10 @@ function requireCondition(allowed, status, code, message) {
   if (!allowed) throw new DomainError(status, code, message);
 }
 
-function requireActor(actor, ...roles) {
+function requireActor(actor, staff, ...roles) {
   requireCondition(actor && typeof actor.id === 'string' && actor.id && typeof actor.venueId === 'string' && actor.venueId,
     401, 'session_required', 'An authenticated session is required.');
-  requireCondition(roles.includes(actor.role) && (actor.role !== 'bartender' || staffIds.has(actor.id)),
+  requireCondition(roles.includes(actor.role) && (actor.role !== 'bartender' || staff.isBartender(actor.venueId, actor.id)),
     403, 'forbidden', 'This role cannot perform that action.');
 }
 
@@ -170,6 +173,7 @@ export class RoundsService {
   #toast;
   // Rounds Black is experimental and off unless a demo switches it on (AGENTS.md). Recognition is display only.
   #black = null;
+  #staff;
   // Big-tip recognition is off unless switched on. Like Black it is display only: it flags the order for guest and bartender.
   #bigTip = null;
   #closed = false;
@@ -177,8 +181,10 @@ export class RoundsService {
   #inflight = new Map();
 
   // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
-  constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null,
+  // staff: { isBartender(venueId, id) }, who may own and work orders. Defaults to the local Bartender A and B.
+  constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
     payments = (simulator) => new SimulatorPayments(simulator) }) {
+    this.#staff = staff;
     if (black) {
       if (!Number.isSafeInteger(black.minTipBps) || black.minTipBps < 0 || black.minTipBps > 10000) throw new Error('Rounds Black needs a minimum tip between 0 and 10000 basis points');
       this.#black = { minTipBps: black.minTipBps };
@@ -248,7 +254,7 @@ export class RoundsService {
   }
 
   setItemAvailability(actor, request) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     expectInput(request);
     const { itemId, available } = request;
     requireCondition(typeof available === 'boolean', 422, 'invalid_availability', 'Availability must be true or false.');
@@ -264,7 +270,7 @@ export class RoundsService {
 
   config(venueId) {
     const row = this.#db.prepare('SELECT * FROM venue_config WHERE venue_id = ?').get(venueId);
-    return { name: venueId === 'small-victories' ? 'Small Victories' : venueId,
+    return { name: venues[venueId] ?? venueId,
       paused: Boolean(row?.paused), rushMode: Boolean(row?.rush_mode), posOffline: Boolean(row?.pos_offline),
       captureFailure: Boolean(row?.capture_failure), capacitySeconds: row?.capacity_seconds ?? 180, ...pricing,
       taxBps: row?.tax_bps ?? pricing.taxBps, posRoute: row?.pos_route ?? 'simulator', timeZone: row?.time_zone ?? 'America/New_York',
@@ -278,7 +284,7 @@ export class RoundsService {
   }
 
   menuSource(actor) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     const rows = this.#catalogRows(actor.venueId);
     const source = rows.some((row) => row.source === 'toast') ? 'toast' : 'prototype';
     const overrides = this.#availability(actor.venueId);
@@ -355,13 +361,13 @@ export class RoundsService {
 
   // Dry run for the bridge CLI: the diff an import would produce, without recording an import.
   async previewMenuImport(actor) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     const { imported, config } = await this.#readToastMenu();
     return { diff: this.#importDiff(actor.venueId, imported, config), stored: false };
   }
 
   async importMenu(actor) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     const { imported, config } = await this.#readToastMenu();
     return transaction(this.#db, () => {
       const diff = this.#importDiff(actor.venueId, imported, config);
@@ -376,7 +382,7 @@ export class RoundsService {
   }
 
   publishMenuImport(actor, importId) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     transaction(this.#db, () => {
       const entry = typeof importId === 'string' && this.#db.prepare('SELECT * FROM catalog_imports WHERE id = ?').get(importId);
       requireCondition(entry && entry.venue_id === actor.venueId, 404, 'import_not_found', 'That menu import does not exist.');
@@ -436,7 +442,7 @@ export class RoundsService {
   }
 
   setItemEnabled(actor, request) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     expectInput(request);
     const { itemId, enabled } = request;
     requireCondition(typeof enabled === 'boolean', 422, 'invalid_availability', 'Enabled must be true or false.');
@@ -454,7 +460,7 @@ export class RoundsService {
   }
 
   setItemPrepSeconds(actor, request) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     expectInput(request);
     const { itemId, seconds } = request;
     requireCondition(integerBetween(10, 900)(seconds), 422, 'invalid_configuration', 'Preparation time must be 10 to 900 seconds.');
@@ -501,14 +507,14 @@ export class RoundsService {
   }
 
   refundsFor(actor, id) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     const order = this.#scopedOrder(actor, id);
     return this.#db.prepare(`SELECT * FROM payment_operations WHERE order_id = ? AND kind = 'refund' ORDER BY created_at`).all(order.id)
       .map((op) => ({ key: op.key, amount: JSON.parse(op.params).amount, state: op.state, businessDate: op.business_date, createdAt: op.created_at }));
   }
 
   listOrders(actor) {
-    requireActor(actor, 'customer', 'bartender', 'manager');
+    requireActor(actor, this.#staff, 'customer', 'bartender', 'manager');
     const rows = actor.role === 'customer'
       ? this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? AND customer_id = ? ORDER BY number DESC').all(actor.venueId, actor.id)
       : this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? ORDER BY number DESC').all(actor.venueId);
@@ -516,7 +522,7 @@ export class RoundsService {
   }
 
   getOrder(actor, id) {
-    requireActor(actor, 'customer', 'bartender', 'manager');
+    requireActor(actor, this.#staff, 'customer', 'bartender', 'manager');
     return this.#view(this.#scopedOrder(actor, id), actor);
   }
 
@@ -545,7 +551,7 @@ export class RoundsService {
   }
 
   async checkout(actor, request) {
-    requireActor(actor, 'customer');
+    requireActor(actor, this.#staff, 'customer');
     const { idempotencyKey, selections, customerName, firstName, lastName, tipBps, expectedTotal } = checkoutDetails(request);
     const requestSnapshot = JSON.stringify({ selections, customerName, tipBps, ...(firstName || lastName ? { firstName, lastName } : {}),
       ...(expectedTotal === undefined ? {} : { expectedTotal }) });
@@ -612,7 +618,7 @@ export class RoundsService {
   }
 
   async claim(actor, id, request) {
-    requireActor(actor, 'bartender');
+    requireActor(actor, this.#staff, 'bartender');
     expectInput(request);
     expectEligible(request.eligible);
     const key = transaction(this.#db, () => {
@@ -650,7 +656,7 @@ export class RoundsService {
   }
 
   prepare(actor, id, request) {
-    requireActor(actor, 'bartender');
+    requireActor(actor, this.#staff, 'bartender');
     expectInput(request);
     const { version, itemId, prepared } = request;
     requireCondition(typeof itemId === 'string' && typeof prepared === 'boolean', 400, 'invalid_preparation', 'A drink and preparation state are required.');
@@ -667,7 +673,7 @@ export class RoundsService {
   }
 
   serve(actor, id, request) {
-    requireActor(actor, 'bartender');
+    requireActor(actor, this.#staff, 'bartender');
     expectInput(request);
     expectEligible(request.eligible);
     transaction(this.#db, () => {
@@ -681,7 +687,7 @@ export class RoundsService {
   }
 
   confirm(actor, id) {
-    requireActor(actor, 'customer');
+    requireActor(actor, this.#staff, 'customer');
     transaction(this.#db, () => {
       const order = this.#scopedOrder(actor, id);
       requireCondition(order.fulfillment === 'served', 409, 'round_not_served', 'The bartender has not recorded handoff.');
@@ -694,7 +700,7 @@ export class RoundsService {
   // A service issue (guest absent, drink unavailable, cannot serve) pauses a captured round.
   // It never moves money: the round resumes, or a manager resolves it through a refund.
   reportIssue(actor, id, request) {
-    requireActor(actor, 'bartender');
+    requireActor(actor, this.#staff, 'bartender');
     expectInput(request);
     const { version, reason } = request;
     requireCondition(issueReasons.has(reason), 422, 'invalid_issue', 'Choose a supported service issue.');
@@ -707,7 +713,7 @@ export class RoundsService {
   }
 
   resumeService(actor, id, request) {
-    requireActor(actor, 'bartender', 'manager');
+    requireActor(actor, this.#staff, 'bartender', 'manager');
     expectInput(request);
     transaction(this.#db, () => {
       const order = this.#scopedOrder(actor, id);
@@ -726,10 +732,10 @@ export class RoundsService {
   }
 
   transfer(actor, id, request) {
-    requireActor(actor, 'bartender', 'manager');
+    requireActor(actor, this.#staff, 'bartender', 'manager');
     expectInput(request);
     const { version, ownerId } = request;
-    requireCondition(staffIds.has(ownerId), 422, 'invalid_owner', 'Select an authorized bartender.');
+    requireCondition(typeof ownerId === 'string' && this.#staff.isBartender(actor.venueId, ownerId), 422, 'invalid_owner', 'Select an authorized bartender.');
     transaction(this.#db, () => {
       const order = this.#scopedOrder(actor, id);
       expectVersion(order, version);
@@ -749,7 +755,7 @@ export class RoundsService {
   }
 
   async cancel(actor, id, request) {
-    requireActor(actor, 'customer', 'manager');
+    requireActor(actor, this.#staff, 'customer', 'manager');
     expectInput(request);
     const key = transaction(this.#db, () => {
       const order = this.#scopedOrder(actor, id);
@@ -763,7 +769,7 @@ export class RoundsService {
   }
 
   async refund(actor, id, request) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     expectInput(request);
     const { version, amount, idempotencyKey } = request;
     expectKey(idempotencyKey);
@@ -796,7 +802,7 @@ export class RoundsService {
   }
 
   updateConfig(actor, patch) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     expectInput(patch);
     const entries = Object.entries(patch);
     requireCondition(entries.length > 0, 422, 'invalid_configuration', 'Provide at least one configuration change.');
@@ -1076,13 +1082,13 @@ export class RoundsService {
   }
 
   closeoutDraft(actor, date) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     this.#expectDate(date);
     return this.#buildSheet(actor.venueId, date);
   }
 
   issueCloseout(actor, date) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     this.#expectDate(date);
     const id = transaction(this.#db, () => {
       requireCondition(date <= businessDate(Date.now(), this.config(actor.venueId)), 422, 'future_business_date', 'That business date has not started yet.');
@@ -1109,18 +1115,18 @@ export class RoundsService {
   }
 
   getCloseout(actor, id) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     return this.#closeoutView(this.#scopedCloseout(actor, id));
   }
 
   listCloseouts(actor) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     return this.#db.prepare('SELECT * FROM closeouts WHERE venue_id = ? ORDER BY business_date DESC, revision DESC').all(actor.venueId)
       .map((row) => this.#closeoutView(row));
   }
 
   markCloseoutEntered(actor, id, request) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     expectInput(request);
     transaction(this.#db, () => {
       const row = this.#scopedCloseout(actor, id);
@@ -1185,7 +1191,7 @@ export class RoundsService {
   }
 
   async verifyCloseoutNow(actor, id) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     const row = this.#scopedCloseout(actor, id);
     if (['entered', 'discrepancy', 'verified'].includes(row.state)) await this.#verify(row, actor.id);
     else requireCondition(row.state === 'waived', 409, 'closeout_not_entered', 'Mark this close-out entered in Toast first.');
@@ -1194,7 +1200,7 @@ export class RoundsService {
 
   // Dry run for the bridge CLI: compares the night's latest sheet (or tonight's draft) with Toast and stores nothing.
   async previewVerification(actor, date) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     this.#expectDate(date);
     const current = this.#db.prepare(`SELECT * FROM closeouts WHERE venue_id = ? AND business_date = ? AND state != 'draft'
       ORDER BY revision DESC LIMIT 1`).get(actor.venueId, date);
@@ -1211,7 +1217,7 @@ export class RoundsService {
 
   // Redacted support snapshot: settings, counts and states only. No customer names, claim tokens, credentials or event details.
   diagnostics(actor) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     const venueId = actor.venueId;
     const grouped = (rows) => rows.reduce((out, row) => {
       out[row.a] = row.b === undefined ? row.n : { ...out[row.a], [row.b]: row.n };
@@ -1253,7 +1259,7 @@ export class RoundsService {
   }
 
   waiveCloseout(actor, id, request) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     expectInput(request);
     // Line breaks become spaces; invisible format characters (bidi overrides, zero-width) are refused.
     const reason = typeof request.reason === 'string' ? request.reason.replace(/\s+/g, ' ').trim() : '';
@@ -1451,7 +1457,7 @@ export class RoundsService {
   }
 
   dashboard(actor) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     const accounting = this.#accounting(actor.venueId);
     const { orders, operations, ledger, outbox } = accounting;
     let captured = 0;
@@ -1485,7 +1491,7 @@ export class RoundsService {
   }
 
   async reconcile(actor) {
-    requireActor(actor, 'manager');
+    requireActor(actor, this.#staff, 'manager');
     await this.#runWork(true, actor.venueId);
     return this.dashboard(actor);
   }

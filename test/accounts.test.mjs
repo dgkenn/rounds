@@ -1,0 +1,295 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { generateKeyPairSync, verify } from 'node:crypto';
+import { hashPassword } from '../src/accounts.mjs';
+import { createApplication } from '../src/server.mjs';
+import { appleClientSecret } from '../src/oauth.mjs';
+
+// Test-only credentials, never used anywhere else.
+const owner = { username: 'owner-test', password: 'correct horse 42' };
+const guestPassword = 'guest password 9';
+
+async function setup(t, options = {}) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-accounts-'));
+  const app = await createApplication({ dataDir, workerInterval: 0, owner: { username: owner.username, passwordHash: await hashPassword(owner.password) }, ...options });
+  const url = await app.listen(0);
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  async function call(path, { body, cookie, token, headers = {}, form } = {}) {
+    const method = body === undefined && form === undefined ? 'GET' : 'POST';
+    const response = await fetch(url + path, { method, redirect: 'manual', headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(form === undefined ? {} : { 'Content-Type': 'application/x-www-form-urlencoded' }),
+      ...(cookie ? { Cookie: cookie } : {}), ...(token ? { 'X-Rounds-Session': token } : {}), ...headers },
+      body: body !== undefined ? JSON.stringify(body) : form !== undefined ? new URLSearchParams(form).toString() : undefined });
+    const text = await response.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = text; }
+    return { status: response.status, body: parsed, setCookie: response.headers.getSetCookie(), location: response.headers.get('location') };
+  }
+  const cookieOf = (result, name = 'rounds_account') => result.setCookie.find((value) => value.startsWith(`${name}=`))?.split(';')[0];
+  const ownerCookie = cookieOf(await call('/api/login', { body: { username: owner.username, password: owner.password } }));
+  const session = async (cookie, role, extra = {}) => call('/api/session', { cookie, body: { role, ...extra } });
+  const signUp = async (email, name = 'Ada Okafor') => {
+    const result = await call('/api/signup', { body: { email, password: guestPassword, name } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return cookieOf(result);
+  };
+  const ownerManager = (await session(ownerCookie, 'manager')).body.data;
+  const invite = async (role, name) => {
+    const result = await call('/api/staff/invites', { cookie: ownerCookie, token: ownerManager.token, body: { role, name } });
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    return { ...result.body.data, token: result.body.data.link.split('#invite=')[1] };
+  };
+  const placeOrder = async (cookie, token) => {
+    const item = (await call('/api/menu', { cookie })).body.data.items.find((entry) => entry.available && !entry.requiredModifier);
+    const result = await call('/api/orders', { cookie, token, body: { items: [{ itemId: item.id, quantity: 1 }], tipBps: 2000, lastName: 'Okafor', idempotencyKey: crypto.randomUUID() } });
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    return result.body.data;
+  };
+  return { app, url, call, cookieOf, ownerCookie, ownerManager, session, signUp, invite, placeOrder };
+}
+
+test('guests sign up with email, sign in again by email, and cannot reuse an email or a short password', async (t) => {
+  const { call, cookieOf, signUp } = await setup(t);
+  const cookie = await signUp('Ada@Example.com');
+  const account = (await call('/api/account', { cookie })).body.data;
+  assert.equal(account.email, 'ada@example.com');
+  assert.equal(account.owner, false);
+  assert.deepEqual(account.roles, {});
+  const again = await call('/api/signup', { body: { email: 'ada@example.com', password: guestPassword, name: 'Someone' } });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.error.code, 'EMAIL_TAKEN');
+  assert.equal((await call('/api/signup', { body: { email: 'new@example.com', password: 'short', name: 'Bo' } })).body.error.code, 'WEAK_PASSWORD');
+  assert.equal((await call('/api/signup', { body: { email: 'not an email', password: guestPassword, name: 'Bo' } })).body.error.code, 'INVALID_EMAIL');
+  assert.equal((await call('/api/signup', { body: { email: 'bo@example.com', password: guestPassword, name: '   ' } })).body.error.code, 'NAME_REQUIRED');
+  const signIn = await call('/api/login', { body: { username: ' ADA@example.com ', password: guestPassword } });
+  assert.equal(signIn.status, 200);
+  assert.ok(cookieOf(signIn));
+  const wrong = await call('/api/login', { body: { username: 'ada@example.com', password: 'wrong password' } });
+  const unknown = await call('/api/login', { body: { username: 'nobody@example.com', password: guestPassword } });
+  assert.equal(wrong.status, 401);
+  assert.deepEqual(wrong.body, unknown.body);
+});
+
+test('a guest account can order but cannot open bartender or manager work, and its orders follow it to another device', async (t) => {
+  const { call, session, signUp, placeOrder } = await setup(t);
+  const phone = await signUp('ada@example.com');
+  const laptop = (await call('/api/login', { body: { username: 'ada@example.com', password: guestPassword } })).setCookie[0].split(';')[0];
+  for (const role of ['bartender', 'manager']) {
+    const refused = await session(phone, role);
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.error.code, 'ROLE_NOT_ALLOWED');
+  }
+  const guest = (await session(phone, 'customer')).body.data;
+  const order = await placeOrder(phone, guest.token);
+  const other = (await session(laptop, 'customer')).body.data;
+  assert.equal(other.actor.id, guest.actor.id);
+  assert.deepEqual((await call('/api/orders', { cookie: laptop, token: other.token })).body.data.map((entry) => entry.id), [order.id]);
+  // Another guest sees none of it, and cannot borrow the first guest's tab session with their own sign-in.
+  const stranger = await signUp('bo@example.com', 'Bo Lin');
+  const strangerSession = (await session(stranger, 'customer')).body.data;
+  assert.deepEqual((await call('/api/orders', { cookie: stranger, token: strangerSession.token })).body.data, []);
+  const borrowed = await call('/api/orders', { cookie: stranger, token: guest.token });
+  assert.equal(borrowed.status, 401);
+  assert.equal(borrowed.body.error.code, 'SESSION_REQUIRED');
+});
+
+test('the owner invites a bartender; the invite works once, gives only that role, and removal ends their access at once', async (t) => {
+  const { call, session, signUp, invite, placeOrder, ownerCookie, ownerManager } = await setup(t);
+  const sam = await signUp('sam@example.com', 'Sam Reyes');
+  const link = await invite('bartender', 'Sam');
+  assert.match(link.link, /^http:\/\/127\.0\.0\.1:\d+\/#invite=[A-Za-z0-9_-]{43}$/);
+  const joined = await call('/api/invites/accept', { cookie: sam, body: { token: link.token } });
+  assert.equal(joined.status, 200);
+  assert.deepEqual([joined.body.data.role, joined.body.data.venueName], ['bartender', 'Small Victories']);
+  // Accepting again is harmless; anyone else using the same link is refused.
+  assert.equal((await call('/api/invites/accept', { cookie: sam, body: { token: link.token } })).status, 200);
+  const intruder = await signUp('mal@example.com', 'Mal');
+  assert.equal((await call('/api/invites/accept', { cookie: intruder, body: { token: link.token } })).body.error.code, 'INVITE_USED');
+  assert.equal((await call('/api/invites/accept', { cookie: intruder, body: { token: 'x'.repeat(43) } })).body.error.code, 'INVITE_INVALID');
+  assert.equal((await session(sam, 'manager')).status, 403);
+  const bar = (await session(sam, 'bartender')).body.data;
+  assert.equal(bar.actor.role, 'bartender');
+
+  // Sam works a real order with his own account.
+  const guestCookie = await signUp('guest@example.com', 'Guest');
+  const guest = (await session(guestCookie, 'customer')).body.data;
+  const order = await placeOrder(guestCookie, guest.token);
+  const claimed = await call(`/api/orders/${order.id}/claim`, { cookie: sam, token: bar.token, body: { version: order.version, eligible: true } });
+  assert.equal(claimed.status, 200, JSON.stringify(claimed.body));
+  assert.equal(claimed.body.data.ownerId, bar.actor.id);
+  // Orders can be handed only to venue staff, never to a guest account.
+  const toGuest = await call(`/api/orders/${order.id}/transfer`, { cookie: sam, token: bar.token, body: { version: claimed.body.data.version, ownerId: guest.actor.id } });
+  assert.equal(toGuest.body.error.code, 'invalid_owner');
+  const directory = (await call('/api/staff/directory', { cookie: sam, token: bar.token })).body.data;
+  assert.deepEqual(directory.map((person) => [person.name, person.canOwn]), [['Owner', true], ['Sam', true]]);
+
+  const staff = (await call('/api/staff', { cookie: ownerCookie, token: ownerManager.token })).body.data;
+  assert.deepEqual(staff.members.map((member) => [member.name, member.role, member.email]), [['Sam', 'bartender', 'sam@example.com']]);
+  const removed = await call('/api/staff/remove', { cookie: ownerCookie, token: ownerManager.token, body: { userId: bar.actor.id } });
+  assert.equal(removed.status, 200);
+  const after = await call('/api/orders', { cookie: sam, token: bar.token });
+  assert.equal(after.status, 401);
+  assert.equal((await session(sam, 'bartender')).status, 403);
+});
+
+test('only the owner manages staff; an invited manager can manage the bar but not invite or remove anyone', async (t) => {
+  const { call, session, signUp, invite, ownerCookie, ownerManager } = await setup(t);
+  const kim = await signUp('kim@example.com', 'Kim');
+  await call('/api/invites/accept', { cookie: kim, body: { token: (await invite('manager', 'Kim')).token } });
+  const manager = (await session(kim, 'manager')).body.data;
+  assert.equal((await call('/api/dashboard', { cookie: kim, token: manager.token })).status, 200);
+  assert.equal((await call('/api/venue-qr', { cookie: kim, token: manager.token })).status, 200);
+  for (const [path, body] of [['/api/staff', undefined], ['/api/staff/invites', { role: 'bartender', name: 'X' }], ['/api/staff/remove', { userId: 'owner' }]]) {
+    const refused = await call(path, { cookie: kim, token: manager.token, body });
+    assert.equal(refused.status, 403, path);
+    assert.equal(refused.body.error.code, 'OWNER_REQUIRED');
+  }
+  // A pending invite can be withdrawn; the link then stops working.
+  const pending = await invite('bartender', 'Lee');
+  assert.equal((await call('/api/staff', { cookie: ownerCookie, token: ownerManager.token })).body.data.invites.length, 1);
+  await call('/api/staff/invites/revoke', { cookie: ownerCookie, token: ownerManager.token, body: { id: pending.id } });
+  const lee = await signUp('lee@example.com', 'Lee');
+  assert.equal((await call('/api/invites/accept', { cookie: lee, body: { token: pending.token } })).body.error.code, 'INVITE_INVALID');
+  assert.equal((await call('/api/staff/invites', { cookie: ownerCookie, token: ownerManager.token, body: { role: 'owner', name: 'X' } })).body.error.code, 'INVALID_ROLE');
+});
+
+test('the bar QR picks the venue; unknown venues are refused', async (t) => {
+  const { call, session, signUp, ownerCookie, ownerManager } = await setup(t);
+  const cookie = await signUp('ada@example.com');
+  assert.equal((await session(cookie, 'customer', { venueId: 'small-victories' })).body.data.actor.venueId, 'small-victories');
+  assert.equal((await session(cookie, 'customer', { venueId: 'nowhere' })).body.error.code, 'VENUE_NOT_FOUND');
+  assert.equal((await call('/api/menu?venue=nowhere', { cookie })).body.error.code, 'VENUE_NOT_FOUND');
+  assert.equal((await call('/api/menu?venue=small-victories', { cookie })).status, 200);
+  const qr = await call('/api/venue-qr', { cookie: ownerCookie, token: ownerManager.token });
+  assert.equal(qr.status, 200);
+  assert.match(qr.body, /^<svg/);
+  const guest = (await session(cookie, 'customer')).body.data;
+  assert.equal((await call('/api/venue-qr', { cookie, token: guest.token })).status, 403);
+  const options = (await call('/api/sign-in-options')).body.data;
+  assert.deepEqual([options.signUp, options.google, options.apple], [true, false, false]);
+  assert.equal((await call('/auth/google/start')).status, 404);
+});
+
+// ---- Google and Apple, against stand-in token endpoints ---------------------------------------------------------------
+
+const unsignedToken = (claims) => `${Buffer.from('{"alg":"RS256"}').toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig`;
+
+function fakeProviders() {
+  const calls = [];
+  let next = null;
+  const fetchImpl = async (url, init) => {
+    const form = new URLSearchParams(init.body);
+    calls.push({ url, form });
+    return new Response(JSON.stringify({ id_token: unsignedToken(next(form)) }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  return { calls, fetchImpl, answer: (fn) => { next = fn; } };
+}
+
+async function startFlow(call, cookieOf, provider) {
+  const started = await call(`/auth/${provider}/start?remember=1`);
+  assert.equal(started.status, 303);
+  const target = new URL(started.location);
+  return { target, state: target.searchParams.get('state'), nonce: target.searchParams.get('nonce'), binder: cookieOf(started, 'rounds_signin') };
+}
+
+test('Google sign-in: PKCE, state bound to the browser, nonce checked, and a returning Google account signs into the same user', async (t) => {
+  const fake = fakeProviders();
+  const google = { clientId: 'client-123.apps.googleusercontent.com', clientSecret: 'test-secret' };
+  const { call, cookieOf } = await setup(t, { oauth: { google, apple: null, fetchImpl: fake.fetchImpl } });
+  assert.equal((await call('/api/sign-in-options')).body.data.google, true);
+  const flow = await startFlow(call, cookieOf, 'google');
+  assert.equal(flow.target.origin + flow.target.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.equal(flow.target.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(flow.target.searchParams.get('scope'), 'openid email profile');
+  const claims = { iss: 'https://accounts.google.com', aud: google.clientId, sub: 'g-1', email: 'ada@gmail.com', email_verified: true, name: 'Ada Okafor', exp: Math.floor(Date.now() / 1000) + 600 };
+  fake.answer(() => ({ ...claims, nonce: flow.nonce }));
+
+  // Google sends the browser back from its own site: cross-site headers are expected on this one request.
+  const crossSite = { 'Sec-Fetch-Site': 'cross-site' };
+  // Without this browser's binder cookie (someone else's link), the state is refused and used up.
+  const stolen = await call(`/auth/google/callback?state=${flow.state}&code=abc`, { headers: crossSite });
+  assert.equal(stolen.location, '/#sign-in-error=expired');
+  // Nor with another browser's binder: a sign-in link someone started cannot be finished in a victim's browser.
+  const mine = await startFlow(call, cookieOf, 'google');
+  const theirs = await startFlow(call, cookieOf, 'google');
+  assert.equal((await call(`/auth/google/callback?state=${theirs.state}&code=abc`, { cookie: mine.binder, headers: crossSite })).location, '/#sign-in-error=expired');
+  assert.equal(fake.calls.length, 0);
+
+  const again = await startFlow(call, cookieOf, 'google');
+  fake.answer(() => ({ ...claims, nonce: again.nonce }));
+  const done = await call(`/auth/google/callback?state=${again.state}&code=abc`, { cookie: again.binder, headers: crossSite });
+  assert.equal(done.location, '/');
+  const cookie = cookieOf(done);
+  assert.ok(done.setCookie.some((value) => /^rounds_account=.+Max-Age=2592000/.test(value)), 'remember me was carried through');
+  assert.equal(fake.calls[0].form.get('code_verifier').length, 43);
+  assert.equal(fake.calls[0].form.get('client_secret'), 'test-secret');
+  const account = (await call('/api/account', { cookie })).body.data;
+  assert.deepEqual([account.email, account.name], ['ada@gmail.com', 'Ada Okafor']);
+  // A state works once.
+  assert.equal((await call(`/auth/google/callback?state=${again.state}&code=abc`, { cookie: again.binder, headers: crossSite })).location, '/#sign-in-error=expired');
+
+  // A token with the wrong nonce or audience is refused.
+  for (const bad of [{ nonce: 'other' }, { aud: 'someone-else' }, { iss: 'https://evil.example' }, { exp: 1 }]) {
+    const flowBad = await startFlow(call, cookieOf, 'google');
+    fake.answer(() => ({ ...claims, nonce: flowBad.nonce, ...bad }));
+    const refused = await call(`/auth/google/callback?state=${flowBad.state}&code=abc`, { cookie: flowBad.binder, headers: crossSite });
+    assert.equal(refused.location, '/#sign-in-error=failed', JSON.stringify(bad));
+    assert.equal(cookieOf(refused), undefined);
+  }
+
+  const returning = await startFlow(call, cookieOf, 'google');
+  fake.answer(() => ({ ...claims, nonce: returning.nonce, name: 'Changed Name' }));
+  const back = await call(`/auth/google/callback?state=${returning.state}&code=abc`, { cookie: returning.binder, headers: crossSite });
+  assert.equal((await call('/api/account', { cookie: cookieOf(back) })).body.data.userId, account.userId);
+});
+
+test('a verified Google email takes over an email account nobody verified, and the unverified password stops working', async (t) => {
+  const fake = fakeProviders();
+  const google = { clientId: 'client-123', clientSecret: 'test-secret' };
+  const { call, cookieOf, signUp } = await setup(t, { oauth: { google, apple: null, fetchImpl: fake.fetchImpl } });
+  // Someone signs up with Ada's address before she does.
+  const squatter = await signUp('ada@gmail.com', 'Not Ada');
+  const flow = await startFlow(call, cookieOf, 'google');
+  fake.answer(() => ({ iss: 'accounts.google.com', aud: google.clientId, sub: 'g-ada', email: 'ada@gmail.com', email_verified: true, nonce: flow.nonce, exp: Math.floor(Date.now() / 1000) + 600 }));
+  const done = await call(`/auth/google/callback?state=${flow.state}&code=abc`, { cookie: flow.binder });
+  assert.equal(done.location, '/');
+  assert.equal((await call('/api/login', { body: { username: 'ada@gmail.com', password: guestPassword } })).status, 401);
+  assert.equal((await call('/api/account', { cookie: squatter })).status, 401, 'the squatter is signed out');
+  // An unverified Google email never links to an existing account.
+  await signUp('bo@example.com', 'Bo');
+  const unverified = await startFlow(call, cookieOf, 'google');
+  fake.answer(() => ({ iss: 'accounts.google.com', aud: google.clientId, sub: 'g-bo', email: 'bo@example.com', email_verified: false, nonce: unverified.nonce, exp: Math.floor(Date.now() / 1000) + 600 }));
+  const separate = await call(`/auth/google/callback?state=${unverified.state}&code=abc`, { cookie: unverified.binder });
+  assert.equal((await call('/api/account', { cookie: cookieOf(separate) })).body.data.email, null);
+  assert.equal((await call('/api/login', { body: { username: 'bo@example.com', password: guestPassword } })).status, 200);
+});
+
+test('Apple sign-in: signed client secret, cross-site form POST answer, and the name Apple sends only the first time', async (t) => {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const apple = { servicesId: 'com.example.rounds.web', teamId: 'TEAM123456', keyId: 'KEY1234567', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  const secret = appleClientSecret(apple);
+  const [head, body, signature] = secret.split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(head, 'base64url')), { alg: 'ES256', kid: 'KEY1234567' });
+  const payload = JSON.parse(Buffer.from(body, 'base64url'));
+  assert.deepEqual([payload.iss, payload.sub, payload.aud], ['TEAM123456', 'com.example.rounds.web', 'https://appleid.apple.com']);
+  assert.ok(verify('sha256', Buffer.from(`${head}.${body}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
+
+  const fake = fakeProviders();
+  const { call, cookieOf } = await setup(t, { oauth: { google: null, apple, fetchImpl: fake.fetchImpl } });
+  const flow = await startFlow(call, cookieOf, 'apple');
+  assert.equal(flow.target.searchParams.get('response_mode'), 'form_post');
+  fake.answer(() => ({ iss: 'https://appleid.apple.com', aud: apple.servicesId, sub: 'apple-1', email: 'relay@privaterelay.appleid.com', email_verified: 'true', nonce: flow.nonce, exp: Math.floor(Date.now() / 1000) + 600 }));
+  const done = await call('/auth/apple/callback', { cookie: flow.binder, headers: { Origin: 'https://appleid.apple.com', 'Sec-Fetch-Site': 'cross-site' },
+    form: { state: flow.state, code: 'apple-code', user: JSON.stringify({ name: { firstName: 'Ada', lastName: 'Okafor' } }) } });
+  assert.equal(done.location, '/');
+  assert.equal(fake.calls[0].url, 'https://appleid.apple.com/auth/token');
+  assert.equal(fake.calls[0].form.get('client_secret').split('.').length, 3);
+  const account = (await call('/api/account', { cookie: cookieOf(done) })).body.data;
+  assert.deepEqual([account.name, account.email], ['Ada Okafor', 'relay@privaterelay.appleid.com']);
+  // Cross-site requests are still refused everywhere else.
+  assert.equal((await call('/api/login', { headers: { 'Sec-Fetch-Site': 'cross-site' }, body: { username: 'x', password: 'y' } })).status, 403);
+  assert.equal((await call('/api/account', { headers: { Origin: 'https://appleid.apple.com' } })).status, 403);
+});

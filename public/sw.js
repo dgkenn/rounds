@@ -1,4 +1,4 @@
-const CACHE = 'rounds-shell-v8';
+const CACHE = 'rounds-shell-v9';
 const SHELL = ['/', '/index.html', '/app.js', '/storage.js', '/styles.css', '/vendor/jsQR.js', '/manifest.webmanifest', '/icon.svg', '/fonts/big-shoulders-display-latin-800-normal.woff2', '/fonts/instrument-sans-latin-400-normal.woff2', '/fonts/instrument-sans-latin-600-normal.woff2'];
 
 self.addEventListener('install', event => {
@@ -16,7 +16,8 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode !== 'navigate' && !SHELL.includes(url.pathname)) return;
-  if (url.pathname.startsWith('/api/')) return;
+  // The API and the Google and Apple sign-in round trips always go straight to the network.
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
   event.respondWith(fetch(request).catch(async () => {
     const cache = await caches.open(CACHE);
     return cache.match(request.mode === 'navigate' ? '/' : url.pathname);

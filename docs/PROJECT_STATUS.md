@@ -6,10 +6,39 @@
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 141 tests: 141 pass, 0 fail |
-| `npm run test:browser` | 47 tests: 47 pass in a single run |
+| `npm test` | 150 tests: 150 pass, 0 fail |
+| `npm run test:browser` | 49 tests: 49 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
+
+## Hosting on Render, durable storage and accounts (this revision)
+
+- **Render deploy fixed.** The Render service builds from Docker, and the repo had no `Dockerfile`, so every build failed. The image now runs the server with runtime dependencies only. Verified live at https://roundsdrinks.onrender.com.
+- **Storage across restarts.** Litestream streams the four SQLite files to an S3-compatible bucket (Cloudflare R2 free tier) and restores them at start. Inactive until the `LITESTREAM_*` variables are set on Render. Not yet exercised against a real bucket.
+- **Accounts.**
+  - Guests sign up with email and password, Google, or Apple. Google and Apple show only when their settings are present.
+  - The bar QR (`?venue=small-victories`) names the bar on the sign-in screen.
+  - Staff join through single-use, 7-day invite links that only the owner creates. Their bartender or manager role is checked again on every request.
+  - Each working session is tied to the account that opened it.
+  - The order service takes its staff list from the accounts store instead of the fixed Bartender A and B. Local rehearsal mode keeps A and B.
+- **Wrong-password lockout.** Changed from 5 per address to 10 per account and 20 per address, because a bar's guests share one Wi-Fi address. The auth tests were updated to the new rule, with an added address-limit test. The sign-in error now says "email or username".
+- **Tests added.** 9 HTTP tests in `test/accounts.test.mjs`, covering:
+  - sign-up and sign-in
+  - guest role limits and orders across devices
+  - borrowed sessions
+  - invites: single use, withdrawal, owner-only
+  - removal ending access
+  - venues and the bar QR
+  - Google: PKCE, the state bound to the browser, nonce, audience, issuer and expiry
+  - takeover of an unverified email account
+  - Apple: the signed client secret and the form-post answer
+
+  Also 2 browser tests in `test/browser/accounts.spec.mjs`.
+- **Mutation checks.** Each was broken on purpose, and a test failed each time: the browser binding of the sign-in state, the staff role check, the per-request staff re-check, and removing a squatter's password.
+- **Limits.**
+  - No email verification or password reset (needs an email service).
+  - Google and Apple are tested against stand-in token endpoints, not the real providers.
+  - The owner account can be locked for 15 minutes by anyone who knows its username (10 wrong passwords).
 
 ## Test evidence (2026-12-08, Windows 11, Node 24.18.0, Chromium via Playwright 1.65.2)
 

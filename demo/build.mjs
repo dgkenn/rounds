@@ -40,7 +40,7 @@ const demoPlugin = (role) => ({
     b.onResolve({ filter: /^(node:(sqlite|crypto|fs|path)|fs|path|crypto)$/ }, (args) => ({ path: shim(map[args.path]) }));
     b.onLoad({ filter: /src[\\/]catalog\.mjs$/ }, async () => ({ contents: await catalogSource(), loader: 'js' }));
     b.onLoad({ filter: /src[\\/]domain\.mjs$/ }, async (args) => ({ loader: 'js', resolveDir: dirname(args.path),
-      contents: replaceExact(await readFile(args.path, 'utf8'), 'domain.mjs', [["venueId === 'small-victories' ? 'Small Victories'", `venueId === 'small-victories' ? '${venue}'`]]) }));
+      contents: replaceExact(await readFile(args.path, 'utf8'), 'domain.mjs', [["export const venues = Object.freeze({ 'small-victories': 'Small Victories' });", `export const venues = Object.freeze({ 'small-victories': '${venue}' });`]]) }));
     b.onLoad({ filter: /public[\\/]storage\.js$/ }, async (args) => ({ loader: 'js',
       contents: replaceExact(await readFile(args.path, 'utf8'), 'storage.js', [["'rounds-local-v1'", `'rounds-demo-${role}-v1'`]]) }));
     b.onLoad({ filter: /public[\\/]app\.js$/ }, async (args) => ({ loader: 'js', resolveDir: dirname(args.path),

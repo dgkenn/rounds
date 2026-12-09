@@ -24,6 +24,7 @@ export function createDemoApi() {
   async function route(method, path, token, body) {
     if (method === 'GET' && path === '/api/health') return { data: { mode, productionEnabled: false, toastMode: toast.mode } };
     if (method === 'GET' && path === '/api/account') return { data: { username: null, required: false } };
+    if (method === 'GET' && path === '/api/sign-in-options') return { data: { required: false, signUp: false, google: false, apple: false, venues: { 'small-victories': 'The Demo Bar' } } };
     // Owner sign-in is never on in the demo, as on a local server without it.
     if (method === 'POST' && path === '/api/login') throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
     if (method === 'POST' && path === '/api/logout') return { data: { username: null, required: false } };
@@ -40,6 +41,11 @@ export function createDemoApi() {
     const actor = sessions.get(token);
     if (!actor) throw fail(401, 'SESSION_REQUIRED', 'Your local session has expired. Reopen this workspace.');
     const requireManager = () => { if (actor.role !== 'manager') throw fail(403, 'forbidden', 'Manager access is required.'); };
+    if (method === 'GET' && path === '/api/staff/directory') {
+      if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
+      return { data: [{ id: 'bartender-a', name: 'Bartender A', role: 'bartender', canOwn: true }, { id: 'bartender-b', name: 'Bartender B', role: 'bartender', canOwn: true },
+        { id: 'manager-local', name: 'Manager', role: 'manager', canOwn: false }] };
+    }
     if (method === 'GET' && path === '/api/orders') return { data: service.listOrders(actor) };
     if (method === 'GET' && path === '/api/dashboard') return { data: service.dashboard(actor) };
     if (method === 'POST' && path === '/api/orders') return { status: 201, data: await service.checkout(actor, body) };

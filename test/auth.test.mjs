@@ -58,7 +58,8 @@ test('with an owner account every API except health and sign-in needs the sign-i
   const manager = (await call('/api/session', { body: { role: 'manager' }, cookie })).body.data;
   assert.equal((await call('/api/dashboard', { cookie, token: manager.token })).status, 200);
   assert.equal((await call('/api/dashboard', { token: manager.token })).status, 401);
-  assert.deepEqual((await call('/api/account', { cookie })).body.data, { username, required: true });
+  const account = (await call('/api/account', { cookie })).body.data;
+  assert.deepEqual({ username: account.username, required: account.required, owner: account.owner }, { username, required: true, owner: true });
 });
 
 test('sign-in sets a locked-down cookie; remember me keeps it for 30 days, otherwise it ends with the browser', async (t) => {
@@ -78,26 +79,35 @@ test('sign-in sets a locked-down cookie; remember me keeps it for 30 days, other
   assert.equal((await call('/api/account', { cookie: plain.cookie })).status, 200);
 });
 
-test('wrong passwords give one message and five failures lock sign-in for that address', async (t) => {
+// Guests at a bar share one Wi-Fi address, so the lock counts per account (10) and per address (20), not 5 per address.
+test('wrong passwords give one message and ten failures lock sign-in for that account', async (t) => {
   const { call } = await setup(t);
   const wrongUser = await call('/api/login', { body: { username: 'someone', password } });
   const wrongPassword = await call('/api/login', { body: { username, password: 'nope nope nope' } });
   assert.equal(wrongUser.status, 401);
   assert.deepEqual(wrongUser.body, wrongPassword.body);
   assert.equal(wrongUser.setCookie, null);
-  for (let attempt = 0; attempt < 3; attempt += 1) await call('/api/login', { body: { username, password: 'nope nope nope' } });
+  for (let attempt = 0; attempt < 9; attempt += 1) await call('/api/login', { body: { username, password: 'nope nope nope' } });
   const locked = await call('/api/login', { body: { username, password } });
   assert.equal(locked.status, 429);
   assert.equal(locked.body.error.code, 'SIGN_IN_LOCKED');
   assert.equal((await call('/api/login', { body: { username, password: 123 } })).status, 429);
 });
 
-test('a burst of parallel wrong passwords cannot get past the five-attempt limit', async (t) => {
+test('a burst of parallel wrong passwords cannot get past the ten-attempt account limit', async (t) => {
   const { call } = await setup(t);
-  const results = await Promise.all(Array.from({ length: 20 }, () => call('/api/login', { body: { username, password: 'nope nope nope' } })));
+  const results = await Promise.all(Array.from({ length: 30 }, () => call('/api/login', { body: { username, password: 'nope nope nope' } })));
   const statuses = results.map((result) => result.status);
-  assert.equal(statuses.filter((status) => status === 401).length, 5);
-  assert.equal(statuses.filter((status) => status === 429).length, 15);
+  assert.equal(statuses.filter((status) => status === 401).length, 10);
+  assert.equal(statuses.filter((status) => status === 429).length, 20);
+});
+
+test('twenty wrong passwords from one address lock that address, whichever accounts they try', async (t) => {
+  const { call } = await setup(t);
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    assert.equal((await call('/api/login', { body: { username: `guest${attempt}@example.com`, password: 'nope nope nope' } })).status, 401);
+  }
+  assert.equal((await call('/api/login', { body: { username, password } })).status, 429);
 });
 
 // fetch() will not send a custom Host header, so the proxy's request is made with node:http.

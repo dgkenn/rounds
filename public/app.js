@@ -40,7 +40,22 @@ const option = (label, action, value = '', { className = '', disabled = false, p
 const empty = (heading, note, name = 'orders') => `<div class="empty"><span class="empty-icon">${icon(name)}</span><strong>${heading}</strong><p>${note}</p></div>`;
 const chip = (label, type = '') => `<span class="chip${type ? ` chip-${type}` : ''}">${escape(label)}</span>`;
 const prohibited = () => !state.online || !state.revalidated || !state.session || state.sessionExpired || state.busy;
-const sessionKey = (role = state.role, staff = state.staff) => `session:${role}${role === 'bartender' ? `:${staff}` : ''}`;
+// Hosted: one saved session per account, venue and role, so a shared device never reuses someone else's. Local: as before.
+const hosted = () => Boolean(state.account?.required);
+const sessionKey = (role = state.role, staff = state.staff) => hosted()
+  ? `session:${state.account.userId}:${state.venueId}:${role}` : `session:${role}${role === 'bartender' ? `:${staff}` : ''}`;
+// Roles this account may open at this venue. The server enforces the same rule; this only hides what would be refused.
+function allowedRoles() {
+  if (!hosted()) return Object.keys(roles);
+  const role = state.account.roles?.[state.venueId];
+  return role === 'manager' ? ['customer', 'bartender', 'manager'] : role === 'bartender' ? ['customer', 'bartender'] : ['customer'];
+}
+function remembered(key, fallback) {
+  try { return localStorage.getItem(`rounds:${key}`) ?? fallback; } catch { return fallback; }
+}
+function remember(key, value) {
+  try { if (value === null) localStorage.removeItem(`rounds:${key}`); else localStorage.setItem(`rounds:${key}`, value); } catch { /* Optional. */ }
+}
 const accountKey = (purpose, actor = state.session?.actor) => `${purpose}:${actor?.role}:${actor?.id}`;
 const normalizedBasket = previous => ({ ...basketDefault, ...previous });
 
@@ -59,7 +74,8 @@ const state = {
   online: navigator.onLine, revalidated: false,
   session: null, sessionExpired: false, loading: true, busy: false, durable: false,
   menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
-  account: null, signIn: false, signInError: '', signInName: '',
+  account: null, signIn: false, signInError: '', signInName: '', signUp: false, options: null, invite: null,
+  venueId: remembered('venue', 'small-victories'), directory: [], staffAdmin: null, inviteLink: null, venueQr: '',
   customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -140,11 +156,14 @@ function setConnection(online) {
 }
 
 function staffName(id) {
-  return id === 'bartender-a' ? 'Bartender A' : id === 'bartender-b' ? 'Bartender B' : id;
+  if (!id) return id;
+  const known = state.directory.find(person => person.id === id)?.name;
+  if (known) return known;
+  return id === 'bartender-a' ? 'Bartender A' : id === 'bartender-b' ? 'Bartender B' : hosted() ? 'Former staff' : id;
 }
 
 function selectRole(role) {
-  if (!Object.hasOwn(roles, role) || state.role === role || state.busy) return;
+  if (!allowedRoles().includes(role) || state.role === role || state.busy) return;
   state.role = role;
   savePreference('role', role);
   loadWorkspace();
@@ -155,7 +174,7 @@ async function getSession(role, staff) {
   async function loadOrCreate() {
     const savedSession = await read(key);
     if (savedSession || !navigator.onLine) return savedSession;
-    const body = role === 'bartender' ? { role, staffId: staff } : { role };
+    const body = hosted() ? { role, venueId: state.venueId } : role === 'bartender' ? { role, staffId: staff } : { role };
     const session = await request('/session', { method: 'POST', body, token: null });
     await write(key, session);
     return session;
@@ -166,6 +185,7 @@ async function getSession(role, staff) {
 let workspaceVersion = 0;
 async function loadWorkspace() {
   const version = ++workspaceVersion;
+  if (!allowedRoles().includes(state.role)) { state.role = 'customer'; savePreference('role', 'customer'); }
   const { role, staff } = state;
   state.loading = true;
   state.revalidated = false;
@@ -174,7 +194,7 @@ async function loadWorkspace() {
   state.orders = [];
   state.basket = { ...basketDefault };
   state.dashboard = null;
-  Object.assign(state, { menuSource: null, closeouts: null, closeoutDraft: null });
+  Object.assign(state, { menuSource: null, closeouts: null, closeoutDraft: null, staffAdmin: null, inviteLink: null, directory: role === 'customer' ? [] : state.directory });
   state.lookup = '';
   state.scanToken = '';
   state.scanOrder = '';
@@ -197,6 +217,7 @@ async function loadWorkspace() {
     if (version !== workspaceVersion) return;
     state.loading = false;
     render();
+    if (role !== 'customer' && state.session) loadDirectory(version);
     await refresh({ quiet: false });
     await consumeClaimLink();
   } catch (error) {
@@ -207,6 +228,16 @@ async function loadWorkspace() {
     render();
     toast(error.message, 'warning');
   }
+}
+
+// Staff names for transfers, tips and the event log.
+async function loadDirectory(version) {
+  try {
+    const list = await request('/staff/directory');
+    if (version !== workspaceVersion) return;
+    state.directory = Array.isArray(list) ? list : [];
+    render();
+  } catch { /* Names fall back to the stored ids. */ }
 }
 
 async function restoreWorkspace(version, actor) {
@@ -336,7 +367,7 @@ function render() {
   const focusAction = focus?.dataset.action;
   const focusValue = focus?.dataset.value;
   const previousPosition = focus instanceof HTMLInputElement && ['text', 'search'].includes(focus.type) ? [focus.selectionStart, focus.selectionEnd] : null;
-  $('#account').innerHTML = state.account?.username && !state.signIn ? option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' }) : '';
+  $('#account').innerHTML = state.account?.username && !state.signIn ? `${hosted() ? `<span class="account-name">${escape(state.account.name)}</span>` : ''}${option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' })}` : '';
   if (state.signIn) {
     $('#roles').innerHTML = '';
     $('#notices').innerHTML = '';
@@ -344,7 +375,7 @@ function render() {
     if (!focus || !focus.isConnected || focus === document.body) $(state.signInName ? '#sign-in-password' : '#sign-in-username')?.focus();
     return;
   }
-  $('#roles').innerHTML = Object.entries(roles).map(([key, label]) => option(`${icon({ customer: 'bag', bartender: 'board', manager: 'settings' }[key])}<span>${label}</span>`, 'role', key, { className: `role-button${state.role === key ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key })).join('');
+  $('#roles').innerHTML = Object.entries(roles).filter(([key]) => allowedRoles().includes(key)).map(([key, label]) => option(`${icon({ customer: 'bag', bartender: 'board', manager: 'settings' }[key])}<span>${label}</span>`, 'role', key, { className: `role-button${state.role === key ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key })).join('');
   renderNotices();
   if (state.loading) content.innerHTML = '<div class="empty loading" role="status">Loading the workspace…</div>';
   else if (state.role === 'customer') content.innerHTML = customerWorkspace();
@@ -361,38 +392,65 @@ function render() {
   if (!state.loading && state.role === 'customer' && state.customerView === 'orders') loadQr();
 }
 
-// Owner sign-in. The browser keeps only an HttpOnly cookie; "Remember me" makes it last 30 days.
+// Sign-in and sign-up. The browser keeps only an HttpOnly cookie; "Remember me" makes it last 30 days.
+// Google and Apple appear when the server has them set up; both bring the guest back here signed in.
+const signInErrors = {
+  cancelled: 'Sign-in was cancelled. Choose a way to sign in.',
+  expired: 'That sign-in took too long or was opened in another browser. Try again.',
+  failed: 'That sign-in could not be confirmed. Try again or use email.',
+};
 function signInScreen() {
+  const options = state.options ?? {};
+  const venueName = options.venues?.[state.venueId];
+  const signUp = state.signUp && options.signUp;
+  const providers = [
+    options.google && `<a class="btn provider-button wide" href="/auth/google/start?remember=1">Continue with Google</a>`,
+    options.apple && `<a class="btn provider-button wide" href="/auth/apple/start?remember=1">Continue with Apple</a>`,
+  ].filter(Boolean).join('');
+  const fields = signUp
+    ? `<div class="field"><label for="sign-up-name">Your name</label><input id="sign-up-name" name="name" autocomplete="name" required maxlength="60"></div>
+      <div class="field"><label for="sign-in-username">Email</label><input id="sign-in-username" name="username" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required value="${escape(state.signInName)}"></div>
+      <div class="field"><label for="sign-in-password">Password</label><input id="sign-in-password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-hint">At least 8 characters.</p></div>`
+    : `<div class="field"><label for="sign-in-username">Email or username</label><input id="sign-in-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${escape(state.signInName)}"></div>
+      <div class="field"><label for="sign-in-password">Password</label><input id="sign-in-password" name="password" type="password" autocomplete="current-password" required></div>`;
+  const switcher = options.signUp
+    ? `<p class="sign-in-switch">${signUp ? 'Already have an account?' : 'New to Rounds?'} ${option(signUp ? 'Sign in' : 'Create an account', 'sign-up-mode', signUp ? 'off' : 'on', { className: 'link-button' })}</p>` : '';
   return `<section class="sign-in" aria-labelledby="sign-in-title">
-    <h1 id="sign-in-title">Sign in to Rounds</h1>
+    ${venueName ? `<p class="sign-in-venue">Ordering at <strong>${escape(venueName)}</strong></p>` : ''}
+    <h1 id="sign-in-title">${signUp ? 'Create your Rounds account' : 'Sign in to Rounds'}</h1>
+    ${state.invite ? '<p class="notice sign-in-invite">You have a staff invite. Sign in or create an account to join the team.</p>' : ''}
     <p class="sign-in-note">Simulated payments and POS. No real charges.</p>
-    <form id="sign-in-form" class="sign-in-form" novalidate>
-      <div class="field"><label for="sign-in-username">Username</label>
-        <input id="sign-in-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${escape(state.signInName)}"></div>
-      <div class="field"><label for="sign-in-password">Password</label>
-        <input id="sign-in-password" name="password" type="password" autocomplete="current-password" required></div>
-      <label class="check-field"><input type="checkbox" name="remember" id="sign-in-remember"><span>Remember me on this device</span></label>
+    ${providers ? `<div class="provider-list">${providers}</div><p class="or-divider"><span>or use email</span></p>` : ''}
+    <form id="sign-in-form" class="sign-in-form" novalidate data-mode="${signUp ? 'sign-up' : 'sign-in'}">
+      ${fields}
+      <label class="check-field"><input type="checkbox" name="remember" id="sign-in-remember"${signUp ? ' checked' : ''}><span>Remember me on this device</span></label>
       ${state.signInError ? `<p class="form-error" role="alert">${escape(state.signInError)}</p>` : ''}
-      <button class="btn btn-primary wide" type="submit"${state.busy ? ' disabled' : ''}>Sign in</button>
+      <button class="btn btn-primary wide" type="submit"${state.busy ? ' disabled' : ''}>${signUp ? 'Create account' : 'Sign in'}</button>
     </form>
+    ${switcher}
   </section>`;
 }
 
 function showSignIn(message = '') {
   workspaceVersion += 1;
-  Object.assign(state, { signIn: true, signInError: message, account: null, loading: false, session: null, busy: false });
+  Object.assign(state, { signIn: true, signInError: message, account: null, loading: false, session: null, busy: false, directory: [], staffAdmin: null, inviteLink: null });
   render();
 }
 
 async function signIn(form) {
   const fields = new FormData(form);
+  const signUp = form.dataset.mode === 'sign-up';
   state.signInName = String(fields.get('username') ?? '').trim();
-  const body = { username: state.signInName, password: String(fields.get('password') ?? ''), remember: fields.get('remember') === 'on' };
+  const remember = fields.get('remember') === 'on';
+  const body = signUp
+    ? { name: String(fields.get('name') ?? '').trim(), email: state.signInName, password: String(fields.get('password') ?? ''), remember }
+    : { username: state.signInName, password: String(fields.get('password') ?? ''), remember };
   state.busy = true;
   render();
   try {
-    const account = await request('/login', { method: 'POST', token: null, body });
-    Object.assign(state, { signIn: false, signInError: '', busy: false, account });
+    const account = await request(signUp ? '/signup' : '/login', { method: 'POST', token: null, body });
+    Object.assign(state, { signIn: false, signInError: '', busy: false, signUp: false, account });
+    await acceptInvite();
     loadWorkspace();
   } catch (error) {
     showSignIn(error.message);
@@ -404,13 +462,57 @@ async function signOut() {
   showSignIn();
 }
 
+// Links into the app: #invite=<token> (a staff invite), #sign-in-error=<reason> (back from Google or Apple),
+// ?venue=<id> (the QR at the bar). Each is taken out of the address bar once read.
+function takeLinks() {
+  const hash = location.hash;
+  const params = new URLSearchParams(location.search);
+  const venue = params.get('venue');
+  let clean = false;
+  if (hash.startsWith('#invite=')) {
+    try { sessionStorage.setItem('rounds:invite', hash.slice(8)); } catch { state.invite = hash.slice(8); }
+    clean = true;
+  }
+  if (hash.startsWith('#sign-in-error=')) { state.signInError = signInErrors[hash.slice(15)] ?? signInErrors.failed; clean = true; }
+  if (venue) { state.venueId = venue; remember('venue', venue); params.delete('venue'); clean = true; }
+  try { state.invite ??= sessionStorage.getItem('rounds:invite'); } catch { /* Kept in memory instead. */ }
+  if (clean) history.replaceState(null, '', location.pathname + (params.size ? `?${params}` : '') + (hash.startsWith('#claim=') ? hash : ''));
+}
+
+async function acceptInvite() {
+  if (!state.invite || !hosted()) return;
+  const token = state.invite;
+  state.invite = null;
+  try { sessionStorage.removeItem('rounds:invite'); } catch { /* Nothing stored. */ }
+  try {
+    const joined = await request('/invites/accept', { method: 'POST', token: null, body: { token } });
+    state.account = joined.account;
+    state.venueId = joined.venueId;
+    remember('venue', joined.venueId);
+    state.role = joined.role;
+    savePreference('role', joined.role);
+    toast(`You joined ${joined.venueName} as ${joined.role === 'manager' ? 'a manager' : 'a bartender'}.`);
+  } catch (error) {
+    toast(error.message, 'warning');
+  }
+}
+
 async function start() {
+  takeLinks();
   takeClaimLink();
+  try { state.options = await request('/sign-in-options', { token: null }); } catch { state.options = null; }
+  if (state.options?.venues && !Object.hasOwn(state.options.venues, state.venueId)) {
+    toast('That bar is not on Rounds. Showing Small Victories.', 'warning');
+    state.venueId = 'small-victories';
+    remember('venue', null);
+  }
   try {
     state.account = await request('/account', { token: null });
   } catch (error) {
-    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn();
+    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn(state.signInError);
   }
+  state.signInError = '';
+  await acceptInvite();
   loadWorkspace();
 }
 
@@ -686,7 +788,7 @@ function bartenderWorkspace() {
   ], 'Production views');
   const staffSwitch = `<div class="station-switch" aria-label="Demo bartender">${['bartender-a', 'bartender-b'].map(id => option(escape(staffName(id)), 'staff', id, { className: `category${state.staff === id ? ' selected' : ''}`, disabled: state.busy, pressed: state.staff === id })).join('')}</div>`;
   return `<h1 class="sr-only">Service board</h1>
-    <div class="workspace-heading"><div><h2>${escape(staffName(state.staff))}’s queue</h2><p>Orders assigned to this station</p></div>${staffSwitch}</div>
+    <div class="workspace-heading"><div><h2>${escape(hosted() ? state.account.name : staffName(state.staff))}’s queue</h2><p>${hosted() ? 'Orders you have claimed' : 'Orders assigned to this station'}</p></div>${hosted() ? '' : staffSwitch}</div>
     <div class="metric-grid bartender-metrics">${metrics}</div>
     <div class="service-layout${captured.length || held.length ? ' has-queue' : ''}"><section class="panel production">${panelHeading('Production', chip(count(captured.length, 'order')))}${tabs}<div class="panel-body stack">${state.barView === 'drinks' ? groupedDrinks(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.', 'board')}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}</div></section>${claimPanel()}</div>`;
 }
@@ -780,18 +882,55 @@ function managerWorkspace() {
   const activity = state.managerView === 'activity';
   const menuView = state.managerView === 'menu';
   const closeoutView = state.managerView === 'closeout';
+  const staffView = state.managerView === 'staff';
   const dashboard = state.dashboard;
   const metrics = dashboard?.metrics;
   const tabs = subnav([
     [`${icon('settings')} Overview`, 'manager-view', 'overview', overview],
     [`${icon('check')} Close out`, 'manager-view', 'closeout', closeoutView],
-    [`${icon('orders')} Orders & refunds`, 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView],
+    [`${icon('orders')} Orders & refunds`, 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView && !staffView],
     [`${icon('cocktail')} Menu availability`, 'manager-view', 'menu', menuView],
     [`${icon('board')} Sync & event log`, 'manager-view', 'activity', activity],
+    ...(hosted() ? [[`${icon('bag')} Staff & bar QR`, 'manager-view', 'staff', staffView]] : []),
   ], 'Manager views');
   const metricGrid = metrics && overview ? `<div class="metric-grid manager-metrics">${metric('Orders', metrics.orders)}${metric('Charged', money(metrics.captured), 'lime')}${metric('Refunded', money(metrics.refunded))}${metric('Waiting for POS', metrics.pendingPos, metrics.pendingPos ? 'amber' : '')}${metric('Payments to check', metrics.uncertainPayments, metrics.uncertainPayments ? 'amber' : '')}${metric('Books', metrics.ledgerBalance ? money(metrics.ledgerBalance) : 'Balanced', metrics.ledgerBalance ? 'amber' : '')}</div>` : '';
-  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : refundPanel();
+  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : refundPanel();
   return `<h1 class="sr-only">Venue operations</h1>${tabs}${metricGrid}${panel}`;
+}
+
+// Owner: invite staff by link, see who is on the team, remove people. Every manager: the QR to put on the bar.
+function staffPanel() {
+  const venueName = state.options?.venues?.[state.venueId] ?? 'this bar';
+  const qr = `<section class="panel">${panelHeading('Bar QR')}<div class="panel-body bar-qr">${state.venueQr
+    ? `<img src="${escape(state.venueQr)}" alt="QR code that opens Rounds at ${escape(venueName)}"><div class="stack"><p>Print this and put it on the bar. Guests scan it with their phone camera to open the ${escape(venueName)} menu and sign in.</p><a class="btn" href="${escape(state.venueQr)}" download="${escape(state.venueId)}-bar-qr.svg">Download QR</a></div>`
+    : '<p>Loading the QR…</p>'}</div></section>`;
+  if (!state.account?.owner) return `<div class="stack">${qr}<section class="panel">${panelHeading('Staff')}<div class="panel-body"><p>Only the owner can invite or remove staff.</p></div></section></div>`;
+  const admin = state.staffAdmin;
+  const roleName = role => role === 'manager' ? 'Manager' : 'Bartender';
+  const members = admin?.members ?? [];
+  const invites = admin?.invites ?? [];
+  const link = state.inviteLink ? `<div class="invite-link" role="status"><p><strong>Invite for ${escape(state.inviteLink.name)} (${roleName(state.inviteLink.role)})</strong>. Send this link to them. It works once, for 7 days.</p>
+      <input class="id-text" readonly value="${escape(state.inviteLink.link)}" aria-label="Invite link"><div class="button-row">${option('Copy link', 'copy-invite', '', { className: 'btn btn-small' })}${navigator.share ? option('Share', 'share-invite', '', { className: 'btn btn-small' }) : ''}</div></div>` : '';
+  const form = `<form id="invite-form" class="invite-form"><div class="field"><label for="invite-name">Name</label><input id="invite-name" name="name" required maxlength="60" autocomplete="off"></div>
+      <div class="field"><label for="invite-role">Role</label><select id="invite-role" name="role"><option value="bartender">Bartender</option><option value="manager">Manager</option></select></div>
+      <button class="btn btn-primary"${prohibited() ? ' disabled' : ''}>Create invite link</button></form>`;
+  const memberRows = members.length ? members.map(member => `<div class="list-row"><div><strong>${escape(member.name)}</strong><p>${roleName(member.role)}${member.email ? `, ${escape(member.email)}` : ''}</p></div>${option('Remove', 'staff-remove', member.id, { className: 'btn btn-small btn-danger', disabled: prohibited() })}</div>`).join('')
+    : empty('No staff yet', 'Invite your bartenders and managers. They sign in with their own accounts.', 'board');
+  const inviteRows = invites.map(invite => `<div class="list-row"><div><strong>${escape(invite.name)}</strong><p>${roleName(invite.role)} invite, expires ${escape(timestamp(invite.expiresAt))}</p></div>${option('Withdraw', 'invite-revoke', invite.id, { className: 'btn btn-small', disabled: prohibited() })}</div>`).join('');
+  return `<div class="manager-layout">
+    <section class="panel">${panelHeading('Invite staff')}<div class="panel-body stack">${form}${link}</div></section>
+    <section class="panel">${panelHeading('Team', chip(`${members.length} ${members.length === 1 ? 'person' : 'people'}`))}<div class="panel-body stack">${memberRows}${inviteRows ? `<h3>Pending invites</h3>${inviteRows}` : ''}</div></section>
+  </div>${qr}`;
+}
+
+async function staffCall(path, body, success) {
+  return perform(async () => {
+    const result = await request(path, { method: 'POST', body });
+    if (result?.link) state.inviteLink = result;
+    else state.staffAdmin = result;
+    if (result?.link) state.staffAdmin = await request('/staff');
+    return result;
+  }, success);
 }
 
 function controlsPanel() {
@@ -874,12 +1013,16 @@ const frozenStates = new Set(['entered', 'verified', 'discrepancy', 'waived']);
 
 let extrasVersion = 0;
 async function loadExtras({ redraw = true } = {}) {
-  if (state.session?.actor.role !== 'manager' || !['menu', 'closeout'].includes(state.managerView) || !navigator.onLine) return;
+  if (state.session?.actor.role !== 'manager' || !['menu', 'closeout', 'staff'].includes(state.managerView) || !navigator.onLine) return;
   const version = ++extrasVersion;
   const workspace = workspaceVersion;
   try {
     const changes = {};
-    if (!state.bridge) changes.bridge = await request('/bridge/status');
+    if (state.managerView === 'staff') {
+      if (!state.venueQr) changes.venueQr = URL.createObjectURL(await request('/venue-qr', { format: 'blob' }));
+      if (state.account?.owner) changes.staffAdmin = await request('/staff');
+    }
+    if (!state.bridge && state.managerView !== 'staff') changes.bridge = await request('/bridge/status');
     if (state.managerView === 'menu') changes.menuSource = await request('/menu/source');
     if (state.managerView === 'closeout') {
       const list = await request('/closeouts');
@@ -1261,10 +1404,13 @@ function orderDialog(order, action) {
     });
   }
   if (action === 'transfer') {
-    const destination = order.ownerId === 'bartender-a' ? 'bartender-b' : 'bartender-a';
-    openDialog('Transfer order', `<form class="stack">${heading}<p>Assign this order to <strong>${escape(staffName(destination))}</strong>. Their station will own preparation and handoff.</p><button class="btn btn-primary">Confirm transfer</button></form>`, () => {
+    const candidates = state.directory.filter(person => person.canOwn !== false && person.id !== order.ownerId);
+    if (!candidates.length) { toast('No other staff member can take this order yet.', 'warning'); return; }
+    const choice = candidates.length === 1 ? `<p>Assign this order to <strong>${escape(candidates[0].name)}</strong>. Their station will own preparation and handoff.</p><input type="hidden" name="ownerId" value="${escape(candidates[0].id)}">`
+      : `<div class="field"><label for="transfer-to">Assign this order to</label><select id="transfer-to" name="ownerId">${candidates.map(person => `<option value="${escape(person.id)}">${escape(person.name)}</option>`).join('')}</select></div><p>Their station will own preparation and handoff.</p>`;
+    openDialog('Transfer order', `<form class="stack">${heading}${choice}<button class="btn btn-primary">Confirm transfer</button></form>`, form => {
       dialog.close();
-      return mutateOrder(order, action, { ...data, ownerId: destination }, 'Transfer recorded.');
+      return mutateOrder(order, action, { ...data, ownerId: String(form.get('ownerId')) }, 'Transfer recorded.');
     });
   }
   if (action === 'cancel') openDialog('Cancel order', `<form class="stack">${heading}<p>Cancel this waiting order and request a simulated authorization void?</p><button class="btn btn-danger">Confirm cancellation</button></form>`, () => {
@@ -1595,6 +1741,21 @@ const actionHandlers = {
   category: category => { state.category = category; render(); },
   add: addItem,
   'sign-out': signOut,
+  'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
+  'copy-invite': async () => {
+    try { await navigator.clipboard.writeText(state.inviteLink.link); toast('Invite link copied.'); }
+    catch { $('.invite-link input')?.select(); toast('Select the link and copy it.', 'warning'); }
+  },
+  'share-invite': () => navigator.share?.({ title: 'Join the Rounds team', text: `You're invited to work on Rounds at ${state.options?.venues?.[state.venueId] ?? 'the bar'}.`, url: state.inviteLink.link }).catch(() => {}),
+  'invite-revoke': id => staffCall('/staff/invites/revoke', { id }, 'Invite withdrawn. That link no longer works.'),
+  'staff-remove': id => {
+    const member = state.staffAdmin?.members.find(person => person.id === id);
+    if (!member) return;
+    openDialog('Remove from staff', `<form class="stack"><p>Remove <strong>${escape(member.name)}</strong> from the staff? They lose bartender and manager access at once and keep their guest account. Orders they own stay with them until a manager transfers them.</p><button class="btn btn-danger">Remove</button></form>`, () => {
+      dialog.close();
+      return staffCall('/staff/remove', { userId: id }, `${member.name} was removed from the staff.`);
+    });
+  },
   decrease: index => changeQuantity(Number(index), -1),
   increase: index => changeQuantity(Number(index), 1),
   tip: bps => mutateBasket(basket => ({ ...basket, tipBps: Number(bps) })),
@@ -1706,6 +1867,11 @@ document.addEventListener('keydown', event => {
 document.addEventListener('submit', event => {
   if (event.target.id === 'sign-in-form') { event.preventDefault(); if (!state.busy) signIn(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
+  if (event.target.id === 'invite-form') {
+    event.preventDefault();
+    const fields = new FormData(event.target);
+    return staffCall('/staff/invites', { name: String(fields.get('name') ?? '').trim(), role: String(fields.get('role')) }, 'Invite link ready. Send it to them.');
+  }
   if (event.target.id === 'settings-form') {
     event.preventDefault();
     const fields = new FormData(event.target);

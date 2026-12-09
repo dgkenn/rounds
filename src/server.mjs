@@ -3,9 +3,11 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
-import { RoundsService, guestConfig } from './domain.mjs';
+import { RoundsService, guestConfig, venues } from './domain.mjs';
 import { SessionStore } from './sessions.mjs';
-import { AccountSessions, LoginLimiter, readCookie, rememberSeconds, verifyPassword } from './accounts.mjs';
+import { Throttle, readCookie } from './accounts.mjs';
+import { Identity, ownerId, rememberSeconds } from './identity.mjs';
+import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
 import { businessDate } from './bridge/business-date.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
 import { ToastClient } from './bridge/toast/client.mjs';
@@ -68,10 +70,25 @@ async function bodyOf(req) {
   return body;
 }
 
+// Apple returns its sign-in result as an HTML form POST (application/x-www-form-urlencoded).
+async function formOf(req) {
+  if ((req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') throw fail(415, 'FORM_REQUIRED', 'Send a form.');
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 16384) throw fail(413, 'BODY_TOO_LARGE', 'Request is too large.');
+    chunks.push(chunk);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+}
+
 // owner: { username, passwordHash } turns on sign-in for the whole app. publicHost: the one public host name
 // (behind the host's HTTPS proxy) the app answers to; it is refused unless the owner sign-in is on.
+// With the owner sign-in on, guests and staff have accounts too (identity.mjs): guests sign up with email, Google or Apple,
+// and staff join through the owner's invite links. oauth: { google, apple } settings (oauth.mjs), plus fetchImpl for tests.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
-  owner = null, publicHost = null, bigTip = null } = {}) {
+  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null } } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
     throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
@@ -81,11 +98,27 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   if (!publicHost && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Demo identities require a loopback listener.');
   await mkdir(dataDir, { recursive: true });
   const toast = openToast(dataDir);
-  const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black, bigTip });
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
-  const accounts = new AccountSessions(sessions.db);
-  const limiter = new LoginLimiter();
+  const identity = owner ? new Identity(sessions.db, { owner, venues }) : null;
+  const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black, bigTip,
+    ...(identity && { staff: identity }) });
+  const providers = identity ? Object.fromEntries([
+    oauth.google && ['google', googleProvider(oauth.google, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
+    oauth.apple && ['apple', appleProvider(oauth.apple, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
+  ].filter(Boolean)) : {};
+  // Wrong passwords: 20 from one address (a bar shares its Wi-Fi address) or 10 against one account lock that key for 15 minutes.
+  const addressFailures = new Throttle(20);
+  const accountFailures = new Throttle(10);
+  // New accounts: 30 an hour from one address, so nobody can fill the database or burn the CPU on password hashing.
+  const signUps = new Throttle(30, 3600_000);
   const accountCookie = (value, remember) => `rounds_account=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${rememberSeconds}` : ''}`;
+  // Ties a Google or Apple round trip to this browser. Apple answers with a cross-site POST, so it must be SameSite=None.
+  const binderCookie = (value) => `rounds_signin=${value}; Path=/auth/; HttpOnly; Max-Age=${value ? 600 : 0}; ${publicHost ? 'SameSite=None; Secure' : 'SameSite=Lax'}`;
+  const venueOrDefault = (value) => {
+    if (value === undefined || value === null || value === '') return 'small-victories';
+    if (typeof value !== 'string' || !Object.hasOwn(venues, value)) throw fail(404, 'VENUE_NOT_FOUND', 'That bar is not on Rounds.');
+    return value;
+  };
   const limits = new Map();
   let busy = false;
   let activeTick = Promise.resolve();
@@ -109,8 +142,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       const isPublic = Boolean(publicHost) && req.headers.host === publicHost;
       if (!expectedHosts.has(req.headers.host) && !isPublic) throw fail(403, 'HOST_DENIED', 'Use the Rounds address.');
       const origin = req.headers.origin;
-      if (origin && origin !== (isPublic ? `https://${publicHost}` : `http://${req.headers.host}`)) throw fail(403, 'ORIGIN_DENIED', 'Cross-origin requests are disabled.');
-      if (req.headers['sec-fetch-site'] === 'cross-site') throw fail(403, 'ORIGIN_DENIED', 'Cross-site requests are disabled.');
+      const siteOrigin = isPublic ? `https://${publicHost}` : `http://${req.headers.host}`;
+      // Google and Apple send the guest back from their own sites; those two answers are checked by their one-time state instead.
+      const callback = /^\/auth\/(google|apple)\/callback$/.test(req.url.split('?')[0]);
+      if (!callback && origin && origin !== siteOrigin) throw fail(403, 'ORIGIN_DENIED', 'Cross-origin requests are disabled.');
+      // Pages may be opened from a link on another site (a text message, a search result); the API and every write may not.
+      if (!callback && req.headers['sec-fetch-site'] === 'cross-site' && (req.method !== 'GET' || req.url.startsWith('/api/'))) throw fail(403, 'ORIGIN_DENIED', 'Cross-site requests are disabled.');
       // Only origin-form targets: "//other.host/..." would otherwise be read as a path on this server.
       if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) throw fail(400, 'BAD_REQUEST', 'Malformed request path.');
       let url;
@@ -134,47 +171,102 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (limits.size > 1000) for (const [key, value] of limits) if (value.until < now) limits.delete(key);
         if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode, productionEnabled: false, toastMode: toast.mode } });
         const accountToken = readCookie(req.headers.cookie, 'rounds_account');
-        const signedIn = owner ? accounts.get(accountToken) : null;
+        const signedIn = identity ? identity.sessionUser(accountToken) : null;
+        const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
+        const signedInAs = (userId, remember) => {
+          res.setHeader('Set-Cookie', accountCookie(identity.createSession(userId, remember), remember));
+          return json(200, { data: { ...identity.profile(userId), required: true } });
+        };
+        if (req.method === 'GET' && path === '/api/sign-in-options') {
+          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), venues } });
+        }
         if (req.method === 'POST' && path === '/api/login') {
-          if (!owner) throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
-          // Behind the public proxy the client address is the last X-Forwarded-For entry, which the proxy itself adds.
-          const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
-          if (limiter.locked(address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
-          // Count the attempt before the slow hash check, so a burst of parallel guesses cannot all slip in under the limit.
-          limiter.fail(address);
+          if (!identity) throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
           const body = await bodyOf(req);
-          const name = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
-          // The hash is always checked, so a wrong username takes as long as a wrong password.
-          const matches = await verifyPassword(typeof body.password === 'string' ? body.password : '', owner.passwordHash);
-          if (!matches || name !== owner.username.toLowerCase()) {
-            throw fail(401, 'SIGN_IN_FAILED', 'That username and password do not match.');
-          }
-          limiter.succeed(address);
-          const remember = body.remember === true;
-          res.setHeader('Set-Cookie', accountCookie(accounts.create(owner.username, remember), remember));
-          return json(200, { data: { username: owner.username, required: true } });
+          const name = typeof body.username === 'string' ? body.username.trim().toLowerCase().slice(0, 254) : '';
+          if (addressFailures.locked(address) || accountFailures.locked(name)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+          // Count the attempt before the slow hash check, so a burst of parallel guesses cannot all slip in under the limit.
+          addressFailures.fail(address); accountFailures.fail(name);
+          const userId = await identity.signIn(name, body.password);
+          if (!userId) throw fail(401, 'SIGN_IN_FAILED', 'That email or username and password do not match.');
+          addressFailures.clear(address); accountFailures.clear(name);
+          return signedInAs(userId, body.remember === true);
+        }
+        if (req.method === 'POST' && path === '/api/signup') {
+          if (!identity) throw fail(404, 'NOT_FOUND', 'Sign-up is not set up on this server.');
+          const body = await bodyOf(req);
+          if (signUps.locked(address)) { res.setHeader('Retry-After', '3600'); throw fail(429, 'SIGN_UP_LOCKED', 'Too many new accounts from this network. Try again later.'); }
+          signUps.fail(address);
+          const userId = await identity.signUp({ email: body.email, password: body.password, name: body.name });
+          return signedInAs(userId, body.remember === true);
         }
         if (req.method === 'POST' && path === '/api/logout') {
           await bodyOf(req);
-          accounts.revoke(accountToken);
+          identity?.endSession(accountToken);
           res.setHeader('Set-Cookie', accountCookie('', null));
-          return json(200, { data: { username: null, required: Boolean(owner) } });
+          return json(200, { data: { username: null, required: Boolean(identity) } });
         }
-        if (owner && !signedIn) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to use Rounds.');
-        if (req.method === 'GET' && path === '/api/account') return json(200, { data: { username: signedIn, required: Boolean(owner) } });
+        if (identity && !signedIn) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to use Rounds.');
+        if (req.method === 'GET' && path === '/api/account') {
+          return json(200, { data: identity ? { ...identity.profile(signedIn), required: true } : { username: null, required: false } });
+        }
+        if (req.method === 'POST' && path === '/api/invites/accept') {
+          if (!identity) throw fail(404, 'NOT_FOUND', 'Invites are not set up on this server.');
+          const body = await bodyOf(req);
+          const joined = identity.acceptInvite(body.token, signedIn);
+          return json(200, { data: { ...joined, venueName: venues[joined.venueId], account: { ...identity.profile(signedIn), required: true } } });
+        }
         if (req.method === 'GET' && path === '/api/menu') {
-          const config = service.config('small-victories');
-          const staff = known && ['bartender', 'manager'].includes(sessions.get(known)?.role);
-          return json(200, { data: { items: service.catalog('small-victories'), config: staff ? config : guestConfig(config), mode } });
+          const session = known ? sessions.get(known) : null;
+          const venueId = session?.venueId ?? venueOrDefault(url.searchParams.get('venue'));
+          const config = service.config(venueId);
+          const staff = session && ['bartender', 'manager'].includes(session.role);
+          return json(200, { data: { items: service.catalog(venueId), config: staff ? config : guestConfig(config), mode } });
         }
         if (req.method === 'POST' && path === '/api/session') {
           const body = await bodyOf(req);
-          const session = sessions.create(body.role, body.staffId);
+          let session;
+          if (identity) {
+            const venueId = venueOrDefault(body.venueId);
+            if (!['customer', 'bartender', 'manager'].includes(body.role)) throw fail(400, 'INVALID_ROLE', 'Choose a supported role.');
+            if (!identity.canAct(signedIn, body.role, venueId)) throw fail(403, 'ROLE_NOT_ALLOWED', `Your account is not ${body.role === 'manager' ? 'a manager' : 'staff'} at ${venues[venueId]}. Ask the owner for an invite.`);
+            session = sessions.create(body.role, null, { userId: signedIn, venueId });
+          } else session = sessions.create(body.role, body.staffId);
           if (!session) throw fail(400, 'INVALID_ROLE', 'Choose a supported local role.');
           return json(201, { data: session });
         }
-        const actor = sessions.get(req.headers['x-rounds-session']);
-        if (!actor) throw fail(401, 'SESSION_REQUIRED', 'Your local session has expired. Reopen this workspace.');
+        const working = sessions.get(req.headers['x-rounds-session']);
+        // A hosted session belongs to the account that opened it, and staff roles are re-checked on every request,
+        // so signing out, switching accounts or being removed from the staff takes effect at once.
+        const actor = working && (!identity || (working.userId === signedIn && identity.canAct(signedIn, working.role, working.venueId)))
+          ? { id: working.id, role: working.role, venueId: working.venueId } : null;
+        if (!actor) throw fail(401, 'SESSION_REQUIRED', 'Your session has ended. Reopen this workspace.');
+        const requireOwner = () => {
+          if (!identity || signedIn !== ownerId || actor.role !== 'manager') throw fail(403, 'OWNER_REQUIRED', 'Only the owner can manage staff.');
+        };
+        if (req.method === 'GET' && path === '/api/staff/directory') {
+          if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
+          return json(200, { data: identity ? identity.directory(actor.venueId)
+            : [{ id: 'bartender-a', name: 'Bartender A', role: 'bartender', canOwn: true }, { id: 'bartender-b', name: 'Bartender B', role: 'bartender', canOwn: true },
+              { id: 'manager-local', name: 'Manager', role: 'manager', canOwn: false }] });
+        }
+        if (req.method === 'GET' && path === '/api/staff') { requireOwner(); return json(200, { data: identity.staffOverview(actor.venueId) }); }
+        if (req.method === 'POST' && path === '/api/staff/invites') {
+          const body = await bodyOf(req);
+          requireOwner();
+          const invite = identity.createInvite(actor.venueId, { role: body.role, name: body.name }, signedIn);
+          // The token travels in the fragment, which browsers never send to a server or put in a Referer.
+          return json(201, { data: { id: invite.id, name: invite.name, role: invite.role, expiresAt: invite.expiresAt, link: `${siteOrigin}/#invite=${invite.token}` } });
+        }
+        if (req.method === 'POST' && path === '/api/staff/invites/revoke') { const body = await bodyOf(req); requireOwner(); identity.revokeInvite(actor.venueId, body.id); return json(200, { data: identity.staffOverview(actor.venueId) }); }
+        if (req.method === 'POST' && path === '/api/staff/remove') { const body = await bodyOf(req); requireOwner(); identity.removeStaff(actor.venueId, body.userId); return json(200, { data: identity.staffOverview(actor.venueId) }); }
+        if (req.method === 'GET' && path === '/api/venue-qr') {
+          if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
+          // The QR to print for the bar: it opens Rounds at this venue's menu.
+          const svg = await QRCode.toString(`${siteOrigin}/?venue=${encodeURIComponent(actor.venueId)}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
+          res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+          return res.end(svg);
+        }
         if (req.method === 'GET' && path === '/api/orders') return json(200, { data: service.listOrders(actor) });
         if (req.method === 'GET' && path === '/api/dashboard') return json(200, { data: service.dashboard(actor) });
         if (req.method === 'POST' && path === '/api/orders') return json(201, { data: await service.checkout(actor, await bodyOf(req)) });
@@ -236,14 +328,46 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
             // A link to this app, so a bar device's own camera app can open the order. The code is in the fragment: browsers never send it.
             // Full four-module quiet zone and quartile error correction: scans through glare, cracks and a dim screen.
-            const origin = isPublic ? `https://${publicHost}` : `http://${req.headers.host}`;
-            const svg = await QRCode.toString(`${origin}/#claim=${order.id}.${order.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
+            const svg = await QRCode.toString(`${siteOrigin}/#claim=${order.id}.${order.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
             res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
             return res.end(svg);
           }
           if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await service[orderActions[action]](actor, id, await bodyOf(req)) });
         }
         throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+      }
+      const auth = /^\/auth\/(google|apple)\/(start|callback)$/.exec(path);
+      if (auth) {
+        const [, name, step] = auth;
+        const provider = providers[name];
+        const redirect = (location) => { res.writeHead(303, { Location: location }); res.end(); };
+        if (!provider) throw fail(404, 'NOT_FOUND', 'That sign-in option is not set up.');
+        const redirectUri = `${siteOrigin}/auth/${name}/callback`;
+        if (step === 'start' && req.method === 'GET') {
+          const { state, binder, verifier, nonce } = identity.createSignInState(name, { remember: url.searchParams.get('remember') === '1' });
+          res.setHeader('Set-Cookie', binderCookie(binder));
+          return redirect(provider.authorizeUrl({ redirectUri, state, nonce, verifier }));
+        }
+        if (step === 'callback' && req.method === (name === 'apple' ? 'POST' : 'GET')) {
+          const params = name === 'apple' ? await formOf(req) : url.searchParams;
+          const pending = identity.takeSignInState(name, params.get('state'), readCookie(req.headers.cookie, 'rounds_signin'));
+          const cookies = [binderCookie('')];
+          let target = '/#sign-in-error=failed';
+          try {
+            if (params.get('error')) target = '/#sign-in-error=cancelled';
+            else if (!pending) target = '/#sign-in-error=expired';
+            else {
+              const claims = await provider.finish({ code: params.get('code'), redirectUri, verifier: pending.verifier, nonce: pending.nonce, user: params.get('user') });
+              cookies.push(accountCookie(identity.createSession(identity.externalSignIn(claims), pending.remember), pending.remember));
+              target = '/';
+            }
+          } catch (error) {
+            console.error(`${name} sign-in failed:`, error.code ?? error.name);
+          }
+          res.setHeader('Set-Cookie', cookies);
+          return redirect(target);
+        }
+        throw fail(405, 'METHOD_DENIED', 'This method is not supported.');
       }
       if (req.method !== 'GET' || !files.has(path)) throw fail(404, 'NOT_FOUND', 'That page does not exist.');
       const [name, type] = files.get(path);
@@ -277,14 +401,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   // host name comes from RENDER_EXTERNAL_HOSTNAME; the app then listens on all interfaces behind Render's HTTPS proxy.
   const owner = process.env.ROUNDS_OWNER_USERNAME ? { username: process.env.ROUNDS_OWNER_USERNAME, passwordHash: process.env.ROUNDS_OWNER_PASSWORD_HASH } : null;
   const publicHost = process.env.ROUNDS_PUBLIC_HOST ?? process.env.RENDER_EXTERNAL_HOSTNAME ?? null;
+  // Google and Apple sign-in need an https address to send guests back to, so they are offered only on the public host.
+  const oauth = publicHost ? oauthSettings() : { google: null, apple: null };
   const app = await createApplication({ mode: process.env.ROUNDS_MODE ?? 'simulation', host: publicHost ? '0.0.0.0' : process.env.HOST ?? '127.0.0.1',
-    owner, publicHost, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
+    owner, publicHost, oauth, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
     // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
     black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null,
     // Demo only: ROUNDS_BIG_TIP=demo flags tips of 25% or more to the guest and the bartender.
     bigTip: process.env.ROUNDS_BIG_TIP === 'demo' ? { minTipBps: 2500 } : null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
-  console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (owner sign-in on)' : ''}\nLOCAL SIMULATION — no real payments. Press Ctrl+C to stop.`);
+  console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\nLOCAL SIMULATION — no real payments. Press Ctrl+C to stop.`);
+  if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);
   console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');
   let closing = false;
   const stop = async () => { if (closing) return; closing = true; await app.close(); process.exit(0); };
