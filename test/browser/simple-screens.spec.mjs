@@ -25,9 +25,21 @@ test('the guest menu folds long categories and the review lists the drinks', asy
   await page.getByRole('button', { name: 'All', exact: true }).click();
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByRole('button', { name: 'Check out your round' }).click();
-  const review = page.getByRole('dialog');
-  await expect(review.getByText('1 × THE Espresso Marini', { exact: true })).toBeVisible();
+  const review = page.getByRole('region', { name: 'Checkout' });
+  await expect(review.locator('.checkout-items li')).toHaveText(/^1×\s*THE Espresso Marini/);
   await expect(review.getByText(/No name added/)).toBeVisible();
+  // Checkout is its own page. "Keep ordering" (and the browser's back) return to the menu with the round kept.
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toHaveCount(0);
+  await review.getByRole('button', { name: 'Keep ordering' }).click();
+  await expect(page.locator('.bag-row')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await expect(page.locator('.bag-row .stepper span')).toHaveText('2');
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  await expect(review.locator('.checkout-items li')).toHaveText(/^2×/);
+  await page.goBack();
+  await expect(review).toHaveCount(0);
+  await expect(page.locator('.bag-row .stepper span')).toHaveText('2');
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
   expect(errors).toEqual([]);

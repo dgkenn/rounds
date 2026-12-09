@@ -24,7 +24,7 @@ test('a qualifying tip shows the moving Rounds Black pickup screen, still with a
   await start({ black: { minTipBps: 2000 } });
   await page.setViewportSize({ width: 390, height: 844 });
   await order(page, '20%');
-  await expect(page.getByRole('dialog')).toContainText('Your pickup screen will show Rounds Black.');
+  await expect(page.getByRole('region', { name: 'Checkout' })).toContainText('Your pickup screen will show Rounds Black.');
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   const hero = page.locator('.pickup-hero');
   await expect(hero.getByText('Rounds Black', { exact: true })).toBeVisible();
@@ -47,7 +47,7 @@ test('the Black screen holds still for guests who ask for reduced motion', async
 test('a tip under the bar says once that the standard screen will show, and shows it', async ({ page }) => {
   await start({ black: { minTipBps: 2000 } });
   await order(page, '18%');
-  await expect(page.getByRole('dialog')).toContainText('Tips of 20% or more show the Rounds Black pickup screen. This order will show the standard one.');
+  await expect(page.getByRole('region', { name: 'Checkout' })).toContainText('Tips of 20% or more show the Rounds Black pickup screen. This order will show the standard one.');
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   await expect(page.getByText('Rounds Black', { exact: true })).toHaveCount(0);
@@ -56,7 +56,7 @@ test('a tip under the bar says once that the standard screen will show, and show
 test('with Black switched off, nothing mentions it', async ({ page }) => {
   await start();
   await order(page, '20%');
-  await expect(page.getByRole('dialog')).not.toContainText('Rounds Black');
+  await expect(page.getByRole('region', { name: 'Checkout' })).not.toContainText('Rounds Black');
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   await expect(page.getByText('Rounds Black', { exact: true })).toHaveCount(0);

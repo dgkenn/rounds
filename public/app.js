@@ -393,6 +393,7 @@ function render() {
   }
   renderNotices();
   if (state.loading) content.innerHTML = '<div class="empty loading" role="status">Loading the workspace…</div>';
+  else if (state.role === 'customer' && state.customerView === 'checkout' && content.querySelector('.checkout-page') && refreshCheckout()) { /* partial */ }
   else if (state.role === 'customer') content.innerHTML = customerWorkspace();
   else if (state.role === 'bartender') content.innerHTML = bartenderWorkspace();
   else content.innerHTML = managerWorkspace();
@@ -600,6 +601,7 @@ function subnav(actions, name) {
 }
 
 function customerWorkspace() {
+  if (state.customerView === 'checkout') return checkoutPage();
   const ordersSelected = state.customerView === 'orders';
   const liveCount = state.orders.filter(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment)).length;
   const links = subnav([
@@ -1368,38 +1370,96 @@ function changeQuantity(index, amount) {
   }).then(() => { if (capped) atRoundLimit(); });
 }
 
+// ---- Checkout: its own page. "Keep ordering" (top left, or the browser's back) returns to the menu with the round kept. ----
 async function checkoutReview() {
   await basketWrite;
   // Accounts made with Google or Apple confirm 21+ once, before their first round.
   if (hosted() && state.account && !state.account.owner && state.account.adultConfirmed === false) return confirmAge();
   if (prohibited() || !state.durable || state.config?.paused || state.basket.pending || !state.basket.items.length) return;
+  if (state.basket.items.some(row => !state.menu.find(item => item.id === row.itemId)?.available)) return;
+  // Names typed but not yet saved (no change event) are kept before leaving the menu.
+  const firstName = $('#guest-first')?.value.trim();
+  const lastName = $('#guest-last')?.value.trim();
+  if (firstName !== undefined && (firstName !== state.basket.firstName || lastName !== state.basket.lastName)) {
+    await mutateBasket(basket => ({ ...basket, firstName, lastName }), { redraw: false });
+  }
+  state.customerView = 'checkout';
+  if (history.state?.checkout !== true) history.pushState({ checkout: true }, '', '#checkout');
+  render();
+  window.scrollTo({ top: 0 });
+  $('#checkout-title')?.focus();
+  setupPayPicker(cartEstimate().total, placeRound);
+}
+
+function leaveCheckout({ fromHistory = false } = {}) {
+  if (state.customerView !== 'checkout') return;
+  if (!fromHistory && history.state?.checkout === true) { history.back(); return; }
+  state.customerView = 'menu';
+  render();
+  $('#bag')?.scrollIntoView({ block: 'start' });
+}
+window.addEventListener('popstate', () => { if (state.customerView === 'checkout') leaveCheckout({ fromHistory: true }); });
+
+function checkoutSummary() {
   const basket = state.basket;
-  const firstName = $('#guest-first')?.value.trim() ?? '';
-  const lastName = $('#guest-last')?.value.trim() ?? '';
   const items = basket.items;
-  if (items.some(row => !state.menu.find(item => item.id === row.itemId)?.available)) return;
-  const named = Boolean(firstName || lastName);
-  const estimate = cartEstimate();
-  const reviewedTotal = estimate.total;
-  const lines = items.map(row => { const item = state.menu.find(entry => entry.id === row.itemId); return `<li>${row.quantity} × ${escape(item?.name ?? row.itemId)}${row.modifier ? `, ${escape(row.modifier)}` : ''}</li>`; }).join('');
+  if (!items.length) return `<p class="empty">Your round is empty. ${option('Back to the menu', 'leave-checkout', '', { className: 'link-button' })}</p>`;
+  const lines = items.map(row => {
+    const item = state.menu.find(entry => entry.id === row.itemId);
+    return `<li><span class="qty">${row.quantity}×</span><span>${escape(item?.name ?? row.itemId)}${row.modifier ? `<small>${escape(row.modifier)}</small>` : ''}</span><span>${item ? money(item.price * row.quantity) : ''}</span></li>`;
+  }).join('');
+  const name = [basket.firstName, basket.lastName].filter(Boolean).join(' ');
   const black = state.config?.black;
   const blackNote = !black ? '' : basket.tipBps >= black.minTipBps
     ? '<p class="inline-success">Your pickup screen will show Rounds Black.</p>'
     : `<p class="fine-print">Tips of ${black.minTipBps / 100}% or more show the Rounds Black pickup screen. This order will show the standard one.</p>`;
-  const big = state.config?.bigTip;
-  const bigNote = !big ? '' : bigTipped(basket.tipBps)
-    ? '<p class="inline-success">Big tip: your pickup code gets marquee lights, and your order goes to the top of the bartender’s list.</p>'
-    : '';
-  openDialog('Review your round', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(estimate, true)}${payPicker()}<p class="fine-print">${squareOn() ? 'Your card is held, not charged, until a bartender checks your ID and claims the round. Square sandbox: test cards only, no real money.' : 'Rounds records a simulated authorization. Staff check eligibility before simulated capture.'} The server records final prices when the order is placed.</p><p class="form-error" id="pay-error" role="alert" hidden></p><button class="btn btn-primary wide" id="pay-submit">${squareOn() ? `Hold ${money(reviewedTotal)} and place round` : 'Authorize demo order'}</button><div id="google-pay-button" hidden></div></form>`, async () => {
-    const payment = await paymentToken(reviewedTotal);
-    if (!payment) return;
-    dialog.close();
-    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName, expectedTotal: reviewedTotal, payment });
-  });
-  setupPayPicker(reviewedTotal, payment => {
-    dialog.close();
-    return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName, expectedTotal: reviewedTotal, payment });
-  });
+  return `<div class="checkout-section"><div class="checkout-section-head"><h2>Your round</h2>${option('Edit', 'leave-checkout', '', { className: 'link-button' })}</div><ul class="checkout-items">${lines}</ul></div>
+    <div class="checkout-section"><h2>Pickup name</h2>${name ? `<p><strong>${escape(name)}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}</div>
+    <fieldset class="checkout-section"><legend>Tip your bartender</legend>${tipChoices(basket.tipBps, !prohibited())}</fieldset>
+    ${blackNote}${priceLines(cartEstimate(), true)}`;
+}
+
+function checkoutPage() {
+  const total = cartEstimate().total;
+  const bar = state.bars.find(entry => entry.id === state.venueId);
+  return `<section class="checkout-page" role="region" aria-labelledby="checkout-title">
+    <div class="checkout-top">${option(`<span aria-hidden="true">‹</span> Keep ordering`, 'leave-checkout', '', { className: 'btn btn-quiet back-button' })}<div><h1 id="checkout-title" tabindex="-1">Checkout</h1><p class="muted">${escape(bar?.name ?? 'Small Victories')} · your round is saved if you go back</p></div></div>
+    <div class="checkout-grid">
+      <div class="account-card stack" id="checkout-summary">${checkoutSummary()}</div>
+      <form id="checkout-form" class="account-card stack" novalidate>${payPicker()}
+        <p class="fine-print">${squareOn() ? 'Your card is held, not charged, until a bartender checks your ID and claims the round. Square sandbox: test cards only, no real money.' : 'Rounds records a simulated authorization. Staff check eligibility before simulated capture.'} The server records final prices when the order is placed.</p>
+        <p class="form-error" id="pay-error" role="alert" hidden></p>
+        <button class="btn btn-primary wide" id="pay-submit"${checkoutBlocked() ? ' disabled' : ''}>${submitLabel(total)}</button><div id="google-pay-button" hidden></div>
+      </form>
+    </div>
+  </section>`;
+}
+
+const checkoutBlocked = () => prohibited() || !state.durable || Boolean(state.config?.paused) || Boolean(state.basket.pending) || !state.basket.items.length;
+function submitLabel(total, method = $('#checkout-form input[name="method"]:checked')?.value) {
+  if (!squareOn()) return 'Authorize demo order';
+  return method === 'apple_pay' ? `Pay with Apple Pay · hold ${money(total)}` : `Hold ${money(total)} and place round`;
+}
+
+// Re-renders only the summary, so Square's card field (an iframe) is not rebuilt while the guest types.
+function refreshCheckout() {
+  const summary = $('#checkout-summary');
+  if (!summary) return false;
+  summary.innerHTML = checkoutSummary();
+  const total = cartEstimate().total;
+  const submit = $('#pay-submit');
+  if (submit) { submit.textContent = submitLabel(total); submit.disabled = checkoutBlocked(); }
+  for (const request of walletRequests) { try { request.update({ total: { amount: (total / 100).toFixed(2), label: 'Rounds' } }); } catch { /* the wallet keeps its last total; the server still checks the reviewed total */ } }
+  return true;
+}
+
+async function placeRound(payment) {
+  const basket = state.basket;
+  const reviewed = { items: basket.items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps,
+    firstName: basket.firstName ?? '', lastName: basket.lastName ?? '', expectedTotal: cartEstimate().total, payment };
+  await sendCheckout(reviewed);
+  // An unknown outcome keeps the round pending: back to the menu, where "Retry authorization" resends the original request.
+  if (state.customerView === 'checkout' && state.basket.pending) { state.customerView = 'menu'; render(); }
 }
 
 // ---- Paying: Square's Web Payments SDK (sandbox) or the labelled simulator ---------------------------------------------
@@ -1432,6 +1492,7 @@ function payPicker() {
 
 let squareSdk = null;
 let squareMethods = {};
+let walletRequests = [];
 function loadSquare() {
   if (window.Square) return Promise.resolve(window.Square);
   squareSdk ??= new Promise((resolve, reject) => {
@@ -1453,20 +1514,21 @@ function payError(message) {
 
 // Builds Square's card field and wallet buttons inside the review dialog. Wallets the device cannot use are greyed out.
 async function setupPayPicker(totalCents, sendWithToken) {
-  const form = $('#dialog-content form');
+  const form = $('#checkout-form');
   const sync = () => {
     const method = form?.querySelector('input[name="method"]:checked')?.value;
     $('#card-container')?.toggleAttribute('hidden', method !== 'card');
     $('#google-pay-button')?.toggleAttribute('hidden', method !== 'google_pay');
     $('#pay-submit')?.toggleAttribute('hidden', method === 'google_pay');
     const submit = $('#pay-submit');
-    if (submit && squareOn()) submit.textContent = method === 'apple_pay' ? `Pay with Apple Pay · hold ${money(totalCents)}` : `Hold ${money(totalCents)} and place round`;
+    if (submit) submit.textContent = submitLabel(cartEstimate().total, method);
     payError('');
   };
   form?.addEventListener('change', event => { if (event.target.name === 'method') sync(); });
   sync();
   if (!squareOn()) return;
   squareMethods = {};
+  walletRequests = [];
   try {
     const Square = await loadSquare();
     const payments = Square.payments(state.payOptions.applicationId, state.payOptions.locationId);
@@ -1474,18 +1536,19 @@ async function setupPayPicker(totalCents, sendWithToken) {
       '.input-container': { borderColor: '#54493F', borderRadius: '6px' }, '.input-container.is-focus': { borderColor: '#E8A33D' },
       '.message-text': { color: '#B9AEA4' }, '.message-icon': { color: '#B9AEA4' }, input: { backgroundColor: '#1D1815', color: '#F3ECE4', fontSize: '16px' },
       'input::placeholder': { color: '#998D83' } } });
-    if (!dialog.open) return card.destroy?.();
+    if (!$('#checkout-form')) return card.destroy?.();
     $('#card-container').innerHTML = '';
     await card.attach('#card-container');
     squareMethods.card = card;
-    const request = () => payments.paymentRequest({ countryCode: 'US', currencyCode: 'USD', total: { amount: (totalCents / 100).toFixed(2), label: 'Rounds' } });
+    const request = () => { const made = payments.paymentRequest({ countryCode: 'US', currencyCode: 'USD', total: { amount: (cartEstimate().total / 100).toFixed(2), label: 'Rounds' } }); walletRequests.push(made); return made; };
     try { squareMethods.apple_pay = await payments.applePay(request()); } catch { disableTile('apple_pay', 'Unavailable'); }
     try {
       const googlePay = await payments.googlePay(request());
       await googlePay.attach('#google-pay-button', { buttonColor: 'white', buttonSizeMode: 'fill', buttonType: 'order' });
       squareMethods.google_pay = googlePay;
       $('#google-pay-button').addEventListener('click', async () => {
-        const payment = await paymentToken(totalCents, 'google_pay');
+        if (checkoutBlocked()) return;
+        const payment = await paymentToken(cartEstimate().total, 'google_pay');
         if (payment) sendWithToken(payment);
       });
     } catch { disableTile('google_pay', 'Unavailable'); }
@@ -1508,7 +1571,7 @@ function disableTile(method, note) {
 
 // Returns { method, sourceId } or null (and says why in the dialog).
 async function paymentToken(totalCents, chosen) {
-  const method = chosen ?? $('#dialog-content input[name="method"]:checked')?.value;
+  const method = chosen ?? $('#checkout-form input[name="method"]:checked')?.value;
   if (!method) { payError('Choose how to pay.'); return null; }
   if (!squareOn()) return { method: 'simulated' };
   const source = squareMethods[method];
@@ -2021,6 +2084,7 @@ const actionHandlers = {
     loadWorkspace();
   },
   'customer-view': view => { state.customerView = view; render(); },
+  'leave-checkout': () => leaveCheckout(),
   'manager-view': view => { state.managerView = view; render(); loadExtras(); },
   'bar-view': view => { state.barView = view; render(); },
   'choose-order': id => { state.currentOrder = id; render(); },
@@ -2171,6 +2235,12 @@ document.addEventListener('keydown', event => {
 document.addEventListener('submit', event => {
   if (event.target.id === 'sign-in-form') { event.preventDefault(); if (!state.busy) signIn(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
+  if (event.target.id === 'checkout-form') {
+    event.preventDefault();
+    if (checkoutBlocked()) return;
+    paymentToken(cartEstimate().total).then(payment => payment && placeRound(payment));
+    return;
+  }
   if (event.target.id === 'account-form') {
     event.preventDefault();
     if (state.busy) return;

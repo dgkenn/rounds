@@ -175,9 +175,17 @@ legend { margin-bottom: 8px; }
 .tip-other input { width: 100%; min-width: 0; min-height: 40px; padding: 0 4px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 16px; text-align: right; }
 .tip-other input:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; border-radius: 6px; }
 .tip-more .tip-none { padding-inline: 16px; }
-.big-tip-note { margin-top: 8px; padding: 10px 12px; border-radius: 10px; border: 1px dashed #8A6A2A; font-size: .9rem; color: var(--muted); }
-.big-tip-note strong { color: var(--text); }
-.big-tip-note.is-on { border: 1px solid #F2B33D; background: rgba(242, 179, 61, .12); color: var(--text); }
+/* Big-tip prompt: an amber callout with a star, so it reads as an offer; when earned it lights up and glows. */
+.big-tip-note { position: relative; margin-top: 10px; padding: 12px 14px 12px 44px; border-radius: 10px; border: 1px solid #B07F2A;
+  background: linear-gradient(135deg, rgba(242, 179, 61, .20), rgba(242, 179, 61, .06)); font-size: .9rem; color: var(--text); }
+.big-tip-note::before { content: '★'; position: absolute; left: 12px; top: 50%; transform: translateY(-50%); display: grid; place-items: center;
+  width: 22px; height: 22px; border-radius: 50%; background: #F2B33D; color: var(--amber-ink); font-size: .8rem; line-height: 1; }
+.big-tip-note strong { color: #F7C766; }
+.big-tip-note.is-on { border-color: #F2B33D; background: linear-gradient(135deg, rgba(242, 179, 61, .38), rgba(242, 179, 61, .14));
+  box-shadow: 0 0 0 1px #F2B33D, 0 0 22px rgba(242, 179, 61, .35); animation: big-tip-glow 2.4s ease-in-out infinite; }
+.big-tip-note.is-on strong { color: #FFE2A3; }
+@keyframes big-tip-glow { 50% { box-shadow: 0 0 0 1px #F2B33D, 0 0 34px rgba(242, 179, 61, .55); } }
+@media (prefers-reduced-motion: reduce) { .big-tip-note.is-on { animation: none; } }
 .price-lines { display: grid; gap: 6px; color: var(--muted); font-size: .88rem; }
 .price-lines > div { display: flex; justify-content: space-between; gap: 8px; }
 .price-lines dd { font-variant-numeric: tabular-nums; }
@@ -507,8 +515,8 @@ dialog.qr-dialog { background: #fff; color: #1D1815; width: min(100vw, 560px); m
 @media (max-width: 600px) { .invite-form, .bar-qr { grid-template-columns: 1fr; } .account-name { display: none; } }
 
 /* Brand: the wordmark with its beer-mug mascot, which gives a small cheers on hover. */
-.brand { gap: 6px; color: var(--text); }
-.brand-mascot { width: 1.25em; height: 1.25em; flex: none; transform-origin: 40% 90%; transition: transform 220ms ease; margin-top: -.1em; }
+.brand { gap: 0; color: var(--text); }
+.brand-mascot { width: 1.25em; height: 1.25em; flex: none; transform-origin: 40% 90%; transition: transform 220ms ease; margin-top: -.1em; margin-left: -.27em; position: relative; z-index: 1; }
 .brand:hover .brand-mascot, .brand:focus-visible .brand-mascot { transform: rotate(-12deg) translateY(-1px); }
 @media (prefers-reduced-motion: reduce) { .brand-mascot { transition: none; } .brand:hover .brand-mascot { transform: none; } }
 
@@ -583,3 +591,23 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #4A361C; 
 .card-field { min-height: 90px; }
 .card-field[hidden], #google-pay-button[hidden], #pay-submit[hidden] { display: none; }
 #google-pay-button { min-height: 48px; }
+
+/* Checkout page */
+.checkout-page { max-width: 1040px; margin: 0 auto; display: grid; gap: 16px; }
+.checkout-top { display: flex; align-items: center; gap: 12px; }
+.checkout-top h1 { margin: 0; font-family: var(--display); font-size: clamp(2rem, 6vw, 2.8rem); line-height: 1; text-transform: uppercase; }
+.checkout-top h1:focus { outline: none; }
+.checkout-top p { margin: 4px 0 0; font-size: .88rem; }
+.back-button { flex: none; align-self: flex-start; gap: 6px; padding-inline: 12px 16px; color: var(--text); border-color: var(--grain-strong); }
+.back-button span { font-size: 1.4rem; line-height: 0; margin-top: -2px; }
+.checkout-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.checkout-grid > form { position: sticky; top: 84px; }
+.checkout-section { border: 0; padding: 0; margin: 0; min-width: 0; }
+.checkout-section h2, .checkout-section legend { margin: 0 0 8px; padding: 0; font-size: 1rem; font-weight: 600; }
+.checkout-section p { margin: 0; }
+.checkout-section-head { display: flex; justify-content: space-between; align-items: baseline; }
+.checkout-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.checkout-items li { display: grid; grid-template-columns: 2.2em 1fr auto; gap: 8px; align-items: baseline; padding-bottom: 8px; border-bottom: 1px solid var(--grain); }
+.checkout-items .qty { color: var(--amber); font-weight: 700; font-variant-numeric: tabular-nums; }
+.checkout-items small { display: block; color: var(--muted); }
+@media (max-width: 760px) { .checkout-grid { grid-template-columns: 1fr; } .checkout-grid > form { position: static; } }

@@ -70,7 +70,7 @@ test('a long unbroken name stays inside the review dialog on a phone', async ({ 
   await page.getByLabel('Last name', { exact: true }).fill('X'.repeat(40));
   await page.locator('.mobile-bag .btn').click();
   await page.getByRole('button', { name: 'Check out your round' }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('region', { name: 'Checkout' });
   const button = dialog.getByRole('button', { name: 'Authorize demo order', exact: true });
   const [box, inner] = [await dialog.boundingBox(), await button.boundingBox()];
   expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width + 1);
@@ -149,7 +149,7 @@ test('round 2: quick removals on different rows both count, a typed tip is the t
   await expect(bagRows(page)).toContainText('Paloma');
   await page.getByLabel('Other').fill('35');
   await page.getByRole('button', { name: /^Check out your round$|^Review demo order$/ }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('region', { name: 'Checkout' });
   const tip = dialog.locator('.price-lines div', { hasText: 'Tip' }).locator('dd');
   const subtotal = await dialog.locator('.price-lines div', { hasText: 'Subtotal' }).locator('dd').innerText();
   const cents = Math.round(Number(subtotal.replace(/[^0-9.]/g, '')) * 100);

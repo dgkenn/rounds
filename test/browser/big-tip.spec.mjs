@@ -30,7 +30,7 @@ test('suggested tips start at 18%, and a 25% tip gives the guest marquee lights 
   await expect(page.locator('.big-tip-note')).toContainText('Big tip.');
   await page.getByLabel('Last name', { exact: true }).fill('Okafor');
   await page.getByRole('button', { name: 'Check out your round' }).click();
-  await expect(page.getByRole('dialog')).toContainText('Big tip: your pickup code gets marquee lights');
+  await expect(page.getByRole('region', { name: 'Checkout' }).locator('.big-tip-note.is-on')).toContainText('Big tip. Your pickup code gets marquee lights');
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   const hero = page.locator('.pickup-hero');
   await expect(hero).toHaveClass(/is-big-tip/);
