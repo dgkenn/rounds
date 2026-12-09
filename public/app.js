@@ -566,7 +566,7 @@ async function start({ picked = false } = {}) {
     state.payOptions = payOptions ?? { provider: 'simulator', methods: ['simulated'] };
     if (squareOn()) {
       const pill = document.querySelector('.mode-pill');
-      if (pill) pill.lastChild.textContent = 'Square sandbox';
+      if (pill) { pill.lastChild.textContent = 'Sandbox'; pill.title = 'Square sandbox: test cards only, no real money'; }
       const foot = document.querySelector('.footer span:last-child');
       if (foot) foot.textContent = 'Square sandbox: test cards only, no real money. Simulated POS.';
     }

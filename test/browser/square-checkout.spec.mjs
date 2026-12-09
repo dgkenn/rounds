@@ -62,7 +62,8 @@ test('with Square on, the guest types a card into Square’s field, the round is
   const errors = []; page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(address);
-  await expect(page.locator('.mode-pill')).toContainText('Square sandbox');
+  await expect(page.locator('.mode-pill')).toContainText('Sandbox');
+  await expect(page.locator('.footer')).toContainText('Square sandbox: test cards only');
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByRole('button', { name: 'Check out your round' }).click();
   const dialog = page.getByRole('region', { name: 'Checkout' });
