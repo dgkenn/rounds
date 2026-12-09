@@ -601,3 +601,100 @@ test('a fully prepared held round can always be resumed, and a manager can resum
   assert.throws(() => service.resumeService(bartender, second.id, { version: second.version }), code('queue_capacity'));
   assert.equal(service.resumeService(manager, second.id, { version: second.version }).fulfillment, 'preparing');
 });
+
+test('a declined void closes the round and frees its pickup word, but stays flagged for review', async (t) => {
+  const { service, paths } = setup(t);
+  const orders = [];
+  for (let i = 0; i < 3; i += 1) orders.push(await service.checkout(customer, input()));
+  // The provider no longer holds the authorization (released on its side), so the void is declined.
+  const control = new DatabaseSync(paths.providerPath);
+  control.prepare(`UPDATE payments SET state = 'voided' WHERE id = ?`).run(service.getOrder(manager, orders[0].id).payment.providerId);
+  control.close();
+  const cancelled = await service.cancel(customer, orders[0].id, { version: orders[0].version });
+  assert.equal(cancelled.payment.state, 'void_failed');
+  assert.equal(cancelled.fulfillment, 'cancelled');
+  assert.ok(cancelled.closedAt);
+  // The guest's slot and the word are free again.
+  const next = await service.checkout(customer, input());
+  assert.equal(next.word, cancelled.word);
+  const dashboard = service.dashboard(manager);
+  assert.equal(dashboard.metrics.uncertainPayments, 1);
+  assert.ok(dashboard.reconciliation.some((finding) => finding.code === 'void_failed' && finding.orderId === orders[0].id));
+});
+
+test('an unexpected payment adapter error leaves the operation unknown and does not stop the worker', async (t) => {
+  const { open } = setup(t);
+  let broken = true;
+  const service = open({ payments: (simulator) => ({
+    kind: 'simulator', label: 'test',
+    async execute(key, kind, params) {
+      if (broken && kind === 'capture') throw new TypeError('adapter bug');
+      return simulator.execute(key, kind, params);
+    },
+    async lookup(key) { return simulator.lookup(key); },
+  }) });
+  const first = await service.checkout(customer, input());
+  const claimed = await service.claim(bartender, first.id, { version: first.version, eligible: true });
+  assert.equal(claimed.payment.state, 'capture_outcome_unknown');
+  // Another order's work still runs on the same tick.
+  const second = await service.checkout(customer, input());
+  await service.cancel(customer, second.id, { version: second.version });
+  await service.tick({ force: true });
+  assert.equal(service.getOrder(manager, second.id).payment.state, 'voided');
+  assert.equal(service.getOrder(manager, first.id).payment.state, 'capture_outcome_unknown');
+  broken = false;
+  await service.tick({ force: true });
+  assert.equal(service.getOrder(manager, first.id).payment.state, 'capture_confirmed');
+  assert.equal(service.simulator.effects(venueId).filter((effect) => effect.kind === 'capture').length, 1);
+});
+
+test('a declined refund is reported to the manager on the first call and on every replay of its key', async (t) => {
+  const { service, paths } = setup(t);
+  const order = await service.checkout(customer, input());
+  const captured = await service.claim(bartender, order.id, { version: order.version, eligible: true });
+  const control = new DatabaseSync(paths.providerPath);
+  control.prepare('UPDATE payments SET refunded = amount WHERE id = ?').run(service.getOrder(manager, order.id).payment.providerId);
+  control.close();
+  const request = { version: captured.version, amount: 500, idempotencyKey: randomUUID() };
+  await assert.rejects(async () => service.refund(manager, order.id, request), code('refund_declined'));
+  await assert.rejects(async () => service.refund(manager, order.id, request), code('refund_declined'));
+  const after = service.getOrder(manager, order.id);
+  assert.equal(after.payment.state, 'capture_confirmed');
+  assert.equal(after.payment.refunded, 0);
+  assert.equal(service.dashboard(manager).metrics.refunded, 0);
+});
+
+test('free-only and oversized rounds are refused before anything is authorized; guests see only the issue reason', async (t) => {
+  const { service, paths } = setup(t);
+  const control = new DatabaseSync(paths.dbPath);
+  control.prepare(`UPDATE catalog_items SET price = 0 WHERE venue_id = ? AND item_id = 'm0'`).run(venueId);
+  await assert.rejects(async () => service.checkout(customer, input()), code('nothing_to_charge'));
+  control.prepare(`UPDATE catalog_items SET price = 30000 WHERE venue_id = ? AND item_id = 'm0'`).run(venueId);
+  await assert.rejects(async () => service.checkout(customer, input({ items: [{ itemId: 'm0', quantity: 20 }] })), code('order_too_large'));
+  control.close();
+  assert.equal(service.listOrders(manager).length, 0);
+  assert.equal(service.simulator.effects(venueId).length, 0);
+  const big = await service.checkout(customer, input({ items: [{ itemId: 'm0', quantity: 16 }] }));
+  assert.equal(big.money.subtotal, 480000);
+  const claimed = await service.claim(bartender, big.id, { version: big.version, eligible: true });
+  service.reportIssue(bartender, big.id, { version: claimed.version, reason: 'customer_absent' });
+  assert.deepEqual(service.getOrder(customer, big.id).issue, { reason: 'customer_absent' });
+  assert.equal(service.getOrder(manager, big.id).issue.reportedBy, 'bartender-a');
+});
+
+test('money records are append-only and an order snapshot must add up', async (t) => {
+  const { service, paths } = setup(t);
+  const order = await service.checkout(customer, input());
+  const control = new DatabaseSync(paths.dbPath);
+  t.after(() => control.close());
+  for (const sql of ['DELETE FROM order_lines', 'DELETE FROM payment_operations', 'DELETE FROM orders']) {
+    assert.throws(() => control.exec(sql), /never deleted/, sql);
+  }
+  assert.throws(() => control.prepare(`INSERT INTO order_lines(id, order_id, position, item_id, name, unit_price, prep_seconds)
+    VALUES ('x', ?, 9, 'm0', 'Extra', 1, 1)`).run(order.id), /sealed/);
+  const row = control.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+  const money = JSON.parse(row.money);
+  assert.throws(() => control.prepare(`INSERT INTO orders(id, venue_id, customer_id, customer_name, checkout_key, checkout_request, money, currency,
+    payment_state, fulfillment, word, claim_token, created_at, updated_at, expires_at) VALUES ('forged', ?, 'g', 'G', 'k', '{}', ?, 'USD',
+    'authorization_requested', 'held', 'FORGED', 't', 1, 1, 2)`).run(venueId, JSON.stringify({ ...money, total: money.total + 1 })), /does not add up/);
+});

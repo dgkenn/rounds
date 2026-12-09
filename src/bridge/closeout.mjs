@@ -53,6 +53,12 @@ export function buildCloseout({ businessDate, taxBps, sales, refunds, blockers }
 }
 
 const finding = (code, message, details = {}) => ({ code, message, ...details });
+// How far Toast's own tax may honestly differ from the sheet's: Toast may round tax per item, the sheet per rate. With n items each
+// rounding is off by at most half a cent, so the totals differ by at most floor(n / 2) cents. Anything wider is a real difference.
+// Derived from the lines, so sheets stored before this rule are checked the same way.
+const taxTolerance = (sheet) => Math.floor(sum(sheet.lines, (line) => line.quantity) / 2);
+// What a correctly rung check would be paid: the sheet's drinks plus Toast's tax on them, within the tax tolerance.
+const nearExpectedPayment = (sheet, check) => Math.abs(paidOn(check) - (sheet.subtotal + sheet.expectedTax)) <= taxTolerance(sheet);
 const live = (check) => !check.voided && check.roundsPayments.some((payment) => !payment.voided);
 const paidOn = (check) => sum(check.roundsPayments.filter((payment) => !payment.voided), (payment) => payment.amount);
 
@@ -68,14 +74,15 @@ function distance(sheet, check) {
   const got = quantities(check.lines);
   let misses = 0;
   for (const id of new Set([...want.keys(), ...got.keys()])) if (want.get(id) !== got.get(id)) misses += 1;
-  return misses + Number(Math.abs(paidOn(check) - (sheet.subtotal + sheet.collectedTax)) > sheet.toleranceCents);
+  return misses + Number(!nearExpectedPayment(sheet, check));
 }
 
 const resembles = (sheet, check) => {
   const want = quantities(sheet.lines);
   const got = quantities(check.lines);
   const sameItems = want.size === got.size && [...want].every(([id, quantity]) => got.get(id) === quantity);
-  return sameItems || Math.abs(paidOn(check) - (sheet.subtotal + sheet.collectedTax)) <= sheet.toleranceCents;
+  // Same drinks and the same money: a check that only shares one of the two is another night's, not this one's.
+  return sameItems && nearExpectedPayment(sheet, check);
 };
 
 // Picks this sheet's check among the live Rounds checks no other close-out has claimed. Each night is only ever matched to
@@ -134,7 +141,10 @@ export function verifyCloseout(sheet, { checksForDate, checksForNextDate, claime
       findings.push(finding('unexpected_item', `${got.name || 'An item'} (×${got.quantity}) is on the Toast check but not on the sheet.`, { externalId, expected: 0, actual: got.quantity }));
     }
   }
-  if (Math.abs(check.tax - sheet.expectedTax) > sheet.toleranceCents) {
+  if (check.subtotal !== sheet.subtotal) {
+    findings.push(finding('amount_mismatch', `The Toast check subtotal is ${dollars(check.subtotal)}; the sheet subtotal is ${dollars(sheet.subtotal)}.`, { expected: sheet.subtotal, actual: check.subtotal }));
+  }
+  if (Math.abs(check.tax - sheet.expectedTax) > taxTolerance(sheet)) {
     findings.push(finding('amount_mismatch', `Toast tax is ${dollars(check.tax)}; the sheet expects ${dollars(sheet.expectedTax)}.`, { expected: sheet.expectedTax, actual: check.tax }));
   }
   const payments = check.roundsPayments.filter((payment) => !payment.voided);
@@ -142,9 +152,10 @@ export function verifyCloseout(sheet, { checksForDate, checksForNextDate, claime
   if (paid !== check.total) {
     findings.push(finding('amount_mismatch', `The Rounds payment (${dollars(paid)}) does not match the Toast check balance (${dollars(check.total)}).`, { expected: check.total, actual: paid }));
   }
-  const collected = sheet.subtotal + sheet.collectedTax;
-  if (Math.abs(paid - collected) > sheet.toleranceCents) {
-    findings.push(finding('amount_mismatch', `Toast received ${dollars(paid)}; Rounds collected ${dollars(collected)} before tips and fees.`, { expected: collected, actual: paid }));
+  // Exact: Toast must be paid the sheet's drinks plus the tax Toast itself charged on them, to the cent.
+  const owed = sheet.subtotal + check.tax;
+  if (paid !== owed) {
+    findings.push(finding('amount_mismatch', `Toast received ${dollars(paid)}; the sheet's drinks plus Toast's tax come to ${dollars(owed)}.`, { expected: owed, actual: paid }));
   }
   const tips = sum(payments, (payment) => payment.tip);
   if (tips !== sheet.tips) findings.push(finding('tip_mismatch', `The Toast tip is ${dollars(tips)}; the sheet tip is ${dollars(sheet.tips)}.`, { expected: sheet.tips, actual: tips }));

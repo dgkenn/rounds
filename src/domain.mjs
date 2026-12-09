@@ -23,6 +23,8 @@ const isBoolean = (value) => typeof value === 'boolean';
 // simulator: per-order outbox. toast_closeout: nightly verified close-out. The others are reserved and unsupported.
 const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);
 const maxWaitingPerGuest = 3;
+// $5,000 of drinks per round. Keeps every rate calculation far inside exact integer range.
+const maxSubtotal = 500_000;
 // What a guest or an anonymous caller may see of the venue settings: what the menu and bag need, nothing operational.
 export const guestConfig = ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone }) =>
   ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone });
@@ -48,6 +50,7 @@ const encodeConfig = (value) => (typeof value === 'boolean' ? Number(value) : va
 // Toast has no preparation times: estimates by category, editable by the manager, always labelled estimated.
 const prepDefaults = Object.freeze({ Cocktails: 180, Boilermakers: 60, Draft: 45, Cans: 20, Wine: 45, Whiskey: 30 });
 const reverifyInterval = 5 * 60 * 1000;
+const verifiedReverifyInterval = 60 * 60 * 1000;
 const closedOutStates = new Set(['entered', 'verified', 'discrepancy', 'waived']);
 // Characters that draw nothing on their own: spaces, default-ignorables (Hangul fillers, CGJ, variation selectors), marks, braille blank.
 const blankLooking = /[\s\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
@@ -146,6 +149,9 @@ function priceCheckout(selections, tipBps, lookup, taxBps) {
     return Array.from({ length: quantity }, () => ({ ...item, modifier }));
   });
   const subtotal = lines.reduce((sum, item) => sum + item.price, 0);
+  // Free drinks alone would charge only the Rounds fee; a mispriced import must not build an order no provider can take.
+  requireCondition(subtotal > 0, 422, 'nothing_to_charge', 'Add a drink with a price. Free items cannot be ordered on their own.');
+  requireCondition(subtotal <= maxSubtotal, 422, 'order_too_large', 'This round is larger than Rounds accepts. Order it at the bar.');
   const tax = centsAtRate(subtotal, taxBps);
   const tip = centsAtRate(subtotal, tipBps);
   return { lines, money: { subtotal, taxBps, tax, tip, customerFee: pricing.customerFee, merchantFee: pricing.merchantFee,
@@ -489,7 +495,7 @@ export class RoundsService {
       word: row.word, color: colors[row.number % colors.length], number: row.number,
       ...(customerToken && { claimToken: row.claim_token }), createdAt: row.created_at, updatedAt: row.updated_at,
       expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
-      issue: row.service_issue ? JSON.parse(row.service_issue) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route }),
+      issue: row.service_issue ? (staff ? JSON.parse(row.service_issue) : { reason: JSON.parse(row.service_issue).reason }) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route }),
       ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }),
       ...(this.#bigTip && { bigTip: JSON.parse(row.checkout_request).tipBps >= this.#bigTip.minTipBps }) };
   }
@@ -782,6 +788,10 @@ export class RoundsService {
       return this.#newPayment(order, 'refund', { amount }, idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
     });
     await this.#processPayment(key);
+    // A declined refund is an answer the manager must see, on the first call and on every replay of its key.
+    const outcome = this.#db.prepare('SELECT state, last_error FROM payment_operations WHERE key = ?').get(key);
+    requireCondition(outcome.state !== 'failed', 402, 'refund_declined',
+      `The payment provider declined this refund (${outcome.last_error ?? 'no reason given'}). Nothing was refunded.`);
     return this.getOrder(actor, id);
   }
 
@@ -842,13 +852,14 @@ export class RoundsService {
       // Another process is talking to the provider about this key; its result will be applied there.
       if ((operation.leased_until ?? 0) > now) return null;
       this.#db.prepare('UPDATE payment_operations SET attempts = attempts + 1, leased_until = ? WHERE key = ?').run(now + paymentLeaseMs, key);
-      return operation;
+      return { ...operation, lease: now + paymentLeaseMs };
     });
     if (!op) return;
     try {
       await this.#settlePayment(op, extras);
     } finally {
-      if (!this.#closed) this.#db.prepare('UPDATE payment_operations SET leased_until = NULL WHERE key = ?').run(key);
+      // Release only our own lease: if it ran out and another process took over, that lease is theirs.
+      if (!this.#closed) this.#db.prepare('UPDATE payment_operations SET leased_until = NULL WHERE key = ? AND leased_until = ?').run(key, op.lease);
     }
   }
 
@@ -864,8 +875,10 @@ export class RoundsService {
         evidence = await this.payments.lookup(key, params);
       }
     } catch (error) {
-      if (!(error instanceof ProviderRetry)) throw error;
-      this.#markPaymentUnknown(op, error.code);
+      // Anything the adapter did not expect is an unknown outcome too: kept blocked and visible, retried with the same key,
+      // whose next attempt reads the provider's record before sending anything.
+      this.#markPaymentUnknown(op, error instanceof ProviderRetry ? error.code : 'provider_error');
+      if (!(error instanceof ProviderRetry)) console.error('Payment operation failed unexpectedly', { key, kind: op.kind, error: error?.message });
       return;
     }
     const result = evidence?.result;
@@ -907,7 +920,9 @@ export class RoundsService {
     } else if (op.kind === 'capture') {
       changes = { payment_state: reason === 'authorization_expired' ? 'authorization_expired' : 'capture_failed', closed_at: Date.now() };
     } else if (op.kind === 'void') {
-      changes = { payment_state: 'void_failed' };
+      // The hold could not be released. The round can never be served, so it closes and frees its pickup word and the guest's slot;
+      // the payment stays flagged as void_failed for a manager to review.
+      changes = { payment_state: 'void_failed', fulfillment: 'cancelled', closed_at: Date.now() };
     } else {
       changes = { payment_state: order.refunded > 0 ? 'partially_refunded' : 'capture_confirmed',
         fulfillment: order.fulfillment === 'served' ? 'served' : this.#lines(order.id).every((line) => line.prepared) ? 'ready' : 'preparing' };
@@ -1150,14 +1165,20 @@ export class RoundsService {
     const result = await this.#compareWithToast(JSON.parse(row.sheet), this.config(row.venue_id).roundsPaymentGuid, this.#claimedChecks(row.venue_id, row.id));
     transaction(this.#db, () => {
       const now = Date.now();
-      const changed = this.#db.prepare(`UPDATE closeouts SET state = ?, findings = ?, matched_checks = ?, last_checked_at = ?, verified_at = ?,
-        last_error = NULL, last_error_at = NULL WHERE id = ? AND revision = ? AND state IN ('entered','discrepancy')`)
-        .run(result.state, JSON.stringify(result.findings), JSON.stringify(result.matched), now, result.state === 'verified' ? now : null, row.id, row.revision);
+      // Another night may have claimed the same Toast check while Toast was being read: one check never settles two nights.
+      const claimedNow = new Set(this.#claimedChecks(row.venue_id, row.id));
+      if (result.matched.some((guid) => claimedNow.has(guid))) return;
+      const changed = this.#db.prepare(`UPDATE closeouts SET state = ?, findings = ?, matched_checks = ?, last_checked_at = ?,
+        verified_at = CASE WHEN ? = 'verified' THEN COALESCE(verified_at, ?) ELSE NULL END,
+        last_error = NULL, last_error_at = NULL WHERE id = ? AND revision = ? AND state = ?`)
+        .run(result.state, JSON.stringify(result.findings), JSON.stringify(result.matched), now, result.state, now, row.id, row.revision, row.state);
       if (!changed.changes) return;
-      if (result.state === 'verified') {
-        const update = this.#db.prepare(`UPDATE orders SET pos_state = 'closeout_verified' WHERE id = ?`);
-        for (const orderId of this.#memberSales(row.id)) update.run(orderId);
+      const update = this.#db.prepare(`UPDATE orders SET pos_state = ? WHERE id = ?`);
+      // A verified night whose Toast check later changed (voided, edited) goes back to pending until it verifies again.
+      if (result.state === 'verified' || row.state === 'verified') {
+        for (const orderId of this.#memberSales(row.id)) update.run(result.state === 'verified' ? 'closeout_verified' : 'closeout_pending', orderId);
       }
+      if (result.state === row.state && result.state === 'verified') return;
       this.#event(row.venue_id, null, `closeout_${result.state}`, actorId, null,
         { closeoutId: row.id, businessDate: row.business_date, findings: result.findings.map((finding) => finding.code) });
     });
@@ -1166,8 +1187,8 @@ export class RoundsService {
   async verifyCloseoutNow(actor, id) {
     requireActor(actor, 'manager');
     const row = this.#scopedCloseout(actor, id);
-    if (['entered', 'discrepancy'].includes(row.state)) await this.#verify(row, actor.id);
-    else requireCondition(['verified', 'waived'].includes(row.state), 409, 'closeout_not_entered', 'Mark this close-out entered in Toast first.');
+    if (['entered', 'discrepancy', 'verified'].includes(row.state)) await this.#verify(row, actor.id);
+    else requireCondition(row.state === 'waived', 409, 'closeout_not_entered', 'Mark this close-out entered in Toast first.');
     return this.getCloseout(actor, id);
   }
 
@@ -1214,8 +1235,10 @@ export class RoundsService {
 
   async #reverifyCloseouts(force) {
     if (!this.#toast) return;
-    const due = this.#db.prepare(`SELECT * FROM closeouts WHERE state IN ('entered','discrepancy') AND (? OR last_checked_at IS NULL OR last_checked_at <= ?)`)
-      .all(Number(force), Date.now() - reverifyInterval);
+    // Verified nights of the last week are re-read too, less often: a Toast check voided or edited after verification must surface.
+    const due = this.#db.prepare(`SELECT * FROM closeouts WHERE ((state IN ('entered','discrepancy') AND (? OR last_checked_at IS NULL OR last_checked_at <= ?))
+      OR (state = 'verified' AND business_date >= ? AND (? OR last_checked_at IS NULL OR last_checked_at <= ?)))`)
+      .all(Number(force), Date.now() - reverifyInterval, addDays(new Date().toISOString().slice(0, 10), -7), Number(force), Date.now() - verifiedReverifyInterval);
     for (const row of due) {
       try {
         await this.#verify(row, 'closeout-worker');
@@ -1242,7 +1265,10 @@ export class RoundsService {
       const row = this.#scopedCloseout(actor, id);
       requireCondition(Number.isSafeInteger(request.revision) && request.revision === row.revision, 409, 'stale_version',
         'This close-out changed. Refresh it and try again.');
-      requireCondition(['entered', 'discrepancy'].includes(row.state), 409, 'waive_blocked', 'Only an entered close-out with open findings can be waived.');
+      requireCondition(['entered', 'discrepancy'].includes(row.state), 409, 'waive_blocked', 'Only an entered close-out that is not verified can be waived.');
+      // A waive answers findings, or a Toast that could not be reached. It is never a way to skip the check altogether.
+      requireCondition(row.state === 'discrepancy' || row.last_checked_at !== null || row.last_error_at !== null, 409, 'verify_first',
+        'Check this close-out against Toast first. Waive it if Toast reports findings or cannot be reached.');
       this.#db.prepare(`UPDATE closeouts SET state = 'waived', waived_by = ?, waive_reason = ? WHERE id = ?`).run(actor.id, reason, row.id);
       const update = this.#db.prepare(`UPDATE orders SET pos_state = 'closeout_waived' WHERE id = ?`);
       for (const orderId of this.#memberSales(row.id)) update.run(orderId);
@@ -1260,12 +1286,17 @@ export class RoundsService {
     const payments = this.#db.prepare(`SELECT op.key FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
       WHERE op.state IN ('pending','unknown') AND (? OR op.next_attempt_at <= ?) AND (? IS NULL OR orders.venue_id = ?)
       ORDER BY op.created_at`).all(Number(force), Date.now(), venueId, venueId);
-    for (const { key } of payments) await this.#processPayment(key, !force);
+    // One broken operation must not starve the others or the POS outbox.
+    for (const { key } of payments) {
+      try { await this.#processPayment(key, !force); } catch (error) { console.error('Payment worker skipped an operation', { key, error: error?.message }); }
+    }
 
     const entries = this.#db.prepare(`SELECT outbox.id FROM outbox JOIN orders ON orders.id = outbox.order_id
       WHERE outbox.state != 'synced' AND (? OR outbox.next_attempt_at <= ?) AND (? IS NULL OR orders.venue_id = ?)
       ORDER BY outbox.id`).all(Number(force), Date.now(), venueId, venueId);
-    for (const { id } of entries) this.#processPos(id, force);
+    for (const { id } of entries) {
+      try { this.#processPos(id, force); } catch (error) { console.error('POS worker skipped an entry', { id, error: error?.message }); }
+    }
   }
 
   #accounting(venueId) {
@@ -1433,7 +1464,8 @@ export class RoundsService {
     }
     return {
       metrics: { orders: orders.length, captured, refunded, pendingPos: outbox.filter((row) => row.state !== 'synced').length,
-        uncertainPayments: operations.filter((op) => ['pending', 'unknown'].includes(op.state)).length,
+        uncertainPayments: operations.filter((op) => ['pending', 'unknown'].includes(op.state)).length +
+          orders.filter((order) => order.payment_state === 'void_failed').length,
         ledgerBalance: ledger.reduce((sum, posting) => sum + posting.amount, 0) },
       outbox: outbox.map((row) => ({ id: row.id, orderId: row.order_id, type: row.type, state: row.state,
         attempts: row.attempts, nextAttemptAt: row.state === 'synced' ? null : row.next_attempt_at,

@@ -39,6 +39,14 @@ function modifierFlags(item, raw) {
   return { hasRequiredModifiers: required, hasPricedModifiers: priced };
 }
 
+// Check amounts must be whole cents: a fraction of a cent is never rounded away into a "match".
+function exactCents(value) {
+  const cents = toCents(value);
+  const number = typeof value === 'string' ? Number(value) : value ?? 0;
+  if (Math.abs(number * 100 - cents) > 1e-6 * Math.max(1, Math.abs(number))) throw schema(`amount ${value} is not in whole cents`);
+  return cents;
+}
+
 export function mapMenu(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.menus)) throw schema('menus are missing');
   const items = new Map();
@@ -61,7 +69,12 @@ export function mapMenu(raw) {
   return [...items.values()];
 }
 
-const paymentVoided = (payment) => payment.paymentStatus === 'VOIDED' || Boolean(payment.voidInfo) || payment.voided === true;
+// Only a settled payment counts as money Toast received. Declined, errored, cancelled, still-pending and fully refunded
+// payments do not. Status names follow Toast's OpenAPI spec and are unverified against a live venue: an unknown status
+// counts as not received, so a surprise shows up as a discrepancy rather than a false "verified".
+const settledStatuses = new Set(['CAPTURED', 'CLOSED', 'PAID']);
+const paymentVoided = (payment) => Boolean(payment.voidInfo) || payment.voided === true || payment.refundStatus === 'FULL' ||
+  (payment.paymentStatus !== undefined && payment.paymentStatus !== null && !settledStatuses.has(payment.paymentStatus));
 
 export function mapChecks(rawOrders, { roundsPaymentGuid }) {
   if (!Array.isArray(rawOrders)) throw schema('orders are not a list');
@@ -70,7 +83,9 @@ export function mapChecks(rawOrders, { roundsPaymentGuid }) {
     for (const check of list(order?.checks)) {
       const roundsPayments = list(check.payments)
         .filter((payment) => payment?.type === 'OTHER' && payment.otherPayment?.guid === roundsPaymentGuid)
-        .map((payment) => ({ amount: toCents(payment.amount), tip: toCents(payment.tipAmount), voided: paymentVoided(payment) }));
+        // A partly refunded payment counts net of its refund.
+        .map((payment) => ({ amount: exactCents(payment.amount) - exactCents(payment.refund?.refundAmount), tip: exactCents(payment.tipAmount),
+          voided: paymentVoided(payment) }));
       if (!roundsPayments.length) continue;
       const lines = new Map();
       for (const selection of list(check.selections)) {
@@ -79,12 +94,12 @@ export function mapChecks(rawOrders, { roundsPaymentGuid }) {
         if (typeof externalId !== 'string') throw schema('a selection lacks an item guid');
         const line = lines.get(externalId) ?? { externalId, name: selection.displayName ?? '', quantity: 0, amount: 0 };
         line.quantity += Number(selection.quantity ?? 1);
-        line.amount += toCents(selection.price);
+        line.amount += exactCents(selection.price);
         lines.set(externalId, line);
       }
       checks.push({ guid: check.guid, businessDate: fromToastDate(order.businessDate),
         voided: Boolean(order.voided || order.deleted || check.voided || check.deleted), lines: [...lines.values()],
-        subtotal: toCents(check.amount), tax: toCents(check.taxAmount), total: toCents(check.totalAmount), roundsPayments });
+        subtotal: exactCents(check.amount), tax: exactCents(check.taxAmount), total: exactCents(check.totalAmount), roundsPayments });
     }
   }
   return checks;

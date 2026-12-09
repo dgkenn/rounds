@@ -452,3 +452,40 @@ test('a waive reason must have real words, and the publish of a busy night’s b
   service.updateConfig(manager, { closeoutHour: 4 });
   assert.deepEqual(service.menuSource(manager).businessDayMismatch, []);
 });
+
+test('a verified night is re-read: a Toast check voided after verification turns it back into a discrepancy', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  const sold = await sell(service, [espresso]);
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  const { sheet } = issued;
+  const { guid } = toastSim.enterCheck({ businessDate: sheet.businessDate, roundsPaymentGuid: service.config(venueId).roundsPaymentGuid, taxBps: sheet.taxBps,
+    tip: sheet.tips, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
+  service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  assert.equal((await service.verifyCloseoutNow(manager, issued.id)).state, 'verified');
+  assert.equal(service.getOrder(manager, sold.id).pos.state, 'closeout_verified');
+  // Nothing changed: the background re-read keeps it verified.
+  await service.tick({ force: true });
+  assert.equal(service.getCloseout(manager, issued.id).state, 'verified');
+  toastSim.voidCheck(guid);
+  await service.tick({ force: true });
+  const after = service.getCloseout(manager, issued.id);
+  assert.equal(after.state, 'discrepancy');
+  assert.deepEqual(after.findings.map((finding) => finding.code), ['voided_check']);
+  assert.equal(service.getOrder(manager, sold.id).pos.state, 'closeout_pending');
+});
+
+test('a close-out cannot be waived before it was ever checked against Toast', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  await sell(service, [espresso]);
+  const issued = service.issueCloseout(manager, '2026-12-08');
+  enter(toastSim, service, issued, 'wrong_tip');
+  service.markCloseoutEntered(manager, issued.id, { revision: issued.revision });
+  const reason = 'Tip fixed by hand in Toast';
+  assert.throws(() => service.waiveCloseout(manager, issued.id, { revision: issued.revision, reason }), code('verify_first'));
+  assert.equal((await service.verifyCloseoutNow(manager, issued.id)).state, 'discrepancy');
+  assert.equal(service.waiveCloseout(manager, issued.id, { revision: issued.revision, reason }).state, 'waived');
+});

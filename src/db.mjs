@@ -155,6 +155,23 @@ export function openRoundsDb(path) {
     CREATE TRIGGER IF NOT EXISTS immutable_ledger_delete BEFORE DELETE ON ledger BEGIN SELECT RAISE(ABORT, 'ledger is immutable'); END;
     CREATE TRIGGER IF NOT EXISTS immutable_event_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'event is immutable'); END;
     CREATE TRIGGER IF NOT EXISTS immutable_event_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'event is immutable'); END;
+    -- Money records are append-only: an order, its drinks, its payment and POS requests are never deleted,
+    -- and no drink is added once the order's payment was requested.
+    CREATE TRIGGER IF NOT EXISTS keep_orders BEFORE DELETE ON orders BEGIN SELECT RAISE(ABORT, 'orders are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_order_lines BEFORE DELETE ON order_lines BEGIN SELECT RAISE(ABORT, 'order lines are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_payment_operations BEFORE DELETE ON payment_operations BEGIN SELECT RAISE(ABORT, 'payment operations are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_pos_requests BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'POS requests are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS sealed_order_lines BEFORE INSERT ON order_lines
+      WHEN EXISTS (SELECT 1 FROM payment_operations WHERE order_id = NEW.order_id)
+      BEGIN SELECT RAISE(ABORT, 'order lines are sealed once payment is requested'); END;
+    -- The money snapshot must add up: subtotal + tax + tip + Rounds fee = total, all whole cents, total positive.
+    CREATE TRIGGER IF NOT EXISTS balanced_order_money BEFORE INSERT ON orders
+      WHEN NOT (json_type(NEW.money, '$.total') = 'integer' AND json_type(NEW.money, '$.subtotal') = 'integer'
+        AND json_type(NEW.money, '$.tax') = 'integer' AND json_type(NEW.money, '$.tip') = 'integer'
+        AND json_type(NEW.money, '$.customerFee') = 'integer' AND json_extract(NEW.money, '$.total') > 0
+        AND json_extract(NEW.money, '$.subtotal') + json_extract(NEW.money, '$.tax') + json_extract(NEW.money, '$.tip')
+          + json_extract(NEW.money, '$.customerFee') = json_extract(NEW.money, '$.total'))
+      BEGIN SELECT RAISE(ABORT, 'order money does not add up'); END;
     CREATE TABLE IF NOT EXISTS item_availability (
       venue_id TEXT NOT NULL,
       item_id TEXT NOT NULL,

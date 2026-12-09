@@ -529,7 +529,7 @@ function basketPanel() {
 const paymentLabels = {
   authorization_confirmed: 'Authorization confirmed', authorization_pending: 'Authorization pending', authorization_failed: 'Authorization failed', authorization_outcome_unknown: 'Authorization outcome unknown',
   capture_confirmed: 'Capture confirmed', capture_pending: 'Capture pending', capture_in_progress: 'Capture in progress', capture_outcome_unknown: 'Capture outcome unknown', capture_failed: 'Capture failed',
-  void_outcome_unknown: 'Void outcome unknown', voided: 'Authorization voided', partially_refunded: 'Partially refunded', fully_refunded: 'Fully refunded', refund_outcome_unknown: 'Refund outcome unknown',
+  void_outcome_unknown: 'Void outcome unknown', void_failed: 'Void declined, review the hold', voided: 'Authorization voided', partially_refunded: 'Partially refunded', fully_refunded: 'Fully refunded', refund_outcome_unknown: 'Refund outcome unknown',
 };
 const issueLabels = { customer_absent: 'Guest not at pickup', item_unavailable: 'Drink unavailable', unable_to_serve: 'Unable to serve' };
 const issueGuidance = {
@@ -967,7 +967,7 @@ function closeoutPanel() {
     <ol class="closeout-steps">
       <li class="closeout-step"><h3><span class="step-number">1</span>Review the sheet</h3>${blockers}${sheetView(sheet)}<div class="button-row">${option('Issue close-out', 'issue-closeout', date, { className: `btn${live ? '' : ' btn-primary'}`, disabled: off || !canIssue })}</div>${live ? `<p class="fine-print">Revision ${escape(live.revision)} issued ${escape(timestamp(live.createdAt))}. ${frozen ? 'This night is frozen; later changes go on the current night’s sheet.' : 'Issuing again replaces it.'}</p>` : ''}</li>
       <li class="closeout-step"><h3><span class="step-number">2</span>Ring it into Toast</h3>${sheet.empty && !sheet.refunds.length ? '<p class="fine-print">Nothing to ring in tonight. Mark it entered so the night counts as closed; Rounds still checks Toast for stray Rounds checks.</p>' : `<p class="fine-print">Before Toast’s own close: open one check on this business date, ring each line at the sheet price (set the price in Toast if it differs), add the tax and tip shown, and pay it with the Other payment type “Rounds”.</p>`}${simulator}<div class="button-row">${option('Mark entered in Toast', 'mark-entered', live?.id ?? '', { className: `btn${issued ? ' btn-primary' : ''}`, disabled: off || !issued })}</div></li>
-      <li class="closeout-step"><h3><span class="step-number">3</span>Verify</h3>${status}${findings}<div class="button-row">${option('Verify now', 'verify-closeout', live?.id ?? '', { className: `btn${checkable ? ' btn-primary' : ''}`, disabled: off || !checkable })}${option('Waive…', 'waive-closeout', live?.id ?? '', { className: 'btn btn-quiet', disabled: off || !checkable })}</div></li>
+      <li class="closeout-step"><h3><span class="step-number">3</span>Verify</h3>${status}${findings}<div class="button-row">${option('Verify now', 'verify-closeout', live?.id ?? '', { className: `btn${checkable ? ' btn-primary' : ''}`, disabled: off || !checkable })}${option('Waive…', 'waive-closeout', live?.id ?? '', { className: 'btn btn-quiet', disabled: off || !checkable || !(live?.state === 'discrepancy' || live?.lastCheckedAt || live?.lastError) })}</div></li>
     </ol></div></section>`;
 }
 
@@ -1129,10 +1129,12 @@ async function checkoutReview() {
 function confirmedRejection(error) {
   // These domain responses prove no intent was created for this key. Transport,
   // throttling and authentication failures say nothing about an earlier attempt.
+  // A declined refund is final for its key: the manager starts a new refund if they still want one.
+  if (error.status === 402 && error.code === 'refund_declined') return true;
   return [400, 409, 422, 503].includes(error.status) && new Set([
     'invalid_request', 'invalid_items', 'invalid_quantity', 'invalid_modifier',
     'invalid_tip', 'invalid_customer_name', 'invalid_operation_key', 'venue_paused',
-    'item_unavailable', 'intake_capacity', 'price_changed', 'too_many_waiting_orders', 'stale_version', 'invalid_version',
+    'item_unavailable', 'intake_capacity', 'price_changed', 'nothing_to_charge', 'order_too_large', 'too_many_waiting_orders', 'stale_version', 'invalid_version',
     'invalid_refund', 'refund_exceeds_balance', 'refund_blocked', 'refund_pending',
   ]).has(error.code);
 }
@@ -1241,11 +1243,16 @@ function orderDialog(order, action) {
   });
 }
 
+// Dollars typed by a person: "$1,000.50", "12", "12.5", ".5", "5." are accepted; exponents, a third decimal or stray characters are not.
 function asCents(value) {
-  const text = String(value).trim();
-  if (!/^\d{1,7}(?:\.\d{1,2})?$/.test(text)) return NaN;
+  let text = String(value).trim().replace(/^\$\s*/, '');
+  if (/,/.test(text)) {
+    if (!/^\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(text)) return NaN;
+    text = text.replace(/,/g, '');
+  }
+  if (!/^(?:\d{1,7}(?:\.\d{0,2})?|\.\d{1,2})$/.test(text)) return NaN;
   const [whole, fraction = ''] = text.split('.');
-  return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number(whole || 0) * 100 + Number(fraction.padEnd(2, '0'));
 }
 
 function refundReview(order) {
@@ -1253,7 +1260,7 @@ function refundReview(order) {
   const pending = state.refunds[order.id];
   const max = order.money.total - (order.payment.refunded ?? 0);
   const form = pending ? `<p>Retry the original ${money(pending.amount)} simulated refund request.</p>`
-    : `<p>Refund up to ${money(max)} of the simulated payment. Refunding blocks further fulfillment for this order.</p><label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" value="${(max / 100).toFixed(2)}" required pattern="[0-9]+([.][0-9]{1,2})?">`;
+    : `<p>Refund up to ${money(max)} of the simulated payment. Refunding blocks further fulfillment for this order.</p><label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" value="${(max / 100).toFixed(2)}" required autocomplete="off">`;
   openDialog(pending ? 'Retry refund' : 'Confirm refund', `<form class="stack"><p><strong>${escape(order.customerName)}, ${escape(say(order.word))} ${escape(order.number)}</strong></p>${form}<button class="btn btn-danger">${pending ? 'Retry same refund' : 'Confirm demo refund'}</button></form>`, fields => {
     const amount = pending ? pending.amount : asCents(fields.get('amount'));
     if (!pending && (!Number.isSafeInteger(amount) || amount < 1 || amount > max)) {

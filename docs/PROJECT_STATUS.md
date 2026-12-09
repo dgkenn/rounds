@@ -6,7 +6,7 @@
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 131 tests: 131 pass, 0 fail |
+| `npm test` | 141 tests: 141 pass, 0 fail |
 | `npm run test:browser` | 39 tests: 39 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
@@ -46,7 +46,47 @@ Four testers (guest, bartender, manager, HTTP API plus demo pages) catalogued ev
 - **Follow-up fixes from the testers' notes.** Checkout carries the total the guest reviewed; if a price or the tax rate changed in between, the server refuses with `price_changed` and nothing is authorized. The bartender's waiting list is now first come, first served (big tips still jump ahead); the two big-tip browser tests were updated to that rule on purpose. Bartenders see a "Claims are paused" notice with Review disabled, a failed or unknown capture is a warning that says not to make the drinks, and a manager refund or cancel of a round they are making raises a "Stop" warning instead of the ticket vanishing. Held rows show the guest's name. Times show in the venue's time zone. Queue capacity is 30 to 3,600 seconds on both the screen and the server. The close-out simulator refuses settled (verified or waived) nights and offers the "Check voided" mistake. A second tab that finds its bag already sent says so. The demo's sample-order button explains when no drinks are switched on.
 - **Not changed, for a decision:** a partial refund of any amount still closes an unserved order (the refund dialog says so); any local user can mint a staff session in this local simulation (documented limit).
 
-## Second break-testing pass (this revision)
+## Money audit (this revision)
+
+Four read-only testers attacked checkout pricing, the payment lifecycle, refunds and the ledger, and the nightly close-out. Their scripts are not in the repo.
+
+They tried:
+- 11,232 priced checkouts across tax rates, tips and quantities, plus a BigInt reference.
+- Races between two service instances on one database, and crashes between the provider and the database.
+- Lost responses and a seeded fuzz of 1,600 random actions.
+- Refund stress over 3 seeds.
+- A 40-run close-out conservation property and 7.4M business-date instants.
+
+The client and server totals always agreed to the cent. The ledger always balanced, no capture or refund was ever duplicated, and no drink was released before capture. Every fix below has a test that fails on the code before it, except the per-drink tax allowance test, which guards against over-tightening.
+
+- **Close-out verification is exact.** Before, it allowed one cent per order on payment and tax, so an N-order night that was N cents off showed as verified, and the check subtotal was never compared. Now:
+  - The Toast subtotal must equal the sheet's.
+  - The Rounds payment must equal the sheet's drinks plus Toast's own tax, to the cent.
+  - Toast's tax may differ from the sheet's by at most half a cent per drink (`floor(drinks / 2)`), the most that per-item rounding can cause.
+  - A check counts as "this night's" for duplicate and wrong-date matching only if it has the same drinks and the same money.
+- **Only settled Toast payments count.** Statuses other than `CAPTURED`, `CLOSED` or `PAID` (declined, errored, cancelled, pending, unknown), and fully refunded payments, are not money received. A partly refunded payment counts net. Toast status names are still unverified against a live venue, so an unknown status shows a discrepancy rather than a false "verified". Check amounts with a fraction of a cent are refused instead of rounded.
+- **Verified nights are re-read.** Verified close-outs from the last week are re-checked hourly. A check voided or edited after verification turns the night into a discrepancy and puts its orders back to `closeout_pending`.
+- **One Toast check never settles two nights.** The claim is re-checked inside the write, so a check claimed by another night during the Toast read is not reused. A close-out can be waived only after at least one check against Toast, with findings or with Toast unreachable; the Waive button follows the same rule.
+- **Payments.**
+  - A declined void used to be a dead end that kept its pickup word and the guest's slot forever. It now closes the round, frees both, and stays flagged as `void_failed` in reconciliation and in "Payments to check".
+  - An unexpected adapter error used to abort the whole worker tick and starve every other payment and POS operation. It now marks that one operation unknown, blocked and retried with its original key, and the worker moves on.
+  - A process releases a payment lease only if it still holds it.
+- **Refunds.** A provider-declined refund used to return 200 with nothing changed, and its replays did too. It now returns 402 `refund_declined` on every call with that key. The manager screen then clears the saved retry so a new refund can be started. The refund box accepts "$1,000.50", ".5" and "5.", and still rejects exponents, a third decimal and stray characters.
+- **Checkout.**
+  - A round of only free items (which would charge just the 99-cent fee) is refused.
+  - A round over $5,000 of drinks is refused before anything is written. Before, a mispriced import could build an order no provider would take, stuck holding a pickup word.
+- **Database guards.** Orders, order lines, payment operations and POS requests can no longer be deleted. No drink can be added once payment is requested, and an order's money snapshot must add up (subtotal + tax + tip + fee = total, whole cents, positive).
+- **Guest data.** A guest sees only the reason for a service issue, not which bartender reported it or when.
+- **Tried and not kept:** reading the provider's record immediately after a lost response. It is safe, but it removed the unknown-outcome path that six existing tests exercise on purpose; the next retry already reads the record first.
+- **Known limits, not changed:**
+  - Two identical nights where one check was rung on the other's date cannot be told apart from Toast data. Verifying the later night first can match it to the earlier night's check.
+  - A refund posts only `provider_clearing` against `refunds_unallocated`; it is not split back into sales, tax, tip and fee. Nothing reads those accounts yet. Splitting them needs a refund policy decision: is the fee refundable, and in what order?
+  - A partial refund still closes an unserved round (open decision).
+  - Claim and cancel have no idempotency key. A retry after a lost response gets `stale_version`, which is safe.
+  - POS events reuse the order version.
+  - The business date is set at claim, not at authorization.
+
+## Second break-testing pass (earlier this session)
 
 Four read-only testers (guest, bartender, manager, API and demo pages) repeated the first pass against the fixed build. No money was lost or double-charged in any attempt. Every fix below has a test that fails on the code before it.
 

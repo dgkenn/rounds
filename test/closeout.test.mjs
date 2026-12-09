@@ -169,3 +169,26 @@ test('checks claimed by another close-out are ignored and the best match is comp
     { state: 'verified', findings: [] });
   assert.deepEqual(matchChecks(sheet, { checksForDate: [stray, own], checksForNextDate: [], claimedGuids: [] }).matched, ['own']);
 });
+
+test('verification is exact to the cent: one order a cent off on tax, payment or subtotal is a discrepancy', () => {
+  const sheet = build([sale([[espresso, 1600]])]);
+  const honest = { guid: 'c1', businessDate: date, voided: false, lines: [{ externalId: 'espresso', name: 'THE Espresso Marini', quantity: 1, amount: 1600 }],
+    subtotal: 1600, tax: 112, total: 1712, roundsPayments: [{ amount: 1712, tip: sheet.tips, voided: false }] };
+  assert.equal(verifyCloseout(sheet, { checksForDate: [honest], checksForNextDate: [] }).state, 'verified');
+  const off = [
+    { ...honest, tax: 113, total: 1713, roundsPayments: [{ amount: 1713, tip: sheet.tips, voided: false }] },
+    { ...honest, roundsPayments: [{ amount: 1711, tip: sheet.tips, voided: false }], total: 1711 },
+    { ...honest, subtotal: 1601 },
+  ];
+  for (const check of off) assert.equal(verifyCloseout(sheet, { checksForDate: [check], checksForNextDate: [] }).state, 'discrepancy', JSON.stringify(check));
+});
+
+test('per-item tax rounding in Toast is allowed only up to half a cent per drink', () => {
+  // Three drinks at 7%: 105 + 105 + 105 = 315 rounds per item to 7 + 7 + 7 = 21, per sheet to 22. One cent apart, allowed (floor(3/2)).
+  const sheet = build([sale([[espresso, 105], [espresso, 105], [espresso, 105]])]);
+  assert.equal(sheet.expectedTax, 22);
+  const check = (tax) => ({ guid: 'c', businessDate: date, voided: false, lines: [{ externalId: 'espresso', name: 'E', quantity: 3, amount: 315 }],
+    subtotal: 315, tax, total: 315 + tax, roundsPayments: [{ amount: 315 + tax, tip: sheet.tips, voided: false }] });
+  assert.equal(verifyCloseout(sheet, { checksForDate: [check(21)], checksForNextDate: [] }).state, 'verified');
+  assert.equal(verifyCloseout(sheet, { checksForDate: [check(20)], checksForNextDate: [] }).state, 'discrepancy');
+});

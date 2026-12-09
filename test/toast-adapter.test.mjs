@@ -212,3 +212,17 @@ test('mapMenu marks items hidden from the Toast register', async (t) => {
   assert.equal(items.find((item) => item.name === 'THE Espresso Marini').onPos, false);
   assert.equal(items.find((item) => item.name === 'Negroni').onPos, true);
 });
+
+test('only settled Rounds payments count as received, partial refunds count net, and sub-cent amounts are refused', () => {
+  const order = (payment, check = {}) => [{ guid: 'o', businessDate: 20261208, checks: [{ guid: 'c', amount: 10, taxAmount: 0.7, totalAmount: 10.7,
+    selections: [{ item: { guid: 'a' }, quantity: 1, price: 10 }], payments: [{ type: 'OTHER', otherPayment: { guid: 'rounds' }, amount: 10.7, tipAmount: 2, ...payment }], ...check }] }];
+  const map = (payment, check) => mapChecks(order(payment, check), { roundsPaymentGuid: 'rounds' })[0];
+  assert.equal(map({ paymentStatus: 'CAPTURED' }).roundsPayments[0].voided, false);
+  for (const paymentStatus of ['DENIED', 'ERROR', 'CANCELLED', 'AUTHORIZED', 'PENDING', 'VOIDED', 'SOMETHING_NEW']) {
+    assert.equal(map({ paymentStatus }).roundsPayments[0].voided, true, paymentStatus);
+  }
+  assert.equal(map({ paymentStatus: 'CAPTURED', refundStatus: 'FULL' }).roundsPayments[0].voided, true);
+  assert.equal(map({ paymentStatus: 'CAPTURED', refundStatus: 'PARTIAL', refund: { refundAmount: 2.5 } }).roundsPayments[0].amount, 820);
+  assert.throws(() => map({ paymentStatus: 'CAPTURED', amount: 10.704 }), /whole cents/);
+  assert.throws(() => map({}, { taxAmount: 0.705 }), /whole cents/);
+});
