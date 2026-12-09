@@ -1534,8 +1534,9 @@ async function setupPayPicker(totalCents, sendWithToken) {
     const payments = Square.payments(state.payOptions.applicationId, state.payOptions.locationId);
     const card = await payments.card({ style: {
       '.input-container': { borderColor: '#54493F', borderRadius: '6px' }, '.input-container.is-focus': { borderColor: '#E8A33D' },
-      '.message-text': { color: '#B9AEA4' }, '.message-icon': { color: '#B9AEA4' }, input: { backgroundColor: '#1D1815', color: '#F3ECE4', fontSize: '16px' },
-      'input::placeholder': { color: '#998D83' } } });
+      // Square draws its field on white, so the typed text is dark ink.
+      '.message-text': { color: '#B9AEA4' }, '.message-icon': { color: '#B9AEA4' }, input: { color: '#1D1815', fontSize: '16px' },
+      'input::placeholder': { color: '#8A7F76' } } });
     if (!$('#checkout-form')) return card.destroy?.();
     $('#card-container').innerHTML = '';
     await card.attach('#card-container');

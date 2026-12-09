@@ -115,7 +115,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     script: ' https://sandbox.web.squarecdn.com https://*.squarecdn.com https://js.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com',
     connect: ' https://pci-connect.squareupsandbox.com https://*.squarecdn.com https://*.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com https://o160250.ingest.sentry.io',
     frame: ' https://*.squarecdn.com https://*.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com',
-    style: ' https://*.squarecdn.com', font: ' https://*.squarecdn.com', img: ' https:',
+    // Square's card field loads its own font from this CloudFront host.
+    style: ' https://*.squarecdn.com', font: ' https://*.squarecdn.com https://d1g145x70srn7h.cloudfront.net', img: ' https:',
   } : { script: '', connect: '', frame: '', style: '', font: '', img: '' };
   const providers = identity ? Object.fromEntries([
     oauth.google && ['google', googleProvider(oauth.google, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
