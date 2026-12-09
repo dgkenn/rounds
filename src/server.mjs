@@ -3,7 +3,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
-import { RoundsService } from './domain.mjs';
+import { RoundsService, guestConfig } from './domain.mjs';
 import { SessionStore } from './sessions.mjs';
 import { AccountSessions, LoginLimiter, readCookie, rememberSeconds, verifyPassword } from './accounts.mjs';
 import { businessDate } from './bridge/business-date.mjs';
@@ -50,7 +50,7 @@ export function openToast(dataDir, env = process.env, { readOnly = false } = {})
 }
 
 async function bodyOf(req) {
-  if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) throw fail(415, 'JSON_REQUIRED', 'Send a JSON request.');
+  if ((req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') throw fail(415, 'JSON_REQUIRED', 'Send a JSON request.');
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
@@ -107,7 +107,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       const origin = req.headers.origin;
       if (origin && origin !== (isPublic ? `https://${publicHost}` : `http://${req.headers.host}`)) throw fail(403, 'ORIGIN_DENIED', 'Cross-origin requests are disabled.');
       if (req.headers['sec-fetch-site'] === 'cross-site') throw fail(403, 'ORIGIN_DENIED', 'Cross-site requests are disabled.');
-      const url = new URL(req.url, `http://${req.headers.host}`);
+      // Only origin-form targets: "//other.host/..." would otherwise be read as a path on this server.
+      if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) throw fail(400, 'BAD_REQUEST', 'Malformed request path.');
+      let url;
+      try { url = new URL(req.url, 'http://rounds.local'); } catch { throw fail(400, 'BAD_REQUEST', 'Malformed request path.'); }
       const path = url.pathname;
       if (!['GET', 'POST'].includes(req.method)) throw fail(405, 'METHOD_DENIED', 'This method is not supported.');
       if (path.startsWith('/api/')) {
@@ -131,12 +134,13 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           // Behind the public proxy the client address is the last X-Forwarded-For entry, which the proxy itself adds.
           const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
           if (limiter.locked(address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+          // Count the attempt before the slow hash check, so a burst of parallel guesses cannot all slip in under the limit.
+          limiter.fail(address);
           const body = await bodyOf(req);
           const name = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
           // The hash is always checked, so a wrong username takes as long as a wrong password.
           const matches = await verifyPassword(typeof body.password === 'string' ? body.password : '', owner.passwordHash);
           if (!matches || name !== owner.username.toLowerCase()) {
-            limiter.fail(address);
             throw fail(401, 'SIGN_IN_FAILED', 'That username and password do not match.');
           }
           limiter.succeed(address);
@@ -152,7 +156,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         }
         if (owner && !signedIn) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to use Rounds.');
         if (req.method === 'GET' && path === '/api/account') return json(200, { data: { username: signedIn, required: Boolean(owner) } });
-        if (req.method === 'GET' && path === '/api/menu') return json(200, { data: { items: service.catalog('small-victories'), config: service.config('small-victories'), mode } });
+        if (req.method === 'GET' && path === '/api/menu') {
+          const config = service.config('small-victories');
+          const staff = known && ['bartender', 'manager'].includes(sessions.get(known)?.role);
+          return json(200, { data: { items: service.catalog('small-victories'), config: staff ? config : guestConfig(config), mode } });
+        }
         if (req.method === 'POST' && path === '/api/session') {
           const body = await bodyOf(req);
           const session = sessions.create(body.role, body.staffId);

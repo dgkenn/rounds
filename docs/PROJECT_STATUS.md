@@ -2,12 +2,12 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
-## Latest re-run (2026-12-08, Linux cloud container, Node 24.23.0)
+## Latest re-run (2026-12-09, Linux cloud container, Node 24.23.0)
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 111 tests: 111 pass, 0 fail |
-| `npm run test:browser` | 26 tests: 26 pass in a single run |
+| `npm test` | 121 tests: 121 pass, 0 fail |
+| `npm run test:browser` | 36 tests: 36 pass in a single run; `bar-lookup.spec` 40/40 with `--repeat-each 10` |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 
@@ -31,6 +31,19 @@ These are local simulator results. They are not evidence of provider, POS, devic
   - Simulated faults: POS outage, failing the next capture.
   - Orders: cancel, transfer, resume, full or partial refund with a durable retry key.
   - Records: POS outbox, event trail, ledger metrics and reconciliation against the independent simulator. Settlement is shown as unverified.
+
+## Break-testing pass (this revision)
+
+Four testers (guest, bartender, manager, HTTP API plus demo pages) catalogued every button and route and made at least five break attempts on each: about 900 recorded attempts. Their scripts and catalogues are local scratch, not committed. Every confirmed bug below was reproduced at least twice and now has a regression test. None of them double-charged or released a drink before capture: concurrent claims, refunds and retries all held.
+
+- **Money and Toast close-out.** The sheet computed tax at the venue's *current* rate, so a rate change after sales made the manager ring in the wrong tax. Each order now snapshots `taxBps`, and the sheet taxes each rate's subtotal at that rate (shown as "rate changed tonight" when mixed). Time zone and close-out hour could be changed mid-night, which let the "no route switch mid-night" guard be bypassed; they are now refused while tonight has rounds, and a Toast menu import defers them.
+- **Ordering capacity.** One guest could hold all 40 pickup words and lock everyone out; a guest may now hold 3 unclaimed rounds. An order bigger than the preparation limit could never be claimed; an idle bartender may now take one round of any size. Resuming a held round now respects the limit.
+- **Security.** Parallel wrong passwords all got checked before the lock applied; the attempt is now counted before the hash check. The HTTP rate limit was one shared bucket for every session-less caller (a busy bar's phones polling the menu could lock staff out) and a made-up session header got a fresh bucket; real sessions now have their own bucket, fake ones fall back to the address, and session-less reads are not counted. `GET /api/menu` no longer returns operational settings (payment type ID, POS route, fault switches) to guests. Malformed request targets (`//`, `//host/...`, `\`) return 400, not 500. `Content-Type` must be exactly `application/json`. Names refuse line/paragraph separators; waive reasons fold line breaks into spaces and refuse invisible format characters.
+- **Guest screen.** 40+40-character names were rejected by the server; the bag had no 20-drink cap; a quick second tap on "−" removed the next drink; an invalid Other tip vanished silently; refunded orders stayed "On hold" in the My orders badge; search missed apostrophes ("pandos", "obrien"); a drink removed from the menu showed its raw id; a long unbroken name pushed the Authorize button out of the dialog; the toast covered the role tabs; a pending authorization plus an expired session left no way out.
+- **Bartender and manager screens.** Actions attempted offline were dropped silently (they now say nothing was sent); long names overflowed tickets at 390 px; the payment type ID could not be cleared; a waive reason with a line break was refused after the dialog had closed.
+- **Demo pages.** sql.js ran out of memory after about 58 actions or two idle minutes; the pages now use the memory-growth build and save only databases that changed (2,000 actions and 150 s idle pass). Two tabs of one demo page overwrote each other and Reset hung with a second tab open; a second tab now says the demo is open elsewhere. The demo also gained `/api/login` and `/api/logout` parity, and sample orders come from separate walk-up guests.
+- **Tests.** The long-standing intermittent scanner test was a real race (two separate bounding-box reads straddling a redraw); it now measures in one step, same assertions. `color-match.spec` uses one guest per colour because of the new per-guest cap, and `app.spec` waits for the bag to show the item before reloading; assertions are unchanged in both.
+- **Not changed (by design or documented):** a partial refund closes an unserved order; the bartender gets no notice when a manager refunds mid-preparation; the waiting list is newest first; timestamps use the browser's time zone; any local user can mint a staff session in this local simulation.
 
 ## Rounds Bridge: Toast menu import and nightly close-out (this revision)
 

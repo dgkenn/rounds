@@ -23,6 +23,9 @@ const isBoolean = (value) => typeof value === 'boolean';
 // simulator: per-order outbox. toast_closeout: nightly verified close-out. The others are reserved and unsupported.
 const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);
 const maxWaitingPerGuest = 3;
+// What a guest or an anonymous caller may see of the venue settings: what the menu and bag need, nothing operational.
+export const guestConfig = ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip }) =>
+  ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip });
 const supportedRoutes = new Set(['simulator', 'toast_closeout']);
 const integerBetween = (low, high) => (value) => Number.isSafeInteger(value) && value >= low && value <= high;
 const isTimeZone = (value) => {
@@ -98,7 +101,7 @@ function checkoutDetails(request) {
     422, 'invalid_items', 'Select between 1 and 20 menu items.');
   requireCondition(Number.isSafeInteger(tipBps) && tipBps >= 0 && tipBps <= 10000,
     422, 'invalid_tip', 'Gratuity must be between 0 and 100 percent.');
-  const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !/[\p{Cc}\p{Cf}]/u.test(value);
+  const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
   const split = request.firstName !== undefined || request.lastName !== undefined;
   const firstName = request.firstName ?? '';
   const lastName = request.lastName ?? '';
@@ -106,7 +109,7 @@ function checkoutDetails(request) {
     422, 'invalid_customer_name', 'Enter a first and last name of up to 40 characters each.');
   const customerName = split ? [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') : request.customerName === undefined ? 'Guest' : request.customerName;
   // A split name was checked per field above (40 + space + 40 can reach 81); a single customerName keeps its 80 cap.
-  requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !/[\p{Cc}\p{Cf}]/u.test(customerName),
+  requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(customerName),
     422, 'invalid_customer_name', 'Enter a customer name of up to 80 characters.');
   expectKey(idempotencyKey);
   let count = 0;
@@ -1194,9 +1197,10 @@ export class RoundsService {
   waiveCloseout(actor, id, request) {
     requireActor(actor, 'manager');
     expectInput(request);
-    const reason = typeof request.reason === 'string' ? request.reason.trim() : '';
-    requireCondition(reason.length >= 10 && reason.length <= 500 && !/[\p{Cc}]/u.test(reason), 422, 'invalid_reason',
-      'Write a reason of 10 to 500 characters.');
+    // Line breaks become spaces; invisible format characters (bidi overrides, zero-width) are refused.
+    const reason = typeof request.reason === 'string' ? request.reason.replace(/\s+/g, ' ').trim() : '';
+    requireCondition(reason.length >= 10 && reason.length <= 500 && !/[\p{Cc}\p{Cf}]/u.test(reason), 422, 'invalid_reason',
+      'Write a reason of 10 to 500 characters, without hidden formatting characters.');
     transaction(this.#db, () => {
       const row = this.#scopedCloseout(actor, id);
       requireCondition(Number.isSafeInteger(request.revision) && request.revision === row.revision, 409, 'stale_version',

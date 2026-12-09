@@ -92,6 +92,14 @@ test('wrong passwords give one message and five failures lock sign-in for that a
   assert.equal((await call('/api/login', { body: { username, password: 123 } })).status, 429);
 });
 
+test('a burst of parallel wrong passwords cannot get past the five-attempt limit', async (t) => {
+  const { call } = await setup(t);
+  const results = await Promise.all(Array.from({ length: 20 }, () => call('/api/login', { body: { username, password: 'nope nope nope' } })));
+  const statuses = results.map((result) => result.status);
+  assert.equal(statuses.filter((status) => status === 401).length, 5);
+  assert.equal(statuses.filter((status) => status === 429).length, 15);
+});
+
 // fetch() will not send a custom Host header, so the proxy's request is made with node:http.
 function raw(url, path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((accept, reject) => {

@@ -47,6 +47,8 @@ test('mobile cart survives reload and offline shell blocks checkout', async ({ p
   await page.goto(address);
   await page.getByLabel('Search names or ingredients').fill('Margarita');
   await page.getByRole('button', { name: 'Add Margarita', exact: true }).click();
+  // The bag redraws once the item is saved; reloading before that would race the write, not test persistence.
+  await expect(page.locator('.mobile-bag')).toContainText('1 item');
   await page.reload();
   await expect(page.getByRole('button', { name: 'Review demo order' })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

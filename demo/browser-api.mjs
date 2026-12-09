@@ -1,7 +1,7 @@
 // Demo pages only: answers the app's /api requests inside the browser with the real RoundsService,
 // following the routes in src/server.mjs. There is no network boundary here, so this is never a security model.
 import QRCode from 'qrcode';
-import { RoundsService } from '../src/domain.mjs';
+import { RoundsService, guestConfig } from '../src/domain.mjs';
 import { SessionStore } from '../src/sessions.mjs';
 import { businessDate } from '../src/bridge/business-date.mjs';
 import { capabilityMatrix } from '../src/bridge/capabilities.mjs';
@@ -24,7 +24,14 @@ export function createDemoApi() {
   async function route(method, path, token, body) {
     if (method === 'GET' && path === '/api/health') return { data: { mode, productionEnabled: false, toastMode: toast.mode } };
     if (method === 'GET' && path === '/api/account') return { data: { username: null, required: false } };
-    if (method === 'GET' && path === '/api/menu') return { data: { items: service.catalog('small-victories'), config: service.config('small-victories'), mode } };
+    // Owner sign-in is never on in the demo, as on a local server without it.
+    if (method === 'POST' && path === '/api/login') throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
+    if (method === 'POST' && path === '/api/logout') return { data: { username: null, required: false } };
+    if (method === 'GET' && path === '/api/menu') {
+      const config = service.config('small-victories');
+      const staff = ['bartender', 'manager'].includes(sessions.get(token)?.role);
+      return { data: { items: service.catalog('small-victories'), config: staff ? config : guestConfig(config), mode } };
+    }
     if (method === 'POST' && path === '/api/session') {
       const session = sessions.create(body.role, body.staffId);
       if (!session) throw fail(400, 'INVALID_ROLE', 'Choose a supported local role.');

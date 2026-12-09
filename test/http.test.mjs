@@ -229,3 +229,24 @@ test('a room full of phones polling the menu does not rate-limit staff, and a ma
   // The real session keeps its own allowance.
   assert.equal((await call('/api/orders', { 'X-Rounds-Session': staff.token })).status, 200);
 });
+
+test('the menu shows venue operations only to staff, odd request targets get 400, and JSON means exactly application/json', async t => {
+  const { request, session, url } = await setup(t);
+  const anonymous = (await request('/api/menu')).body.data.config;
+  for (const hidden of ['roundsPaymentGuid', 'posRoute', 'captureFailure', 'posOffline', 'timeZone', 'capacitySeconds']) assert.equal(anonymous[hidden], undefined, hidden);
+  assert.equal(anonymous.taxBps, 625);
+  const guest = await session('customer');
+  assert.equal((await request('/api/menu', guest.token)).body.data.config.posRoute, undefined);
+  const staff = await session('manager');
+  assert.equal((await request('/api/menu', staff.token)).body.data.config.posRoute, 'simulator');
+  for (const target of ['//', '//evil.example/api/health', '/\\']) {
+    const status = await new Promise((resolve, reject) => {
+      const call = httpRequest(url, { path: target, headers: { Host: new URL(url).host } }, response => { response.resume(); resolve(response.statusCode); });
+      call.on('error', reject); call.end();
+    });
+    assert.equal(status, 400, target);
+  }
+  assert.equal((await request('/api/session', null, { role: 'customer' }, { 'Content-Type': 'application/jsonp' })).status, 415);
+  assert.equal((await request('/api/session', null, { role: 'customer' }, { 'Content-Type': 'application/json; charset=utf-8' })).status, 201);
+  assert.equal((await request('/api/orders', guest.token, { ...orderInput(), customerName: 'Line Break' })).status, 422);
+});

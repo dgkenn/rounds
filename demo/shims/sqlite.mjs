@@ -43,6 +43,8 @@ export class DatabaseSync {
       },
     };
   }
+  // Rows changed since the last snapshot: sql.js reopens the connection on export, which resets the counter.
+  get dirty() { return Number(this.#db.exec('SELECT total_changes()')[0]?.values[0][0] ?? 0) > 0; }
   // sql.js reopens the connection on export, so connection settings are applied again.
   snapshot() {
     const bytes = this.#db.export();

@@ -1,8 +1,8 @@
 // Demo page shell: one fixed role per page, the real Rounds service running in the browser, simulated payments and Toast.
 // Built by demo/build.mjs. Nothing here reaches a network, a payment provider or a POS.
-import initSqlJs from 'sql.js/dist/sql-asm.js';
+// The memory-growth build: the fixed-heap one ran out of memory after a few dozen saves.
+import initSqlJs from 'sql.js/dist/sql-asm-memory-growth.js';
 import { installSqlJs, open } from './shims/sqlite.mjs';
-import { read as readClient, write as writeClient } from '../public/storage.js';
 
 const role = __DEMO_ROLE__;
 const label = { customer: 'Guest', bartender: 'Bartender', manager: 'Manager' }[role];
@@ -14,14 +14,34 @@ const guests = ['Maya Chen', 'Jordan Ellis', 'Priya Nair', 'Sam Okafor', 'Lena B
 const tips = [1800, 2000, 2000, 3000, 1800, 2000, 2500];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// One tab per demo page: two tabs would each save their own copy over the other's, and a reset would wait on the other tab.
+const ownsPage = await new Promise((resolve) => {
+  try {
+    if (!navigator.locks) return resolve(true);
+    navigator.locks.request(`rounds-demo-${role}`, { ifAvailable: true }, (lock) => {
+      resolve(Boolean(lock));
+      return lock ? new Promise(() => {}) : undefined;
+    }).catch(() => resolve(true));
+  } catch { resolve(true); }
+});
+if (!ownsPage) {
+  const blocked = document.createElement('div');
+  blocked.className = 'demo-boot';
+  blocked.textContent = `The ${label.toLowerCase()} demo is already open in another tab. Use that tab, or close it and reload this one.`;
+  document.body.prepend(blocked);
+  await new Promise(() => {});
+}
+
 // IndexedDB may be missing in the viewer's frame; the demo then runs in memory and starts fresh on reload.
 function idb() {
   return new Promise((resolve) => {
     try {
       const request = indexedDB.open(serverStore, 1);
       request.onupgradeneeded = () => request.result.createObjectStore('files');
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
+      request.onsuccess = () => { request.result.onversionchange = () => request.result.close(); resolve(request.result); };
+      request.onerror = request.onblocked = () => resolve(null);
+      // Never hang the boot screen on a storage that does not answer: run in memory instead.
+      setTimeout(() => resolve(null), 4000);
     } catch { resolve(null); }
   });
 }
@@ -47,10 +67,13 @@ async function saveNow() {
   clearTimeout(saveTimer);
   const db = await storeReady;
   if (!db) return;
+  // Only databases that changed: exporting every database on every tick exhausted sql.js memory on an idle page.
+  const changed = [...open].filter(([, database]) => database.dirty);
+  if (!changed.length) return;
   try {
     await new Promise((resolve) => {
       const tx = db.transaction('files', 'readwrite');
-      for (const [path, database] of open) tx.objectStore('files').put(database.snapshot(), path);
+      for (const [path, database] of changed) tx.objectStore('files').put(database.snapshot(), path);
       tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
     });
   } catch { /* Saving is a convenience; the demo keeps running in memory. */ }
@@ -113,13 +136,8 @@ const simpleItems = () => {
 let guestIndex = Math.floor(Math.random() * guests.length);
 
 // The walk-up guest's session is kept where the bar's demo scanner looks for a guest QR.
-async function walkUpGuest() {
-  const savedSession = await readClient('session:customer');
-  if (savedSession?.token && sessions.get(savedSession.token)) return savedSession;
-  const session = sessions.create('customer');
-  await writeClient('session:customer', session);
-  return session;
-}
+// Every sample order comes from its own walk-up guest, as in a real bar (one guest may only hold a few waiting rounds).
+const walkUpGuest = () => sessions.create('customer');
 
 async function guestOrder(guest, tipBps = null) {
   const items = simpleItems();
@@ -159,15 +177,13 @@ const waitingCount = () => service.listOrders(staff('bartender-a'))
   .filter((order) => order.payment.state === 'authorization_confirmed' && !order.ownerId && !order.closedAt).length;
 
 async function topUp(target) {
-  const guest = await walkUpGuest();
-  while (waitingCount() < target) await guestOrder(guest);
+  while (waitingCount() < target) await guestOrder(walkUpGuest());
 }
 
 async function seed() {
   if (role === 'customer') return;
-  const guest = await walkUpGuest();
   if (firstRun && role === 'bartender') {
-    await prepared(await claimed(await guestOrder(guest), 'bartender-a'), 'bartender-a', false);
+    await prepared(await claimed(await guestOrder(walkUpGuest()), 'bartender-a'), 'bartender-a', false);
   }
   if (firstRun && role === 'manager') {
     // The manager page shows the Toast route: menu imported from simulated Toast, sales closed out nightly.
@@ -179,10 +195,10 @@ async function seed() {
     }
     service.updateConfig(manager, { posRoute: 'toast_closeout', taxBps: 700, capacitySeconds: 3600 });
     const done = [];
-    for (let i = 0; i < 6; i++) done.push(await served(await guestOrder(guest), i % 2 ? 'bartender-b' : 'bartender-a'));
+    for (let i = 0; i < 6; i++) done.push(await served(await guestOrder(walkUpGuest()), i % 2 ? 'bartender-b' : 'bartender-a'));
     const refundee = done[2];
     await service.refund(manager, refundee.id, { version: refundee.version, amount: refundee.items[0].unitPrice, idempotencyKey: crypto.randomUUID() });
-    await prepared(await claimed(await guestOrder(guest), 'bartender-b'), 'bartender-b', false);
+    await prepared(await claimed(await guestOrder(walkUpGuest()), 'bartender-b'), 'bartender-b', false);
   }
   await topUp(3);
   await saveNow();
@@ -208,7 +224,7 @@ strip.addEventListener('click', async (event) => {
     button.disabled = true;
     try {
       const big = button.dataset.demo === 'big';
-      const order = await guestOrder(await walkUpGuest(), big ? 3000 : 2000);
+      const order = await guestOrder(walkUpGuest(), big ? 3000 : 2000);
       await saveNow();
       note.textContent = big
         ? `${order.customerName ?? 'A guest'} just ordered with a 30% tip. Watch it go to the top of the waiting list, marked Big tip.`

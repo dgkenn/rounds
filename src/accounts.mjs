@@ -64,7 +64,12 @@ export class LoginLimiter {
     for (const key of [address, '*']) this.#failures.set(key, { count: this.#count(key, now) + 1, until: this.#count(key, now) ? this.#failures.get(key).until : now + this.#window });
     if (this.#failures.size > 5000) for (const [key, value] of this.#failures) if (value.until <= now) this.#failures.delete(key);
   }
-  succeed(address) { this.#failures.delete(address); }
+  // A correct password gives back the attempt counted up front, globally too, then clears the address.
+  succeed(address, now = Date.now()) {
+    this.#failures.delete(address);
+    const all = this.#failures.get('*');
+    if (all && all.until > now && all.count > 0) all.count -= 1;
+  }
 }
 
 export function readCookie(header, name) {

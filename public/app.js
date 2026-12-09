@@ -224,7 +224,8 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
   const { token, actor } = state.session;
   let rerender = forceRender;
   try {
-    const tasks = [request('/menu', { token: null }), request('/orders', { token })];
+    // Staff send their session so the menu call returns the full venue settings; guests get the public part.
+    const tasks = [request('/menu', { token: actor.role === 'customer' ? null : token }), request('/orders', { token })];
     if (actor.role === 'manager') tasks.push(request('/dashboard', { token }));
     const [catalog, orders, dashboard] = await Promise.all(tasks);
     if (version !== workspaceVersion || state.busy) return;

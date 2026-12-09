@@ -1,8 +1,13 @@
 const memory = new Map();
-const database = typeof indexedDB === 'undefined' ? Promise.resolve(null) : new Promise((resolve, reject) => {
+// Some embedded frames throw on any touch of indexedDB; the app then keeps its workspace in memory.
+const database = new Promise((resolve, reject) => {
   const request = indexedDB.open('rounds-local-v1', 1);
   request.onupgradeneeded = () => request.result.createObjectStore('workspace');
-  request.onsuccess = () => resolve(request.result);
+  request.onsuccess = () => {
+    // Let a reset in another tab delete this database instead of waiting on this connection forever.
+    request.result.onversionchange = () => request.result.close();
+    resolve(request.result);
+  };
   request.onerror = () => reject(request.error);
   request.onblocked = () => reject(new Error('Close other Rounds tabs to restore local storage.'));
 }).catch(() => null);

@@ -49,7 +49,9 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
     const panel = page.getByRole('complementary', { name: 'Find an order' });
     const scanner = panel.getByRole('region', { name: 'Demo scanner' });
     await expect(scanner).toBeVisible();
-    const [outer, inner] = [await panel.boundingBox(), await scanner.boundingBox()];
+    // Measured in one step: the screen redraws on its refresh poll, and two separate reads could straddle a redraw.
+    const [outer, inner] = await panel.evaluate(node => [node.getBoundingClientRect(), node.querySelector('#demo-scanner').getBoundingClientRect()]
+      .map(({ x, width }) => ({ x, width })));
     expect(inner.x).toBeGreaterThanOrEqual(outer.x);
     expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 0.5);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
