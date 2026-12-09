@@ -26,7 +26,7 @@ test('for every order colour, the colour named on screen is the colour shown, fo
     guests.push(guest);
     await guest.goto(address);
     await guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
-    await guest.getByRole('button', { name: 'Review demo order' }).click();
+    await guest.getByRole('button', { name: 'Check out your round' }).click();
     await guest.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
     await expect(guest.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
     // Guest pickup card while waiting.

@@ -120,7 +120,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const known = typeof token === 'string' && sessions.get(token) ? token : null;
         const now = Date.now();
         if (known || req.method !== 'GET') {
-          const bucket = known ? `session:${known}` : `address:${req.socket.remoteAddress}`;
+          // Session-less writes are split by purpose, so junk requests with made-up tokens cannot stop people signing on.
+          const purpose = path === '/api/session' ? 'session' : path === '/api/login' ? 'login' : 'other';
+          const bucket = known ? `session:${known}` : `address:${req.socket.remoteAddress}:${purpose}`;
           let count = limits.get(bucket);
           if (!count || count.until < now) { count = { hits: 0, until: now + 60_000 }; limits.set(bucket, count); }
           if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
@@ -216,7 +218,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
           if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
           const entered = toast.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
-            mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice })) });
+            mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
           return json(200, { data: { entered: true, checkGuid: entered.guid } });
         }
         const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);

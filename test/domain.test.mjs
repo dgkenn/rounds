@@ -560,3 +560,33 @@ test('a price change between review and authorization refuses the order instead 
   assert.throws(() => service.updateConfig(manager, { capacitySeconds: 0 }), code('invalid_configuration'));
   assert.equal(service.updateConfig(manager, { capacitySeconds: 3600 }).capacitySeconds, 3600);
 });
+
+test('names may use the joiners and direction marks real names and emoji need, but not hidden overrides', async (t) => {
+  const { service } = setup(t);
+  const named = (firstName, lastName, id) => service.checkout({ ...customer, id }, input({ customerName: undefined, firstName, lastName }));
+  for (const [first, last, id] of [['Mehr‌naz', 'Kh', 'g1'], ['\u{1F468}‍\u{1F469}‍\u{1F467}', 'Family', 'g2'], ['שרה‏', 'Levi', 'g3']]) {
+    assert.ok((await named(first, last, id)).id);
+  }
+  for (const [first, id] of [['Eve‮gnirts', 'g4'], ['Zero​width', 'g5'], ['Line Sep', 'g6']]) {
+    await assert.rejects(named(first, 'X', id), code('invalid_customer_name'));
+  }
+});
+
+test('a fully prepared held round can always be resumed, and a manager can resume past the limit', async (t) => {
+  const { service } = setup(t);
+  service.updateConfig(manager, { capacitySeconds: 30 });
+  let first = await service.checkout(customer, input({ items: [{ itemId: 'm0', quantity: 2 }] }));
+  first = await service.claim(bartender, first.id, { version: first.version, eligible: true });
+  for (const line of first.items) first = service.prepare(bartender, first.id, { version: first.version, itemId: line.id, prepared: true });
+  first = service.reportIssue(bartender, first.id, { version: first.version, reason: 'customer_absent' });
+  let second = await service.checkout({ ...customer, id: 'guest-b' }, input({ items: [{ itemId: 'm0', quantity: 2 }] }));
+  second = await service.claim(bartender, second.id, { version: second.version, eligible: true });
+  // The made drinks add no work: the owner can resume them even while busy.
+  assert.equal(service.resumeService(bartender, first.id, { version: first.version }).fulfillment, 'ready');
+  // Unmade held work over the limit: the owner is refused, a manager may override.
+  second = service.reportIssue(bartender, second.id, { version: second.version, reason: 'customer_absent' });
+  let third = await service.checkout({ ...customer, id: 'guest-c' }, input({ items: [{ itemId: 'm0', quantity: 2 }] }));
+  third = await service.claim(bartender, third.id, { version: third.version, eligible: true });
+  assert.throws(() => service.resumeService(bartender, second.id, { version: second.version }), code('queue_capacity'));
+  assert.equal(service.resumeService(manager, second.id, { version: second.version }).fulfillment, 'preparing');
+});

@@ -17,7 +17,7 @@ async function order(page, tip) {
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByLabel('Last name', { exact: true }).fill('Okafor');
   await page.getByRole('button', { name: tip, exact: true }).click();
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
 }
 
 test('a qualifying tip shows the moving Rounds Black pickup screen, still with a scannable QR', async ({ page }) => {

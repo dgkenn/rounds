@@ -252,3 +252,15 @@ test('the menu shows venue operations only to staff, odd request targets get 400
   assert.equal((await request('/api/session', null, { role: 'customer' }, { 'Content-Type': 'application/json; charset=utf-8' })).status, 201);
   assert.equal((await request('/api/orders', guest.token, { ...orderInput(), customerName: 'Line Break' })).status, 422);
 });
+
+test('junk requests with made-up session tokens cannot stop new sessions from being created', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-http-junk-'));
+  const app = await createApplication({ dataDir, workerInterval: 0, rateLimit: 10 });
+  const url = await app.listen(0);
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const post = (path, headers = {}) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ role: 'customer' }) });
+  const junk = [];
+  for (let i = 0; i < 15; i += 1) junk.push((await post('/api/orders', { 'X-Rounds-Session': `made-up-${i}` })).status);
+  assert.ok(junk.includes(429));
+  assert.equal((await post('/api/session')).status, 201);
+});

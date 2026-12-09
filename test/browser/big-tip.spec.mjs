@@ -29,7 +29,7 @@ test('suggested tips start at 18%, and a 25% tip gives the guest marquee lights 
   await page.getByRole('button', { name: '25%', exact: true }).click();
   await expect(page.locator('.big-tip-note')).toContainText('Big tip.');
   await page.getByLabel('Last name', { exact: true }).fill('Okafor');
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   await expect(page.getByRole('dialog')).toContainText('Big tip: your pickup code gets marquee lights');
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   const hero = page.locator('.pickup-hero');
@@ -48,7 +48,7 @@ test('a custom 35% tip counts as a big tip and is charged as entered', async ({ 
   await page.getByLabel('Other').fill('35');
   await page.getByLabel('Other').blur();
   await expect(page.locator('.big-tip-note')).toContainText('Big tip.');
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(page.locator('.pickup-hero')).toHaveClass(/is-big-tip/);
   const [order] = app.service.listOrders({ venueId, role: 'bartender', id: 'bartender-a' });

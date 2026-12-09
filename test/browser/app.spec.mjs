@@ -18,7 +18,7 @@ test('customer checkout, persisted QR, staff claim, preparation, handoff and rec
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByLabel('First name', { exact: true }).fill('Jamie');
   await page.getByRole('button', { name: '20%', exact: true }).click();
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(page.getByText('Authorization confirmed', { exact: true }).first()).toBeVisible();
   await expect(page.locator('img[src^="blob:"]')).toBeVisible();
@@ -48,15 +48,15 @@ test('mobile cart survives reload and offline shell blocks checkout', async ({ p
   await page.getByLabel('Search names or ingredients').fill('Margarita');
   await page.getByRole('button', { name: 'Add Margarita', exact: true }).click();
   // The bag redraws once the item is saved; reloading before that would race the write, not test persistence.
-  await expect(page.locator('.mobile-bag')).toContainText('1 item');
+  await expect(page.locator('.mobile-bag')).toContainText('1 drink');
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Review demo order' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Check out your round' })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('menu-mobile.png'), fullPage: true });
   await page.evaluate(() => navigator.serviceWorker.ready);
   await context.setOffline(true);
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Review demo order' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Check out your round' })).toBeDisabled();
   await expect(page.getByText('Connection unavailable', { exact: true }).first()).toBeVisible();
   await context.setOffline(false);
 });

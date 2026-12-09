@@ -23,7 +23,7 @@ Big-tip recognition is off unless you start with `ROUNDS_BIG_TIP=demo` (PowerShe
 
 Use the three workspace buttons at the top. Each one keeps its own local demo session.
 
-1. **Customer.** Add drinks, choose a tip, enter a pickup name, then choose **Review demo order** → **Authorize demo order**. You get a word, color, number and a real QR pickup code.
+1. **Customer.** Add drinks, choose a tip, enter a pickup name, then choose **Check out your round** → **Authorize demo order**. You get a word, color, number and a real QR pickup code.
 2. **Bartender.** Find the order by scanning the QR (browsers with `BarcodeDetector`) or by word/color/number. Choose **Review**, confirm eligibility, then **Claim & capture**. Mark each drink prepared, then use **Handoff** with a second eligibility check. Use **By drink** to batch identical drinks across orders. Use **Transfer** to move an order to the other station. Use **Report issue** to hold an order when the guest is absent, a drink is unavailable or you cannot serve it, and **Resume** when service can continue.
 3. **Customer.** Under **My orders**, choose **Confirm receipt**. This only records acknowledgment and never charges again.
 4. **Manager.**

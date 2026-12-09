@@ -24,7 +24,7 @@ test('the guest menu folds long categories and the review lists the drinks', asy
   await expect(page.locator('.menu-card')).toHaveCount(165);
   await page.getByRole('button', { name: 'All', exact: true }).click();
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   const review = page.getByRole('dialog');
   await expect(review.getByText('1 × THE Espresso Marini', { exact: true })).toBeVisible();
   await expect(review.getByText(/No name added/)).toBeVisible();

@@ -43,6 +43,9 @@ export class ToastSimulator {
       ) STRICT;
       CREATE TABLE IF NOT EXISTS toast_menu_prices (guid TEXT PRIMARY KEY, price INTEGER NOT NULL CHECK(price >= 0)) STRICT;
     `);
+    // Which close-out sheet a check was rung in for, so re-entering one night never voids another night's check.
+    const columns = this.#db.prepare('PRAGMA table_info(toast_checks)').all().map((column) => column.name);
+    if (!columns.includes('sheet_date')) this.#db.exec('ALTER TABLE toast_checks ADD COLUMN sheet_date TEXT');
   }
 
   close() { this.#db.close(); }
@@ -60,9 +63,9 @@ export class ToastSimulator {
     return { ...buildToastMenu(catalog, prices), restaurantGuid: SIMULATED_TOAST_CREDENTIALS.restaurantGuid };
   }
 
-  #store(businessDate, paymentGuid, body, voided = false) {
-    this.#db.prepare('INSERT INTO toast_checks(guid, business_date, payment_guid, voided, body) VALUES (?, ?, ?, ?, ?)')
-      .run(body.checks[0].guid, businessDate, paymentGuid, Number(voided), JSON.stringify(body));
+  #store(businessDate, paymentGuid, body, voided = false, sheetDate = null) {
+    this.#db.prepare('INSERT INTO toast_checks(guid, business_date, payment_guid, voided, body, sheet_date) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(body.checks[0].guid, businessDate, paymentGuid, Number(voided), JSON.stringify(body), sheetDate);
     return { guid: body.checks[0].guid };
   }
 
@@ -97,16 +100,23 @@ export class ToastSimulator {
     if (mistake === 'missing_item') entered = entered.slice(0, -1);
     if (mistake === 'wrong_tip') enteredTip += 100;
     if (mistake === 'next_day') date = nextDate(businessDate);
-    const subtotal = entered.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
-    const body = () => this.#order(date, { lines: entered, tax: centsAtRate(subtotal, taxBps), tip: enteredTip,
+    // Tax per rate: a line may carry the rate its guest was charged (a night that straddled a rate change).
+    const byRate = new Map();
+    for (const line of entered) {
+      const rate = Number.isSafeInteger(line.taxBps) ? line.taxBps : taxBps;
+      byRate.set(rate, (byRate.get(rate) ?? 0) + line.unitPrice * line.quantity);
+    }
+    const tax = [...byRate].reduce((sum, [rate, amount]) => sum + centsAtRate(amount, rate), 0);
+    const body = () => this.#order(date, { lines: entered.map(({ taxBps: _rate, ...line }) => line), tax, tip: enteredTip,
       payment: { type: 'OTHER', otherPayment: { guid: roundsPaymentGuid, entityType: 'AlternatePaymentType' } } });
     return transaction(this.#db, () => {
       if (replace) {
-        this.#db.prepare('UPDATE toast_checks SET voided = 1 WHERE payment_guid = ? AND business_date IN (?, ?)')
-          .run(roundsPaymentGuid, businessDate, nextDate(businessDate));
+        // Replace only what was entered for this sheet (older rows without a sheet date: the night and its next day, as before).
+        this.#db.prepare(`UPDATE toast_checks SET voided = 1 WHERE payment_guid = ? AND (sheet_date = ?
+          OR (sheet_date IS NULL AND business_date IN (?, ?)))`).run(roundsPaymentGuid, businessDate, businessDate, nextDate(businessDate));
       }
-      const first = this.#store(date, roundsPaymentGuid, body(), mistake === 'voided');
-      if (mistake === 'duplicate') this.#store(date, roundsPaymentGuid, body());
+      const first = this.#store(date, roundsPaymentGuid, body(), mistake === 'voided', businessDate);
+      if (mistake === 'duplicate') this.#store(date, roundsPaymentGuid, body(), false, businessDate);
       return first;
     });
   }

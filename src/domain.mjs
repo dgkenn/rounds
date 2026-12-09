@@ -101,15 +101,17 @@ function checkoutDetails(request) {
     422, 'invalid_items', 'Select between 1 and 20 menu items.');
   requireCondition(Number.isSafeInteger(tipBps) && tipBps >= 0 && tipBps <= 10000,
     422, 'invalid_tip', 'Gratuity must be between 0 and 100 percent.');
-  const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+  // Hidden characters are refused, except the joiners and direction marks real names and emoji need (ZWNJ, ZWJ, LRM, RLM, emoji tags).
+  const hidden = /(?![\u200C\u200D\u200E\u200F\u{E0020}-\u{E007F}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+  const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !hidden.test(value);
   const split = request.firstName !== undefined || request.lastName !== undefined;
   const firstName = request.firstName ?? '';
   const lastName = request.lastName ?? '';
   requireCondition(!split || (request.customerName === undefined && plainName(firstName, 40) && plainName(lastName, 40)),
-    422, 'invalid_customer_name', 'Enter a first and last name of up to 40 characters each.');
+    422, 'invalid_customer_name', 'Enter a first and last name of up to 40 characters each, without hidden formatting characters.');
   const customerName = split ? [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') : request.customerName === undefined ? 'Guest' : request.customerName;
   // A split name was checked per field above (40 + space + 40 can reach 81); a single customerName keeps its 80 cap.
-  requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(customerName),
+  requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !hidden.test(customerName),
     422, 'invalid_customer_name', 'Enter a customer name of up to 80 characters.');
   expectKey(idempotencyKey);
   let count = 0;
@@ -274,7 +276,14 @@ export class RoundsService {
       .get(actor.venueId);
     const pending = this.#db.prepare(`SELECT id, diff FROM catalog_imports WHERE venue_id = ? AND state = 'pending_review'
       ORDER BY created_at DESC LIMIT 1`).get(actor.venueId);
-    return { source, lastImportAt: imports.imported ?? null, lastPublishedAt: imports.published ?? null,
+    // Toast's business day as last published, where Rounds differs (a publish during a busy night defers it).
+    const published = this.#db.prepare(`SELECT diff FROM catalog_imports WHERE venue_id = ? AND state = 'published'
+      ORDER BY published_at DESC LIMIT 1`).get(actor.venueId);
+    const toastDay = published ? JSON.parse(published.diff).config ?? {} : {};
+    const current = this.config(actor.venueId);
+    const businessDayMismatch = ['timeZone', 'closeoutHour'].filter((key) => toastDay[key] !== null && toastDay[key] !== undefined && toastDay[key] !== current[key])
+      .map((key) => ({ setting: key, toast: toastDay[key], rounds: current[key] }));
+    return { source, lastImportAt: imports.imported ?? null, lastPublishedAt: imports.published ?? null, businessDayMismatch,
       pendingImport: pending ? { id: pending.id, diff: JSON.parse(pending.diff) } : null,
       items: rows.filter((row) => row.source === source).map((row) => ({ itemId: row.item_id, externalId: row.external_id, name: row.name,
         category: row.category, menu: row.menu_group, price: row.price, enabled: Boolean(row.enabled), available: overrides.get(row.item_id) ?? true,
@@ -541,7 +550,7 @@ export class RoundsService {
       const waiting = this.#db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE venue_id = ? AND customer_id = ? AND owner_id IS NULL
         AND closed_at IS NULL`).get(actor.venueId, actor.id).n;
       requireCondition(waiting < maxWaitingPerGuest, 409, 'too_many_waiting_orders',
-        `You already have ${maxWaitingPerGuest} rounds waiting for a bartender. Pick those up first.`);
+        `You already have ${maxWaitingPerGuest} rounds waiting for a bartender. Wait for one to be claimed, or cancel one in My orders.`);
       const { lines, money } = priceCheckout(selections, tipBps, (itemId) => this.#venueItem(actor.venueId, itemId), config.taxBps);
       requireCondition(expectedTotal === undefined || expectedTotal === money.total, 409, 'price_changed',
         'Prices changed since you reviewed this order. Nothing was authorized; review the new total.');
@@ -582,10 +591,12 @@ export class RoundsService {
 
   #capacity(order, ownerId, limit) {
     const required = this.#lines(order.id).reduce((sum, line) => sum + (line.prepared ? 0 : line.prep_seconds), 0);
+    // Nothing left to make adds no work: a fully prepared round can always be resumed or handed over.
+    if (required === 0) return;
     const workload = this.#workload(order.venue_id, ownerId);
     // An idle bartender can always take one round, however large, or a big round could never be claimed.
     requireCondition(workload === 0 || workload + required <= limit,
-      409, 'queue_capacity', 'This bartender has reached the preparation limit.');
+      409, 'queue_capacity', 'This bartender has reached the preparation limit. Finish current rounds first, or transfer this one to another bartender.');
   }
 
   async claim(actor, id, request) {
@@ -693,8 +704,9 @@ export class RoundsService {
       requireCondition(order.service_issue && order.fulfillment === 'held' && order.closed_at === null && order.payment_state === 'capture_confirmed',
         409, 'resume_blocked', 'This round has no open service issue that can be resumed.');
       const ready = this.#lines(id).every((line) => line.prepared === 1);
-      // A held round leaves the owner's workload; taking it back must fit their limit like a claim does.
-      if (order.owner_id) this.#capacity(order, order.owner_id, this.config(actor.venueId).capacitySeconds);
+      // A held round leaves the owner's workload; the owner taking it back must fit their limit like a claim does.
+      // A manager may override, so a paid round is never stuck behind a busy station.
+      if (order.owner_id && actor.role !== 'manager') this.#capacity(order, order.owner_id, this.config(actor.venueId).capacitySeconds);
       this.#advance(order, { fulfillment: ready ? 'ready' : 'preparing', service_issue: null }, 'service_resumed', actor.id,
         { reason: JSON.parse(order.service_issue).reason });
     });
@@ -780,16 +792,23 @@ export class RoundsService {
       'That POS route needs an integration Rounds does not have yet.');
     transaction(this.#db, () => {
       const current = this.config(actor.venueId);
+      // "Tonight" under the settings before and after this change: a patch that moves the business day and the route
+      // together must not escape the guard by redefining which night is tonight.
+      const busy = this.#nightBusy(actor.venueId, current) || this.#nightBusy(actor.venueId, { ...current, ...patch });
       // The business date's definition (time zone, close-out hour) can only move when tonight has no rounds;
       // otherwise moving it first would let the route guard below compare against the wrong night.
       const datingChange = ['timeZone', 'closeoutHour'].some((key) => patch[key] !== undefined && patch[key] !== current[key]);
       if (datingChange) {
-        requireCondition(!this.#nightBusy(actor.venueId, current), 409, 'business_day_change_blocked',
+        requireCondition(!busy, 409, 'business_day_change_blocked',
           'Change the business day settings after tonight’s close, when no rounds are open.');
       }
       if (patch.posRoute !== undefined && patch.posRoute !== current.posRoute) {
         // Never switch mid-night: every order of a business date must follow one route.
-        requireCondition(!this.#nightBusy(actor.venueId, current), 409, 'route_change_blocked', 'Change the POS route after tonight’s close, when no rounds are open.');
+        requireCondition(!busy, 409, 'route_change_blocked', 'Change the POS route after tonight’s close, when no rounds are open.');
+        // A close-out venue only sells drinks mapped to Toast items: without any, every checkout would fail.
+        requireCondition(patch.posRoute !== 'toast_closeout' || this.#db.prepare(`SELECT 1 FROM catalog_items WHERE venue_id = ?
+          AND source = 'toast' AND enabled = 1 LIMIT 1`).get(actor.venueId), 409, 'toast_menu_missing',
+          'Import the Toast menu and switch on at least one drink before using the Toast close-out.');
         this.#event(actor.venueId, null, 'venue.pos_route_changed', actor.id, null, { from: current.posRoute, to: patch.posRoute });
       }
       this.#db.prepare('INSERT INTO venue_config(venue_id) VALUES (?) ON CONFLICT(venue_id) DO NOTHING').run(actor.venueId);
@@ -1205,7 +1224,9 @@ export class RoundsService {
     expectInput(request);
     // Line breaks become spaces; invisible format characters (bidi overrides, zero-width) are refused.
     const reason = typeof request.reason === 'string' ? request.reason.replace(/\s+/g, ' ').trim() : '';
-    requireCondition(reason.length >= 10 && reason.length <= 500 && !/[\p{Cc}\p{Cf}]/u.test(reason), 422, 'invalid_reason',
+    // Blank-looking letters (Hangul fillers, braille blank) do not count as a written reason.
+    const visible = reason.replace(/[\s\u115F\u1160\u3164\uFFA0\u2800]/gu, '');
+    requireCondition(reason.length >= 10 && reason.length <= 500 && visible.length >= 5 && !/[\p{Cc}\p{Cf}]/u.test(reason), 422, 'invalid_reason',
       'Write a reason of 10 to 500 characters, without hidden formatting characters.');
     transaction(this.#db, () => {
       const row = this.#scopedCloseout(actor, id);

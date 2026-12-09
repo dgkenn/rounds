@@ -34,7 +34,7 @@ test('once the bartender takes the order, the guest screen fills with the order 
   await guest.goto(address);
   await guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await guest.getByLabel('Last name', { exact: true }).fill('Okafor');
-  await guest.getByRole('button', { name: 'Review demo order' }).click();
+  await guest.getByRole('button', { name: 'Check out your round' }).click();
   await guest.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(guest.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   const number = (await guest.locator('.pickup-name').innerText()).trim().split(/\s+/).pop();

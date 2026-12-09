@@ -80,7 +80,7 @@ test('a lost checkout response and a throttled retry reuse one authorization req
   });
   await page.goto(address);
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await page.getByRole('button', { name: 'Retry authorization', exact: true }).click();
   await expect(page.getByText('Retry later.', { exact: true })).toBeVisible();

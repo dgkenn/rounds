@@ -29,7 +29,7 @@ const build = (sales, extra = {}) => buildCloseout({ businessDate: date, taxBps:
 
 test('sheet groups lines, computes check-level tax and rounding', () => {
   const sheet = build([sale([[espresso, 1600]]), sale([[espresso, 1600]]), sale([[espresso, 1600]])]);
-  assert.deepEqual(sheet.lines, [{ externalId: 'espresso', name: 'THE Espresso Marini', group: 'Cocktails', menu: 'Bar', quantity: 3, unitPrice: 1600, amount: 4800 }]);
+  assert.deepEqual(sheet.lines, [{ externalId: 'espresso', name: 'THE Espresso Marini', group: 'Cocktails', menu: 'Bar', quantity: 3, unitPrice: 1600, amount: 4800, taxBps: 700 }]);
   assert.equal(sheet.subtotal, 4800);
   assert.equal(sheet.expectedTax, 336);
   assert.equal(sheet.collectedTax, 336);
@@ -106,7 +106,7 @@ test('verifier reports every finding type', async (t) => {
   assert.deepEqual(await codes('wrong_tip'), ['tip_mismatch']);
   assert.ok((await codes('duplicate')).includes('duplicate_check'));
   assert.deepEqual(await codes('next_day'), ['entered_on_wrong_date']);
-  assert.deepEqual((await codes('voided')).sort(), ['not_found', 'voided_check']);
+  assert.deepEqual((await codes('voided')).sort(), ['voided_check']);
   assert.deepEqual(await verify('none'), { state: 'verified', findings: [] }, 'a corrected entry verifies');
   const priced = { ...sheet, lines: sheet.lines.map((line, index) => (index ? line : { ...line, unitPrice: 1500, amount: 1500 * line.quantity })) };
   const result = verifyCloseout(priced, { checksForDate: await adapter.listChecks({ businessDate: date, roundsPaymentGuid: SIMULATED_ROUNDS_PAYMENT_GUID }), checksForNextDate: [] });

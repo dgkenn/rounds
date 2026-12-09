@@ -129,7 +129,7 @@ function toast(message, type = '') {
   element.className = `toast${type ? ` toast-${type}` : ''}`;
   element.textContent = message;
   clearTimeout(toastTimer);
-  if (message) toastTimer = setTimeout(() => { element.textContent = ''; }, 6200);
+  if (message) toastTimer = setTimeout(() => { element.textContent = ''; }, 4500);
 }
 
 function setConnection(online) {
@@ -252,9 +252,21 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
       toast('Your bartender has your order.');
     }
     // A manager's refund or cancel closes a round the bartender may be making: say so instead of letting the ticket vanish.
-    if (actor.role === 'bartender' && state.revalidated) {
-      const stopped = orders.filter(order => order.closedAt && order.fulfillment !== 'served' && state.orders.some(previous => previous.id === order.id && !previous.closedAt && previous.ownerId === actor.id));
-      if (stopped.length) toast(`Stop: ${stopped.map(order => `${say(order.word)} ${order.number}`).join(', ')} ${stopped.length === 1 ? 'was' : 'were'} closed by a manager (refund or cancel). Do not hand ${stopped.length === 1 ? 'it' : 'them'} off.`, 'warning');
+    // Compared with the last saved list, even after a failed poll or a reload, for rounds closed in the last half hour.
+    if (actor.role === 'bartender') {
+      const stopped = orders.filter(order => order.closedAt && order.fulfillment !== 'served' && Date.now() - order.closedAt < 30 * 60_000
+        && state.orders.some(previous => previous.id === order.id && !previous.closedAt && previous.ownerId === actor.id));
+      if (stopped.length) {
+        const byManager = order => order.fulfillment === 'cancelled' || (order.payment.refunded ?? 0) > 0;
+        const names = list => list.map(order => `${say(order.word)} ${order.number}`).join(', ');
+        const managed = stopped.filter(byManager);
+        const lapsed = stopped.filter(order => !byManager(order));
+        const lines = [
+          managed.length ? `${names(managed)} ${managed.length === 1 ? 'was' : 'were'} closed by a manager (refund or cancel)` : '',
+          lapsed.length ? `${names(lapsed)} closed because the payment did not complete` : '',
+        ].filter(Boolean);
+        toast(`Stop: ${lines.join('; ')}. Do not hand ${stopped.length === 1 ? 'it' : 'them'} off.`, 'warning');
+      }
     }
     Object.assign(state, changes);
     await Promise.all(saves);
@@ -496,8 +508,8 @@ function basketPanel() {
   const { items, pending, tipBps, firstName, lastName } = state.basket;
   const quantity = items.reduce((sum, row) => sum + row.quantity, 0);
   const canEdit = !prohibited() && !pending;
-  const header = panelHeading(`${icon('bag')} Your bag`, chip(count(quantity, 'item')));
-  if (!quantity && !pending) return `<aside class="panel basket" aria-label="Your bag">${header}${empty('Your bag is empty', 'Add a drink from the menu to start your order.', 'bag')}</aside>`;
+  const header = panelHeading(`${icon('cocktail')} Your round`, chip(count(quantity, 'drink')));
+  if (!quantity && !pending) return `<aside class="panel basket" aria-label="Your round">${header}${empty('Your round is empty', 'Add a drink from the menu to start your round.', 'cocktail')}</aside>`;
   const rows = items.map((row, index) => {
     const item = state.menu.find(candidate => candidate.id === row.itemId);
     const name = item?.name ?? row.name ?? 'Item no longer on the menu';
@@ -507,11 +519,11 @@ function basketPanel() {
   const needsReview = items.some(row => !state.menu.find(item => item.id === row.itemId)?.available);
   const note = pending ? '<p class="inline-warning">Authorization outcome needs confirmation. Retry sends the original request.</p>' : needsReview ? '<p class="inline-warning">Remove unavailable items to continue.</p>' : '';
   const button = pending ? option('Retry authorization', 'retry-checkout', '', { className: 'btn btn-primary wide', disabled: prohibited() || !state.durable })
-    : option('Review demo order', 'checkout', '', { className: 'btn btn-primary wide', disabled: !canEdit || Boolean(state.config?.paused) || needsReview || !state.durable });
-  return `<aside class="panel basket" id="bag" aria-label="Your bag">${header}<div class="panel-body stack">${rows}<fieldset><legend>Add a tip</legend>${tips}</fieldset>
+    : option('Check out your round', 'checkout', '', { className: 'btn btn-primary wide', disabled: !canEdit || Boolean(state.config?.paused) || needsReview || !state.durable });
+  return `<aside class="panel basket" id="bag" aria-label="Your round">${header}<div class="panel-body stack">${rows}<fieldset><legend>Add a tip</legend>${tips}</fieldset>
     <fieldset class="name-fields"><legend>Name for pickup</legend><div class="name-grid"><div class="field"><label for="guest-first">First name</label><input type="text" id="guest-first" maxlength="40" autocomplete="given-name" value="${escape(firstName)}"${!canEdit ? ' disabled' : ''}></div><div class="field"><label for="guest-last">Last name</label><input type="text" id="guest-last" maxlength="40" autocomplete="family-name" value="${escape(lastName)}" placeholder="As on your ID"${!canEdit ? ' disabled' : ''}></div></div><p class="fine-print">The bartender may ask for your last name.</p></fieldset>
     ${priceLines(cartEstimate(), true)}${note}${!state.durable ? '<p class="inline-warning">Enable browser storage to authorize an order.</p>' : ''}${button}<p class="fine-print">Demo authorization. Capture follows staff eligibility and claim checks.</p></div></aside>
-    <div class="mobile-bag">${option(`${icon('bag')} Your bag <span>${count(quantity, 'item')}, ${money(cartEstimate().total)}</span>`, 'jump-bag', '', { className: 'btn btn-primary wide' })}</div>`;
+    <div class="mobile-bag">${option(`${icon('cocktail')} Your round <span>${count(quantity, 'drink')}, ${money(cartEstimate().total)}</span>`, 'jump-bag', '', { className: 'btn btn-primary wide' })}</div>`;
 }
 
 const paymentLabels = {
@@ -593,7 +605,8 @@ function customerOrders() {
   const ready = current.fulfillment === 'ready' && current.payment.state === 'capture_confirmed';
   // Once the bartender has taken a paid order, the phone becomes a sign: the order colour edge to edge and the number huge.
   const handoff = Boolean(current.ownerId) && current.payment.state === 'capture_confirmed' && ['preparing', 'ready'].includes(current.fulfillment) && !current.issue;
-  const availableQr = allowQr && state.online && !state.sessionExpired;
+  // A QR already on the phone stays up offline or after the session expires: the bartender's device checks it against the server.
+  const availableQr = allowQr && (state.qrUrls.has(current.id) || (state.online && !state.sessionExpired));
   const qr = availableQr ? `<div class="qr-box" id="pickup-qr" data-order="${escape(current.id)}">${state.qrUrls.has(current.id)
     ? `<img width="320" height="320" src="${escape(state.qrUrls.get(current.id))}" alt="Pickup QR for the bartender">`
     : '<span>Loading pickup QR…</span>'}</div>` : '';
@@ -677,7 +690,7 @@ function claimPanel() {
   const scanner = scannerSupported
     ? option(`${icon('scan')} Scan pickup QR`, 'scan', '', { className: 'btn wide', disabled: prohibited() })
     : '';
-  const demo = `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><div class="scanner-view" aria-hidden="true"><span class="scanner-frame"></span><span class="scanner-line"></span></div><div class="scanner-copy"><p class="scanner-title">Demo scanner</p><p class="fine-print">Stands in for the bar tablet’s camera. It reads the pickup QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-small', disabled: prohibited() })}<p class="fine-print" id="demo-scan-note" role="status"></p></div></section>`;
+  const demo = `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><div class="scanner-view" aria-hidden="true"><span class="scanner-frame"></span><span class="scanner-line"></span></div><div class="scanner-copy"><p class="scanner-title">Demo scanner</p><p class="fine-print">Stands in for the bar tablet’s camera. It reads the pickup QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-small', disabled: prohibited() || Boolean(state.config?.paused) })}<p class="fine-print" id="demo-scan-note" role="status"></p></div></section>`;
   const scanned = state.scanToken ? `<p class="inline-success">Pickup QR detected. Select the order that matches the guest’s word and number.</p>${option('Use manual matching', 'clear-scan', '', { className: 'btn btn-small' })}` : '';
   return `<aside class="panel claim" aria-label="Find an order">${panelHeading(`${icon('scan')} Find an order`, chip(count(waitingOrders().length, 'waiting order')))}<div class="panel-body stack">${demo}${scanner}${scanned}<div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by word, color, number or last name" placeholder="Code or last name" autocomplete="off"></div><div id="waiting-orders" class="waiting-orders">${claimRows()}</div></div></aside>`;
 }
@@ -747,7 +760,7 @@ function controlsPanel() {
     ['posOffline', 'Simulate POS outage', 'Keep POS work in the durable sync queue.'],
     ['captureFailure', 'Fail next capture', 'Trigger one simulated capture failure.'],
   ];
-  const tools = `<details class="rehearsal"><summary>Rehearsal tools <span class="chip">Simulation only</span></summary><div class="stack">${rehearsal.map(toggle).join('')}</div></details>`;
+  const tools = `<details class="rehearsal"${state.rehearsalOpen ? ' open' : ''}><summary>Rehearsal tools <span class="chip">Simulation only</span></summary><div class="stack">${rehearsal.map(toggle).join('')}</div></details>`;
   return `<section class="panel">${panelHeading('Service controls')}<div class="panel-body stack">${service.map(toggle).join('')}${tools}
     <form id="capacity-form" class="capacity-form"><label for="capacity">Queue capacity, estimated seconds</label><div><input id="capacity" name="seconds" type="number" inputmode="numeric" min="30" max="3600" value="${escape(state.config.capacitySeconds)}" required${prohibited() ? ' disabled' : ''}><button class="btn"${prohibited() ? ' disabled' : ''}>Save</button></div></form>${settingsForm()}</div></section>`;
 }
@@ -790,7 +803,7 @@ function syncPanel(dashboard) {
   const events = dashboard?.events ?? [];
   return `<div class="manager-layout"><section class="panel">${panelHeading('POS sync queue', chip(count(outbox.length, 'record')))}<div class="panel-body stack"><div class="button-row">${option('Run sync', 'sync', '', { className: 'btn btn-primary', disabled: prohibited() })}</div>
     ${outbox.length ? `<div class="scroll-list">${outbox.map(entry => `<div class="list-row"><div><strong>${escape(human(entry.type))}</strong><p>${count(entry.attempts ?? 0, 'attempt')}, ${escape(timestamp(entry.lastAttemptAt ?? entry.createdAt))}</p>${entry.lastError ? `<p class="inline-warning">${escape(entry.lastError)}</p>` : ''}${entry.orderId ? `<p class="id-text">${escape(entry.orderId)}</p>` : ''}</div>${chip(human(entry.state), /blocked|retry|failed/.test(entry.state) ? 'warning' : '')}</div>`).join('')}</div>` : empty('No sync records', 'Captured orders create POS records for the local simulator.', 'board')}</div></section>
-    <section class="panel">${panelHeading('Event log', chip(count(events.length, 'event')))}<div class="panel-body">${events.length ? `<div class="scroll-list">${events.map(event => `<div class="list-row"><div><strong>${escape(human(event.type))}</strong><p>${escape(event.actorId ? staffName(event.actorId) : 'System')}, ${escape(timestamp(event.createdAt))}</p>${event.orderId ? `<p class="id-text">${escape(event.orderId)}</p>` : ''}</div>${event.version === undefined || event.version === null ? '' : chip(`v${event.version}`)}</div>`).join('')}</div>` : empty('No events yet', 'Order and venue changes will appear here.', 'orders')}</div></section></div>`;
+    <section class="panel">${panelHeading('Event log', chip(count(events.length, 'event')))}<div class="panel-body">${events.length ? `<div class="scroll-list">${events.map(event => `<div class="list-row"><div><strong>${escape(human(event.type))}</strong><p>${escape(event.actorId ? staffName(event.actorId) : 'System')}, ${escape(timestamp(event.createdAt))}</p>${event.detail?.reason && event.type === 'closeout_waived' ? `<p>Reason: ${escape(event.detail.reason)}</p>` : ''}${event.orderId ? `<p class="id-text">${escape(event.orderId)}</p>` : ''}</div>${event.version === undefined || event.version === null ? '' : chip(`v${event.version}`)}</div>`).join('')}</div>` : empty('No events yet', 'Order and venue changes will appear here.', 'orders')}</div></section></div>`;
 }
 
 // Toast menu source and nightly close-out (manager only). Live data; nothing here is cached for offline use.
@@ -873,6 +886,9 @@ function menuSourcePanel() {
   const pending = source.pendingImport;
   const off = prohibited();
   const diff = pending?.diff;
+  const dayLabels = { timeZone: 'Time zone', closeoutHour: 'Close-out hour' };
+  const dayValue = (key, value) => key === 'closeoutHour' ? `${value}:00` : value;
+  const mismatch = source.businessDayMismatch?.length ? `<div class="notice warning"><div><strong>Toast’s business day differs from Rounds</strong><p>${source.businessDayMismatch.map(entry => `${dayLabels[entry.setting]}: Toast ${escape(dayValue(entry.setting, entry.toast))}, Rounds ${escape(dayValue(entry.setting, entry.rounds))}`).join('; ')}. It was not applied because rounds were open. Apply it after tonight’s close so nights line up with Toast.</p></div>${option('Apply Toast business day', 'apply-business-day', '', { className: 'btn btn-small', disabled: off })}</div>` : '';
   const review = diff ? `<div class="import-review stack"><h3>Review the Toast import</h3><div class="chip-row">${chip(`${diff.added.length} added`)}${chip(`${diff.changed.length} changed`)}${chip(`${diff.removed.length} removed`, diff.removed.length ? 'warning' : '')}${chip(`${diff.blocked.length} blocked`, diff.blocked.length ? 'warning' : '')}</div>
     <ul class="diff-list">${[
       ...diff.added.map(item => `<li><strong>Added</strong> ${escape(item.name)}, ${item.price === null ? 'no fixed price' : money(item.price)}</li>`),
@@ -882,7 +898,7 @@ function menuSourcePanel() {
     ].join('')}</ul><p class="fine-print">Publishing replaces the Rounds menu with Toast’s names and prices. New items start switched off; turn on the drinks Rounds should sell.</p>
     <div class="button-row">${option('Publish menu changes', 'publish-import', pending.id, { className: 'btn btn-primary', disabled: off })}</div></div>` : '';
   const items = toastMenu ? `<div class="search-field">${icon('search')}<input id="source-search" type="search" value="${escape(state.sourceSearch)}" placeholder="Find a Toast item" aria-label="Find a Toast item" autocomplete="off"></div><div class="availability-list" id="source-items">${sourceRows()}</div>` : '';
-  return `<section class="panel">${panelHeading('Menu source', chip(toastMenu ? 'Toast menu' : 'Prototype menu', toastMenu ? 'success' : ''))}<div class="panel-body stack">
+  return `<section class="panel">${panelHeading('Menu source', chip(toastMenu ? 'Toast menu' : 'Prototype menu', toastMenu ? 'success' : ''))}<div class="panel-body stack">${mismatch}
     <p class="fine-print">Last import ${escape(timestamp(source.lastImportAt))}, Last published ${escape(timestamp(source.lastPublishedAt))}. Rounds only reads the Toast menu; it never changes Toast.</p>
     <div class="button-row">${option('Import from Toast', 'import-menu', '', { className: `btn${pending ? '' : ' btn-primary'}`, disabled: off })}</div>${review}${items}</div></section>`;
 }
@@ -909,7 +925,7 @@ function sheetView(sheet) {
     const key = [line.menu, line.group].filter(Boolean).join(', ') || 'Other';
     groups.set(key, [...(groups.get(key) ?? []), line]);
   }
-  const lines = [...groups].map(([group, rows]) => `<div class="sheet-group"><h4>${escape(group)}</h4>${rows.map(line => `<div class="sheet-line"><span class="sheet-qty">×${line.quantity}</span><span class="sheet-name">${escape(line.name)}</span><span class="sheet-price">${money(line.unitPrice)} each</span></div>`).join('')}</div>`).join('');
+  const lines = [...groups].map(([group, rows]) => `<div class="sheet-group"><h4>${escape(group)}</h4>${rows.map(line => `<div class="sheet-line"><span class="sheet-qty">×${line.quantity}</span><span class="sheet-name">${escape(line.name)}${sheet.taxRates?.length > 1 && Number.isFinite(line.taxBps) ? ` <span class="chip">tax ${escape(line.taxBps / 100)}%</span>` : ''}</span><span class="sheet-price">${money(line.unitPrice)} each</span></div>`).join('')}</div>`).join('');
   const tips = Object.entries(sheet.tipsByBartender).filter(([, cents]) => cents).map(([id, cents]) => totalRow(escape(staffName(id) ?? id), money(cents))).join('');
   const refunds = sheet.refunds.map(refund => totalRow(`Refund for ${escape(refund.businessDate)}`, `−${money(refund.amount)}`)).join('');
   const carried = sheet.carriedForward.map(item => `<li>${item.kind === 'refund' ? 'Refund' : 'Sale'} from ${escape(item.businessDate)} <span class="id-text">${escape(item.orderId)}</span></li>`).join('');
@@ -1014,7 +1030,15 @@ async function perform(work, success) {
   }
 }
 
-async function mutateBasket(change, { redraw = true } = {}) {
+let basketWrite = Promise.resolve();
+function mutateBasket(change, options) {
+  // Review waits for this, so a tip typed a moment before tapping checkout is the tip it shows.
+  const write = saveBasket(change, options);
+  basketWrite = write.catch(() => {});
+  return write;
+}
+
+async function saveBasket(change, { redraw = true } = {}) {
   if (prohibited() || state.basket.pending) return;
   const session = state.session;
   try {
@@ -1034,40 +1058,50 @@ function addItem(id) {
   const item = state.menu.find(entry => entry.id === id);
   if (!item?.available || state.config?.paused || prohibited() || state.basket.pending) return;
   if (atRoundLimit()) return;
+  let capped = false;
   const add = modifier => mutateBasket(basket => {
+    if (roundCount(basket) >= roundLimit) { capped = true; return basket; }
     const existing = basket.items.find(row => row.itemId === id && row.modifier === modifier);
     const items = existing
       ? basket.items.map(row => row === existing ? { ...row, quantity: row.quantity + 1 } : row)
       : [...basket.items, { itemId: id, name: item.name, quantity: 1, modifier }];
     return { ...basket, items };
-  });
+  }).then(() => { if (capped) atRoundLimit(); });
   if (!item.modifiers?.length) return add('');
   const choices = item.modifiers.map(modifier => `<option value="${escape(modifier)}">${escape(modifier)}</option>`).join('');
-  openDialog(item.name, `<form class="stack"><p>${escape(item.description)}</p><label for="modifier">Choose an option</label><select id="modifier" name="modifier"${item.requiredModifier ? ' required' : ''}><option value="">${item.requiredModifier ? 'Select an option' : 'Standard'}</option>${choices}</select><button class="btn btn-primary">Add to bag, ${money(item.price)}</button></form>`, data => {
+  openDialog(item.name, `<form class="stack"><p>${escape(item.description)}</p><label for="modifier">Choose an option</label><select id="modifier" name="modifier"${item.requiredModifier ? ' required' : ''}><option value="">${item.requiredModifier ? 'Select an option' : 'Standard'}</option>${choices}</select><button class="btn btn-primary">Add to round, ${money(item.price)}</button></form>`, data => {
     dialog.close();
     return add(data.get('modifier'));
   });
 }
 
 const roundLimit = 20;
+const roundCount = basket => basket.items.reduce((sum, row) => sum + row.quantity, 0);
 function atRoundLimit() {
-  const full = state.basket.items.reduce((sum, row) => sum + row.quantity, 0) >= roundLimit;
+  const full = roundCount(state.basket) >= roundLimit;
   if (full) toast(`A round can have at most ${roundLimit} drinks. Place this one, then start another.`, 'warning');
   return full;
 }
 
-let lastRowRemovedAt = 0;
+let lastRemoval = { index: -1, at: 0 };
 function changeQuantity(index, amount) {
   const target = state.basket.items[index];
   if (!target) return;
   if (amount > 0 && atRoundLimit()) return;
-  // Removing a row shifts the next row under the finger: ignore a quick second tap so it cannot remove that drink too.
-  if (amount < 0 && Date.now() - lastRowRemovedAt < 500) return;
-  if (amount < 0 && target.quantity + amount <= 0) lastRowRemovedAt = Date.now();
-  return mutateBasket(basket => ({ ...basket, items: basket.items.map(row => row.itemId === target.itemId && row.modifier === target.modifier ? { ...row, quantity: row.quantity + amount } : row).filter(row => row.quantity > 0) }));
+  // Removing a row shifts the next row under the finger: a second tap on the same spot within 400 ms is the same tap,
+  // so it cannot remove that next drink too. Taps on other rows are never held back.
+  if (amount < 0 && lastRemoval.index === index && Date.now() - lastRemoval.at < 400) return;
+  if (amount < 0 && target.quantity + amount <= 0) lastRemoval = { index, at: Date.now() };
+  let capped = false;
+  return mutateBasket(basket => {
+    // The cap is checked on the saved round, so a second tab cannot push it past 20.
+    if (amount > 0 && roundCount(basket) >= roundLimit) { capped = true; return basket; }
+    return { ...basket, items: basket.items.map(row => row.itemId === target.itemId && row.modifier === target.modifier ? { ...row, quantity: row.quantity + amount } : row).filter(row => row.quantity > 0) };
+  }).then(() => { if (capped) atRoundLimit(); });
 }
 
-function checkoutReview() {
+async function checkoutReview() {
+  await basketWrite;
   if (prohibited() || !state.durable || state.config?.paused || state.basket.pending || !state.basket.items.length) return;
   const basket = state.basket;
   const firstName = $('#guest-first')?.value.trim() ?? '';
@@ -1086,7 +1120,7 @@ function checkoutReview() {
   const bigNote = !big ? '' : bigTipped(basket.tipBps)
     ? '<p class="inline-success">Big tip: your pickup code gets marquee lights, and your order goes to the top of the bartender’s list.</p>'
     : '';
-  openDialog('Review demo order', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(estimate, true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
+  openDialog('Review your round', `<form class="stack"><ul class="dialog-items">${lines}</ul>${blackNote}${bigNote}${named ? `<p>Name <strong>${escape([firstName, lastName].filter(Boolean).join(' '))}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}${priceLines(estimate, true)}<p class="fine-print">Rounds records a simulated authorization. Staff check eligibility before simulated capture. The server records final prices when the order is placed.</p><button class="btn btn-primary">Authorize demo order</button></form>`, () => {
     dialog.close();
     return sendCheckout({ items: items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })), tipBps: basket.tipBps, firstName, lastName, expectedTotal: reviewedTotal });
   });
@@ -1112,17 +1146,17 @@ async function sendCheckout(reviewed) {
         if (!current.pending) throw new Error('There is no pending authorization to retry.');
         return current;
       }
-      if (current.pending) throw new Error('An authorization is already recorded. Retry the original request from your bag.');
+      if (current.pending) throw new Error('An authorization is already recorded. Retry the original request from Your round.');
       const picks = items => JSON.stringify(items.map(({ itemId, quantity, modifier }) => ({ itemId, quantity, modifier })));
-      if (!current.items.length) throw new Error('This bag was already sent, probably from another tab. Check My orders.');
-      if (picks(current.items) !== picks(reviewed.items) || current.tipBps !== reviewed.tipBps) throw new Error('Your bag changed. Review the updated order.');
+      if (!current.items.length) throw new Error('This round was already sent, probably from another tab. Check My orders.');
+      if (picks(current.items) !== picks(reviewed.items) || current.tipBps !== reviewed.tipBps) throw new Error('Your round changed. Review it again.');
       return { ...current, pending: { ...reviewed, idempotencyKey: crypto.randomUUID() } };
     }, { durable: true });
     state.basket = basket;
     const payload = basket.pending;
     try {
       const order = await request('/orders', { method: 'POST', body: payload });
-      if (!order?.id || !order?.payment) throw new Error('Authorization response was incomplete. Retry the original request from your bag.');
+      if (!order?.id || !order?.payment) throw new Error('Authorization response was incomplete. Retry the original request from Your round.');
       await saveOrder(order);
       state.basket = await update(key, previous => previous?.pending?.idempotencyKey === payload.idempotencyKey
         ? { ...basketDefault, firstName: payload.firstName ?? '', lastName: payload.lastName ?? '' }
@@ -1163,6 +1197,8 @@ function mutateOrder(order, action, body, message) {
 
 function orderDialog(order, action) {
   if (!order || prohibited()) return;
+  // Every way into a claim (Review, demo scanner, camera) stops here while intake is paused.
+  if (action === 'claim' && state.config?.paused) return toast('Claims are paused by the manager. Finish your current rounds.', 'warning');
   const data = { version: order.version };
   const matched = action === 'claim' && state.scanOrder === order.id && state.scanToken ? '<p class="inline-success">QR matched this order. If in doubt, ask for the last name.</p>' : '';
   const heading = `${matched}<div class="dialog-order">${identity(order)}${guestCard(order)}</div>`;
@@ -1443,6 +1479,10 @@ const actionHandlers = {
     if (item) return extraAction('menu/enabled', { itemId: id, enabled: !item.enabled }, `${item.name} ${item.enabled ? 'removed from' : 'offered in'} Rounds.`);
   },
   'issue-closeout': date => extraAction(`closeouts/${date}/issue`, {}, 'Close-out issued. Ring it into Toast next.'),
+  'apply-business-day': () => {
+    const changes = Object.fromEntries((state.menuSource?.businessDayMismatch ?? []).map(entry => [entry.setting, entry.toast]));
+    if (Object.keys(changes).length) return extraAction('config', changes, 'Business day now matches Toast.');
+  },
   'simulate-entry': id => extraAction('simulator/toast/enter', { closeoutId: id, mistake: state.simulatedEntry }, 'Entered in simulated Toast.'),
   'mark-entered': confirmEntered,
   'verify-closeout': id => extraAction(`closeouts/${id}/verify`, {}, result => result.state === 'verified' ? 'Toast matches the close-out.' : 'Toast differs from the close-out. Review the findings.'),
@@ -1471,6 +1511,11 @@ document.addEventListener('input', event => {
     $('#waiting-orders').innerHTML = claimRows();
   }
 });
+
+// Keep the manager's rehearsal tools open across redraws (a toggle inside them redraws the panel).
+document.addEventListener('toggle', event => {
+  if (event.target.classList?.contains('rehearsal')) state.rehearsalOpen = event.target.open;
+}, true);
 
 document.addEventListener('change', event => {
   if (event.target.id === 'guest-first') mutateBasket(basket => ({ ...basket, firstName: event.target.value }), { redraw: false });

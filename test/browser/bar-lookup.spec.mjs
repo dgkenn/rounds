@@ -17,7 +17,7 @@ async function placeOrder(page) {
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByLabel('First name', { exact: true }).fill('Ada');
   await page.getByLabel('Last name', { exact: true }).fill('Okafor');
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   return { code: (await page.locator('.pickup-name').innerText()).trim(), word: (await page.locator('.pickup-word').innerText()).trim() };

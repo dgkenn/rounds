@@ -49,7 +49,7 @@ async function sell(service, itemIds, actor = bartender) {
 function enter(toastSim, service, closeout, mistake = 'none') {
   const { sheet } = closeout;
   toastSim.enterCheck({ businessDate: sheet.businessDate, roundsPaymentGuid: service.config(venueId).roundsPaymentGuid, taxBps: sheet.taxBps,
-    tip: sheet.tips, mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice })) });
+    tip: sheet.tips, mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
 }
 
 async function closeNight(service, toastSim, date, mistake = 'none') {
@@ -392,4 +392,63 @@ test('business-day settings cannot move while tonight has rounds, so the route g
   const { id } = await service.importMenu(manager);
   service.publishMenuImport(manager, id);
   assert.equal(service.config(venueId).closeoutHour, 5);
+});
+
+test('a night that straddles a tax-rate change verifies when each line is rung in at the rate its guest paid', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso, negroni] = await toastVenue(service);
+  await sell(service, [espresso, negroni]);
+  service.updateConfig(manager, { taxBps: 1000 });
+  await sell(service, [espresso], { ...bartender, id: 'bartender-b' });
+  const draft = service.closeoutDraft(manager, '2026-12-08');
+  assert.deepEqual(draft.taxRates, [700, 1000]);
+  assert.deepEqual(draft.lines.map((line) => [line.name, line.taxBps, line.quantity]),
+    [['Negroni', 700, 1], ['THE Espresso Marini', 700, 1], ['THE Espresso Marini', 1000, 1]]);
+  assert.equal(draft.expectedTax, draft.collectedTax);
+  assert.equal((await closeNight(service, toastSim, '2026-12-08')).state, 'verified');
+});
+
+test('ringing one night in again never voids the next night’s check', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  await sell(service, [espresso]);
+  // Night one is rung in with a mistake; night two is closed correctly afterwards.
+  const first = await closeNight(service, toastSim, '2026-12-08', 'wrong_tip');
+  assert.equal(first.state, 'discrepancy');
+  t.mock.timers.setTime(at('2026-12-09T22:00:00-05:00'));
+  await sell(service, [espresso]);
+  // Night two is rung in and marked entered, waiting for its check.
+  const second = service.issueCloseout(manager, '2026-12-09');
+  enter(toastSim, service, second);
+  service.markCloseoutEntered(manager, second.id, { revision: second.revision });
+  // The manager re-enters night one to fix it: night two's check must survive.
+  enter(toastSim, service, service.getCloseout(manager, first.id));
+  assert.equal((await service.verifyCloseoutNow(manager, first.id)).state, 'verified');
+  assert.equal((await service.verifyCloseoutNow(manager, second.id)).state, 'verified');
+});
+
+test('a waive reason must have real words, and the publish of a busy night’s business day is reported, then applied later', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: at('2026-12-08T22:00:00-05:00') });
+  const { service, toastSim } = setup(t);
+  const [espresso] = await toastVenue(service);
+  service.updateConfig(manager, { closeoutHour: 5 });
+  const sold = await sell(service, [espresso]);
+  const night = await closeNight(service, toastSim, '2026-12-08', 'wrong_tip');
+  assert.equal(night.state, 'discrepancy');
+  for (const reason of ['ㅤ'.repeat(12), '⠀'.repeat(12), ` ${'ㅤ'.repeat(4)} ok ${'⠀'.repeat(4)} `]) {
+    assert.throws(() => service.waiveCloseout(manager, night.id, { revision: night.revision, reason }), code('invalid_reason'));
+  }
+  assert.equal(service.waiveCloseout(manager, night.id, { revision: night.revision, reason: 'Tip corrected\nin Toast by hand' }).waiveReason, 'Tip corrected in Toast by hand');
+  // Toast says close-out hour 4; tonight has a round, so the publish keeps 5 and the menu source says so.
+  const { id } = await service.importMenu(manager);
+  service.publishMenuImport(manager, id);
+  assert.deepEqual(service.menuSource(manager).businessDayMismatch, [{ setting: 'closeoutHour', toast: 4, rounds: 5 }]);
+  // Later, with the round closed and the night over, applying Toast's business day works and the warning clears.
+  t.mock.timers.setTime(at('2026-12-10T12:00:00-05:00'));
+  const open = service.getOrder(manager, sold.id);
+  await service.refund(manager, sold.id, { version: open.version, amount: open.money.total, idempotencyKey: randomUUID() });
+  service.updateConfig(manager, { closeoutHour: 4 });
+  assert.deepEqual(service.menuSource(manager).businessDayMismatch, []);
 });

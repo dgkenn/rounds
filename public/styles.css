@@ -290,7 +290,8 @@ dialog::backdrop { background: #0d0b09d0; }
 .check-field { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 10px; border: 1px solid var(--grain-strong); border-radius: var(--r-control); }
 .check-field input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--amber); flex: none; }
 #pickup-camera { width: 100%; border-radius: var(--r-control); background: #0d0b09; }
-.toast { position: fixed; z-index: 7; bottom: max(84px, calc(env(safe-area-inset-bottom) + 84px)); left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); padding: 10px 16px; border-left: 4px solid var(--success); border-radius: var(--r-control); background: var(--bartop-raised); color: var(--text); font-size: .92rem; text-align: center; }
+/* A slim full-width strip that never takes taps, so it cannot block what is under it. */
+.toast { position: fixed; z-index: 7; bottom: max(84px, calc(env(safe-area-inset-bottom) + 84px)); left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 24px)); pointer-events: none; padding: 8px 14px; box-shadow: 0 6px 24px #0008; border-left: 4px solid var(--success); border-radius: var(--r-control); background: var(--bartop-raised); color: var(--text); font-size: .92rem; text-align: center; }
 .toast:empty { display: none; }
 .toast-warning { border-left-color: var(--warning); }
 

@@ -2,7 +2,7 @@ import { centsAtRate } from '../money.mjs';
 
 // Pure close-out math: no I/O. The service gathers ledger-confirmed sales and refunds; Toast checks come from the PosReader.
 
-const byMenuOrder = (a, b) => a.menu.localeCompare(b.menu) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name) || a.unitPrice - b.unitPrice;
+const byMenuOrder = (a, b) => a.menu.localeCompare(b.menu) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name) || a.unitPrice - b.unitPrice || (a.taxBps ?? 0) - (b.taxBps ?? 0);
 const sum = (rows, pick) => rows.reduce((total, row) => total + pick(row), 0);
 const dollars = (cents) => `$${(cents / 100).toFixed(2)}`;
 
@@ -12,10 +12,12 @@ export function buildCloseout({ businessDate, taxBps, sales, refunds, blockers }
   const excluded = new Set(excludedOrders);
   const lines = new Map();
   for (const sale of included) {
+    // Each line keeps the tax rate its guest was charged, so a night that straddles a rate change can be rung in line by line.
+    const lineTax = sale.money.taxBps ?? taxBps;
     for (const line of sale.lines) {
-      const key = `${line.externalId}\u0000${line.unitPrice}`;
+      const key = `${line.externalId}\u0000${line.unitPrice}\u0000${lineTax}`;
       const entry = lines.get(key) ?? { externalId: line.externalId, name: line.name, group: line.group, menu: line.menu,
-        quantity: 0, unitPrice: line.unitPrice, amount: 0 };
+        quantity: 0, unitPrice: line.unitPrice, amount: 0, taxBps: lineTax };
       entry.quantity += 1;
       entry.amount += line.unitPrice;
       lines.set(key, entry);
@@ -96,8 +98,9 @@ export function verifyCloseout(sheet, { checksForDate, checksForNextDate, claime
     if (late.length) {
       findings.push(finding('entered_on_wrong_date', 'The Rounds check was rung in on the next business date. Toast will report these sales on the wrong day.'));
     } else if (!sheet.empty) {
+      // One fact, one finding: a voided check already says why nothing live was found.
       if (voided) findings.push(finding('voided_check', 'The Rounds check in Toast was voided and not replaced.'));
-      findings.push(finding('not_found', 'No Rounds check was found in Toast for this business date yet.'));
+      else findings.push(finding('not_found', 'No Rounds check was found in Toast for this business date yet.'));
     }
     return { state: findings.length ? 'discrepancy' : 'verified', findings };
   }

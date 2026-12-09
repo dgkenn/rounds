@@ -69,7 +69,7 @@ test('a long unbroken name stays inside the review dialog on a phone', async ({ 
   await page.getByLabel('First name', { exact: true }).fill('W'.repeat(40));
   await page.getByLabel('Last name', { exact: true }).fill('X'.repeat(40));
   await page.locator('.mobile-bag .btn').click();
-  await page.getByRole('button', { name: 'Review demo order' }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   const dialog = page.getByRole('dialog');
   const button = dialog.getByRole('button', { name: 'Authorize demo order', exact: true });
   const [box, inner] = [await dialog.boundingBox(), await button.boundingBox()];
@@ -135,4 +135,48 @@ test('the bartender sees claims paused, a failed capture as a warning, and a man
   const { randomUUID } = await import('node:crypto');
   await app.service.refund(managerActor, mine.id, { version: mine.version, amount: mine.money.total, idempotencyKey: randomUUID() });
   await expect(page.locator('.toast')).toContainText('closed by a manager', { timeout: 10000 });
+});
+
+test('round 2: quick removals on different rows both count, a typed tip is the tip reviewed, and the QR stays up offline', async ({ page, context }) => {
+  await start();
+  await page.goto(address);
+  for (const name of ['THE Espresso Marini', 'Margarita', 'Paloma']) await page.getByRole('button', { name: `Add ${name}`, exact: true }).click();
+  await expect(bagRows(page)).toHaveCount(3);
+  // Second row, then first row, quickly: different spots, both removed.
+  await page.locator('.basket .bag-row').nth(1).locator('.stepper button').first().click();
+  await page.locator('.basket .bag-row').nth(0).locator('.stepper button').first().click();
+  await expect(bagRows(page)).toHaveCount(1);
+  await expect(bagRows(page)).toContainText('Paloma');
+  await page.getByLabel('Other').fill('35');
+  await page.getByRole('button', { name: /^Check out your round$|^Review demo order$/ }).click();
+  const dialog = page.getByRole('dialog');
+  const tip = dialog.locator('.price-lines div', { hasText: 'Tip' }).locator('dd');
+  const subtotal = await dialog.locator('.price-lines div', { hasText: 'Subtotal' }).locator('dd').innerText();
+  const cents = Math.round(Number(subtotal.replace(/[^0-9.]/g, '')) * 100);
+  await expect(tip).toHaveText(`$${(Math.floor((cents * 3500 + 5000) / 10000) / 100).toFixed(2)}`);
+  await dialog.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  const qr = page.getByRole('img', { name: 'Pickup QR for the bartender' });
+  await expect(qr).toBeVisible();
+  await context.setOffline(true);
+  await expect(page.getByText('Connection unavailable', { exact: true }).first()).toBeVisible({ timeout: 10000 });
+  await expect(qr).toBeVisible();
+  expect(await page.locator('#toast').evaluate(node => getComputedStyle(node).pointerEvents)).toBe('none');
+  await context.setOffline(false);
+});
+
+test('round 2: the bartender is warned about a refunded round even across a reload, and scanning is off while paused', async ({ page }) => {
+  await start();
+  await walkUp('guest-r', 'Refunded');
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await claimInUi(page);
+  await expect(page.getByRole('button', { name: /^Mark prepared/ })).toBeVisible();
+  await page.waitForTimeout(500);
+  const [mine] = app.service.listOrders({ venueId: venue, role: 'bartender', id: 'bartender-a' }).filter(order => order.ownerId === 'bartender-a' && !order.closedAt);
+  const { randomUUID } = await import('node:crypto');
+  await app.service.refund(managerActor, mine.id, { version: mine.version, amount: mine.money.total, idempotencyKey: randomUUID() });
+  await page.reload();
+  await expect(page.locator('.toast')).toContainText('closed by a manager', { timeout: 10000 });
+  app.service.updateConfig(managerActor, { paused: true });
+  await expect(page.getByRole('button', { name: 'Scan the guest’s QR', exact: true })).toBeDisabled({ timeout: 10000 });
 });
