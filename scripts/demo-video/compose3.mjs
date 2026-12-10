@@ -109,9 +109,10 @@ const $ = id => document.getElementById(id);
 
 // ---- The beats: the edit's shots and cards, then the three value cards. ----
 // For guests (friends and family), not bar owners: no business pitch.
-const VALUES = [['guest', 'Guests:', 'skip the wait.'], ['bartender', 'Tip more:', 'served faster, they earn more.']];
+// [role, words in the role colour, the rest of line 1, line 2]
+const VALUES = [['guest', 'Guests:', '', 'skip the wait.'], ['bartender', 'Tip more:', 'you get served faster,', 'they earn more.']];
 const VALUE_DUR = 3.0, END_AT = E.outro + VALUES.length * VALUE_DUR;
-const beats = [...E.shots, ...VALUES.map((v, i) => ({ kind: 'value', t: E.outro + i * VALUE_DUR, role: v[0], lines: [v[1], v[2]] }))];
+const beats = [...E.shots, ...VALUES.map((v, i) => ({ kind: 'value', t: E.outro + i * VALUE_DUR, role: v[0], lines: [v[1], v[2], v[3]] }))];
 beats.forEach((b, i) => { b.end = i + 1 < beats.length ? beats[i + 1].t : END_AT; });
 const beatAt = t => { let i = -1; for (let k = 0; k < beats.length; k++) if (beats[k].t <= t) i = k; return i; };
 
@@ -121,11 +122,15 @@ function spotState(b, side, t) {
   const list = spotsIn(b, side).filter(s => s.t <= t);
   if (!list.length) return { w: 0, box: null };
   const cur = list[list.length - 1], prev = list[list.length - 2];
-  if (!cur.box) { const fade = prev && prev.box ? 1 - io(ramp(t, cur.t, cur.t + .3)) : 0; return { w: fade, box: prev && prev.box }; }
+  if (!cur.box) { const fade = prev && prev.box ? 1 - io(ramp(t, cur.t, cur.t + .3)) : 0; return { w: fade, box: prev && prev.box && !prev.box.none ? prev.box : null, layer: prev && prev.box && prev.box.none ? 0 : 1 }; }
   if (prev && prev.box) {
     const p = io(ramp(t, cur.t, cur.t + .5)), a = prev.box, c = cur.box;
+    // A "none" spot (a tap on a jargon button) dims the whole screen: the sharp layer fades out instead of moving.
+    if (c.none) return { w: 1, box: a.none ? null : a, layer: a.none ? 0 : 1 - io(ramp(t, cur.t, cur.t + .35)) };
+    if (a.none) return { w: 1, box: c, layer: io(ramp(t, cur.t, cur.t + .35)) };
     return { w: 1, box: { x: lerp(a.x, c.x, p), y: lerp(a.y, c.y, p), w: lerp(a.w, c.w, p), h: lerp(a.h, c.h, p) } };
   }
+  if (cur.box.none) return { w: io(ramp(t, cur.t, cur.t + .35)), box: null, layer: 0 };
   return { w: io(ramp(t, cur.t, cur.t + .35)), box: cur.box };
 }
 // Where the pushed-in camera looks (screenshot y): it follows the spotlights of the shot.
@@ -150,7 +155,7 @@ function beatPhone(b, side, t) {
     fy = lo > hi ? 422 : clamp(fy, lo, hi);
     const sp = spotState(b, side, t);
     return { cx: lerp(restCx, watchCx, Wt), cy: 540, s: lerp(.92, zoom, Wt), fy: lerp(422, fy, Wt), r: 0, o: 1,
-      blur: 24 * (1 - Wt), dim: lerp(.35, 1, Wt), sw: sp.w * Wt, box: sp.box, w: Wt };
+      blur: 24 * (1 - Wt), dim: lerp(.35, 1, Wt), sw: sp.w * Wt, box: sp.box, layer: sp.layer ?? 1, w: Wt };
   }
   if (side === b.other) return { cx: lerp(620, 470, Wt), cy: 560, s: lerp(.86, .8, Wt), fy: 422, r: lerp(-3, -6, Wt), o: 1, blur: 22, dim: .35, sw: 0, w: 0 };
   return { ...HIDE };
@@ -165,7 +170,7 @@ function phoneAt(t, side) {
     // A phone that comes in or goes out keeps the geometry of the beat where it is visible.
     if (Q.o === 0 && P.o > 0) Object.assign(mix, { cx: P.cx, cy: P.cy, s: P.s, fy: P.fy, r: P.r });
     if (P.o === 0 && Q.o > 0) Object.assign(mix, { cx: Q.cx, cy: Q.cy, s: Q.s, fy: Q.fy, r: Q.r });
-    P = { ...mix, box, w: lerp(Q.w || 0, P.w || 0, k) };
+    P = { ...mix, box, layer: P.sw >= Q.sw * (1 - k) ? (P.layer ?? 1) : (Q.layer ?? 1), w: lerp(Q.w || 0, P.w || 0, k) };
   }
   return P;
 }
@@ -212,7 +217,7 @@ const words = line => line.split(' ').map(w => '<span class="w">' + w + '</span>
 function buildHeads() {
   $('heads').innerHTML = beats.map((b, i) => {
     if (b.kind === 'card') return '<div class="head" id="h' + i + '"><div class="num ' + b.role + '-c"><span class="w">' + b.n + '</span></div><h1 style="font-size:150px"><span class="ln">' + words(b.title) + '</span></h1></div>';
-    if (b.kind === 'value') return '<div class="head" id="h' + i + '"><h1><span class="ln ' + b.role + '-c">' + words(b.lines[0]) + '</span><span class="ln">' + words(b.lines[1]) + '</span></h1></div>';
+    if (b.kind === 'value') return '<div class="head" id="h' + i + '"><h1><span class="ln"><span class="' + b.role + '-c">' + words(b.lines[0]) + '</span>' + (b.lines[1] ? ' ' + words(b.lines[1]) : '') + '</span><span class="ln">' + words(b.lines[2]) + '</span></h1></div>';
     return '<div class="head" id="h' + i + '"><h1>' + b.title.split('|').map(l => '<span class="ln">' + words(l) + '</span>').join('') + '</h1></div>';
   }).join('');
   // Hero size: as large as fits (at most 150 px for shots, 160 px for value cards), never under 120 px.
@@ -221,7 +226,7 @@ function buildHeads() {
     const h = $('h' + i).querySelector('h1'), cap = b.kind === 'value' ? 160 : 150;
     h.style.fontSize = cap + 'px';
     const widest = Math.max(...[...h.querySelectorAll('.ln')].map(l => l.getBoundingClientRect().width));
-    const size = Math.max(120, Math.min(cap, Math.floor(cap * 1640 / widest)));
+    const size = Math.max(120, Math.min(cap, Math.floor(cap * (b.kind === 'value' ? 1760 : 1640) / widest)));
     h.style.fontSize = size + 'px'; b.size = size;
   });
 }
@@ -327,13 +332,15 @@ window.render = async t => {
     const S = screen(t, side);
     const base = el.querySelector('.base'), spot = el.querySelector('.spot');
     img(base.querySelector('.a'), S.a, 1); img(base.querySelector('.b'), S.b, S.mix);
-    if (P.sw > .01 && P.box) {
+    if (P.sw > .01) {
       // The spotlight: the rest of the screen dims to 55% and softens; the box stays bright and sharp.
       base.style.filter = 'blur(' + (2.6 * P.sw / P.s * 2).toFixed(2) + 'px) brightness(' + (1 - .45 * P.sw).toFixed(3) + ')';
-      spot.style.display = '';
+      spot.style.display = P.box && (P.layer ?? 1) > .01 ? '' : 'none'; spot.style.opacity = P.layer ?? 1;
+      if (P.box) {
       const pad = 8, bx = P.box, top = bx.y - pad, left = bx.x - pad, right = 390 - (bx.x + bx.w + pad), bottom = 844 - (bx.y + bx.h + pad);
       spot.style.clipPath = 'inset(' + top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px round 14px)';
       img(spot.querySelector('.a'), S.a, 1); img(spot.querySelector('.b'), S.b, S.mix);
+      }
     } else { base.style.filter = 'none'; spot.style.display = 'none'; }
     const live = (P.w || 0) > .6;
     const { f, r } = live ? finger(t, side) : { f: null, r: null }, fe = el.querySelector('.finger'), re = el.querySelector('.ripple');
@@ -344,7 +351,7 @@ window.render = async t => {
   $('black').style.opacity = io(ramp(t, E.duration - .8, E.duration)) + (1 - outE(ramp(t, 0, .4)));
   await Promise.all(loads);
 };
-window.beatsInfo = () => beats.map(b => ({ kind: b.kind, t: b.t, watch: b.watch, end: b.end, title: b.title || b.lines?.join(' ') || String(b.n) + ' ' + b.title }));
+window.beatsInfo = () => beats.map(b => ({ kind: b.kind, t: b.t, watch: b.watch, end: b.end, title: b.title || b.lines?.filter(Boolean).join(' ') || String(b.n) + ' ' + b.title }));
 </script></body></html>`;
 await writeFile(dir + '/stage3.html', html);
 

@@ -104,10 +104,10 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   screen('g', c, { src: asset('atCheckout').src });
   // The whole "Check out your round" button, label included (CSS box 28..362 x 540..584 on this screen).
   const coBtn = { x: 20, y: co.y - 30, w: 350, h: 60, k: 1 };
-  spot('g', c, { ...coBtn, y: co.y, h: 0 }); spot('g', c + .35, coBtn);
+  spot('g', c - .001, none(co.y)); spot('g', c, coBtn);   // lands on the whole button at once (no half-grown pill)
   // Cut straight from the checkout tap to the pickup code: the payment-confirm screen (and its "Authorize" button) is skipped.
   const tk0 = asset('ticket'), code = { x: tk0.hero.x, y: tk0.qr.y - 30, w: tk0.hero.w, h: tk0.name.y + tk0.name.h + 44 - tk0.qr.y + 30, k: 1 };
-  tapAt('checkout', c + .8); screen('g', c + .95, { src: tk0.src, fade: .3 });
+  tapAt('checkout', c + .8); screen('g', c + .95, { src: tk0.src, fade: .15 });
   spot('g', c + .9, coBtn); spot('g', c + 1.25, code);
   key('g', c + .95, watchP(ZS, co.y)); key('g', c + 1.75, watchP(1.3, 420)); c += 1.8;
   shot('A6', 'Order, tip and pay on your phone.', a, w, c); a = c;

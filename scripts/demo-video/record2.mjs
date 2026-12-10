@@ -80,9 +80,11 @@ async function bring(page, side, locator, at = .55, secs = 1.1) {
   await scrollTo(page, side, top - 844 * at, secs);
 }
 // The spotlight moves to the control, the finger travels to it and presses, then the real click happens.
-async function tap(page, side, locator, { approach = .9, settle = .25, spot = null } = {}) {
+// blur: true keeps the control itself in the dimmed, softened screen (only the finger and ripple show the tap), for
+// buttons whose labels are jargon to a guest ("Authorize", "Claim & capture").
+async function tap(page, side, locator, { approach = .9, settle = .25, spot = null, blur = false } = {}) {
   const box = await boxOf(locator);
-  E.spots.push({ t: T, side, box: spot ? await boxOf(spot) : box });
+  E.spots.push({ t: T, side, box: blur ? { x: box.x + box.w / 2, y: box.y + box.h / 2, w: 0, h: 0, none: true } : spot ? await boxOf(spot) : box });
   const entry = { t: T + approach, side, x: box.x + box.w / 2, y: box.y + box.h / 2 };
   E.taps.push(entry);
   T += approach;
@@ -110,7 +112,7 @@ function shot(role, title, side, { other = null, zoom = 2.05, fy = null, read = 
   T += read + RACK;
 }
 // A full-screen chapter card with its numeral (READ only).
-function chapter(n, role, title, dur = 2.8) { E.shots.push({ kind: 'card', t: T, n, role, title }); T += dur; }
+function chapter(n, role, title, dur = 3.1) { E.shots.push({ kind: 'card', t: T, n, role, title }); T += dur; }
 
 // The camera clip: the guest's phone, held up to the bar phone's camera, sharp within half a second.
 async function camFor(page, qrBox) {
@@ -198,9 +200,9 @@ shot('guest', 'Build the round.', 'g');
 const margarita = guest.getByRole('button', { name: 'Add Margarita', exact: true });
 await bring(guest, 'g', margarita, .45, 1.3); hold(.2);
 await tap(guest, 'g', margarita, { spot: margarita.locator('xpath=ancestor::article[1]') }); await still(guest, 'g', .25); hold(1.0);
-const espresso = guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true });
-await bring(guest, 'g', espresso, .45, 1.0); hold(.2);
-await tap(guest, 'g', espresso, { spot: espresso.locator('xpath=ancestor::article[1]') }); await still(guest, 'g', .25); hold(1.0);
+const mule1 = guest.getByRole('button', { name: 'Add Moscow mule', exact: true });
+await bring(guest, 'g', mule1, .45, 1.0); hold(.2);
+await tap(guest, 'g', mule1, { spot: mule1.locator('xpath=ancestor::article[1]') }); await still(guest, 'g', .25); hold(1.0);
 
 const tip = guest.getByRole('button', { name: '20%', exact: true }).first();
 await bring(guest, 'g', tip, .4, .01); await still(guest, 'g', 0);
@@ -218,10 +220,10 @@ await guest.getByRole('region', { name: 'Checkout' }).waitFor();
 const pay = guest.getByRole('button', { name: 'Authorize demo order', exact: true });
 await bring(guest, 'g', pay, .55, .01);
 await still(guest, 'g', .45); hold(.5);
-await tap(guest, 'g', pay);
+await tap(guest, 'g', pay, { blur: true });
 const qr = guest.getByRole('img', { name: 'Pickup QR for the bartender' });
 await qr.waitFor(); await guest.evaluate(() => scrollTo(0, 0)); await guest.waitForTimeout(300);
-await still(guest, 'g', .45); unspot('g'); hold(1.0);
+await still(guest, 'g', .45); hold(.7);   // still dimmed: the code is the next shot's subject
 const qrBox = await qr.boundingBox();
 
 shot('guest', 'Her pickup code.', 'g', { zoom: 1.7 });
@@ -246,10 +248,10 @@ await spot(bar, 'b', bar.getByRole('dialog').locator('.dialog-order'), { pad: 10
 await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox'), { spot: bar.getByRole('dialog').locator('.check-field') }); await still(bar, 'b', .2); hold(1.0);
 
 shot('bartender', 'You pay when|Sam starts it.', 'b');
-await tap(bar, 'b', bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }));
+await tap(bar, 'b', bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }), { blur: true });
 await bar.getByRole('button', { name: /^Mark prepared/ }).first().waitFor(); await bar.evaluate(() => scrollTo(0, 0));
 await bar.waitForTimeout(200);
-await still(bar, 'b', .4);
+await still(bar, 'b', 0); hold(.3);
 await spot(bar, 'b', bar.locator('.ticket').first(), { pad: 4 }); hold(2.0);
 
 // ================= 3 Pick up =================
@@ -269,7 +271,7 @@ await tap(bar, 'b', handoff);
 await bar.getByRole('dialog').waitFor(); await still(bar, 'b', .35); hold(.6);
 await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox'), { approach: .8, spot: bar.getByRole('dialog').locator('.check-field') }); await still(bar, 'b', .2); hold(.5);
 await tap(bar, 'b', bar.getByRole('button', { name: 'Mark handed off', exact: true }), { approach: .8 });
-await bar.waitForTimeout(500); await bar.evaluate(() => scrollTo(0, 0)); await still(bar, 'b', .35); unspot('b'); hold(.6);
+await bar.waitForTimeout(500); hold(.9);   // the shot ends on the handoff itself, not on the empty list after it
 
 // ================= 4 Big tips =================
 // Two more guests order from their own phones (real demo orders, not filmed): ordinary tips, so they wait in order.
@@ -279,7 +281,7 @@ const dev = await phone('d');
 await dev.getByRole('heading', { name: 'What are we drinking?' }).waitFor();
 await bar.waitForFunction(() => document.querySelectorAll('.claim-row').length === 2, null, { timeout: 15000 });
 chapter(4, 'bartender', 'Big tips');
-const mule = dev.getByRole('button', { name: 'Add Moscow mule', exact: true });
+const mule = dev.getByRole('button', { name: 'Add Paloma', exact: true });
 await bring(dev, 'd', mule, .45, .01);
 await still(dev, 'd', 0);
 shot('guest', 'Tip more,|get served faster.', 'd');
@@ -306,7 +308,7 @@ const devQr = dev.getByRole('img', { name: 'Pickup QR for the bartender' });
 await devQr.waitFor();
 await bar.waitForFunction(() => document.querySelectorAll('.claim-row').length === 3, null, { timeout: 15000 });
 await bar.waitForTimeout(300);
-await still(bar, 'b', .4); hold(.5);
+await still(bar, 'b', 0); hold(.5);   // a hard cut: Dev's round is on top
 await spot(bar, 'b', bar.locator('.claim-row').first(), { pad: 6 }); hold(3.0);
 
 // Dev's pickup code with marquee lights: one seamless 0.8 s cycle of the app's own chase, captured frame by frame.
