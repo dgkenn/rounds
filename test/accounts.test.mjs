@@ -294,6 +294,68 @@ test('Apple sign-in: signed client secret, cross-site form POST answer, and the 
   assert.equal((await call('/api/account', { headers: { Origin: 'https://appleid.apple.com' } })).status, 403);
 });
 
+test('Apple sign-in from the iPhone app: the code is exchanged for the bundle ID, the nonce and browser binding are checked, and a web state cannot be reused', async (t) => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const apple = { servicesId: 'com.example.rounds.web', bundleId: 'com.example.rounds', teamId: 'TEAM123456', keyId: 'KEY1234567', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  const fake = fakeProviders();
+  const { call, cookieOf } = await setup(t, { oauth: { google: null, apple, fetchImpl: fake.fetchImpl } });
+  assert.equal((await call('/api/sign-in-options')).body.data.appleNative, true);
+  const begin = async () => {
+    const started = await call('/auth/apple/native/start', { body: { remember: true } });
+    assert.equal(started.status, 200);
+    return { ...started.body.data, binder: cookieOf(started, 'rounds_signin') };
+  };
+  const first = await begin();
+  assert.match(first.nonce, /^[A-Za-z0-9_-]{43}$/);
+  fake.answer((form) => ({ iss: 'https://appleid.apple.com', aud: form.get('client_id'), sub: 'apple-ios-1', email: 'ios@privaterelay.appleid.com', email_verified: true, nonce: first.nonce, exp: Math.floor(Date.now() / 1000) + 600 }));
+  // Without the browser binding cookie the state is refused (and spent).
+  const unbound = await call('/auth/apple/native/finish', { body: { state: first.state, code: 'ios-code', firstName: 'Ada', lastName: 'Okafor' } });
+  assert.equal(unbound.status, 400);
+  assert.equal(unbound.body.error.code, 'SIGN_IN_EXPIRED');
+  assert.equal(fake.calls.length, 0);
+  const second = await begin();
+  fake.answer((form) => ({ iss: 'https://appleid.apple.com', aud: form.get('client_id'), sub: 'apple-ios-1', email: 'ios@privaterelay.appleid.com', email_verified: true, nonce: second.nonce, exp: Math.floor(Date.now() / 1000) + 600 }));
+  const done = await call('/auth/apple/native/finish', { cookie: second.binder, body: { state: second.state, code: 'ios-code', firstName: 'Ada', lastName: 'Okafor' } });
+  assert.equal(done.status, 200);
+  // The code is exchanged as the app (client_id is the bundle ID, and the signed client secret names it), with no redirect URI.
+  const exchange = fake.calls.at(-1).form;
+  assert.equal(exchange.get('client_id'), apple.bundleId);
+  assert.equal(exchange.get('redirect_uri'), null);
+  assert.equal(JSON.parse(Buffer.from(exchange.get('client_secret').split('.')[1], 'base64url')).sub, apple.bundleId);
+  const account = (await call('/api/account', { cookie: cookieOf(done) })).body.data;
+  assert.deepEqual([account.name, account.email], ['Ada Okafor', 'ios@privaterelay.appleid.com']);
+  // A token issued to the website (wrong audience) or with another nonce is refused.
+  const third = await begin();
+  fake.answer(() => ({ iss: 'https://appleid.apple.com', aud: apple.servicesId, sub: 'apple-ios-1', nonce: third.nonce, exp: Math.floor(Date.now() / 1000) + 600 }));
+  assert.equal((await call('/auth/apple/native/finish', { cookie: third.binder, body: { state: third.state, code: 'ios-code' } })).body.error.code, 'SIGN_IN_FAILED');
+  const fourth = await begin();
+  fake.answer((form) => ({ iss: 'https://appleid.apple.com', aud: form.get('client_id'), sub: 'apple-ios-1', nonce: 'another-nonce', exp: Math.floor(Date.now() / 1000) + 600 }));
+  assert.equal((await call('/auth/apple/native/finish', { cookie: fourth.binder, body: { state: fourth.state, code: 'ios-code' } })).body.error.code, 'SIGN_IN_FAILED');
+  // A state started by the website's Apple button cannot finish as a native sign-in.
+  const web = await startFlow(call, cookieOf, 'apple');
+  assert.equal((await call('/auth/apple/native/finish', { cookie: web.binder, body: { state: web.state, code: 'ios-code' } })).body.error.code, 'SIGN_IN_EXPIRED');
+  // The same Apple account signs into the same user; Apple sends no name the second time.
+  const again = await begin();
+  fake.answer((form) => ({ iss: 'https://appleid.apple.com', aud: form.get('client_id'), sub: 'apple-ios-1', nonce: again.nonce, exp: Math.floor(Date.now() / 1000) + 600 }));
+  const back = await call('/auth/apple/native/finish', { cookie: again.binder, body: { state: again.state, code: 'ios-code-2' } });
+  assert.equal((await call('/api/account', { cookie: cookieOf(back) })).body.data.email, 'ios@privaterelay.appleid.com');
+  // Cross-site posts are refused like every other POST.
+  assert.equal((await call('/auth/apple/native/start', { headers: { 'Sec-Fetch-Site': 'cross-site' }, body: {} })).status, 403);
+});
+
+test('Apple sign-in from the app is off when Apple sign-in is not set up', async (t) => {
+  const { call } = await setup(t);
+  assert.equal((await call('/api/sign-in-options')).body.data.appleNative, false);
+  assert.equal((await call('/auth/apple/native/start', { body: {} })).status, 404);
+});
+
+test('oauthSettings: the app bundle ID defaults to com.roundsdrinks.app and APPLE_BUNDLE_ID overrides it', () => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const env = { APPLE_SERVICES_ID: 'com.example.web', APPLE_TEAM_ID: 'TEAM123456', APPLE_KEY_ID: 'KEY1234567', APPLE_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  assert.equal(oauthSettings(env).apple.bundleId, 'com.roundsdrinks.app');
+  assert.equal(oauthSettings({ ...env, APPLE_BUNDLE_ID: ' com.example.app ' }).apple.bundleId, 'com.example.app');
+});
+
 test('the bar directory is public, puts bars on Rounds first, and the owner can add a self-made staff account by email', async (t) => {
   const { app, call, session, signUp, ownerCookie, ownerManager } = await setup(t);
   const bars = (await call('/api/bars')).body.data;

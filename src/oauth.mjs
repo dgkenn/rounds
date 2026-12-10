@@ -12,7 +12,9 @@ export function oauthSettings(env = process.env) {
   const google = env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null;
   // APPLE_PRIVATE_KEY: the .p8 file's contents. Render keeps newlines in values; "\n" escapes are accepted too.
   let apple = env.APPLE_SERVICES_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY
-    ? { servicesId: env.APPLE_SERVICES_ID.trim(), teamId: env.APPLE_TEAM_ID.trim(), keyId: env.APPLE_KEY_ID.trim(), privateKey: pemKey(env.APPLE_PRIVATE_KEY) }
+    ? { servicesId: env.APPLE_SERVICES_ID.trim(), teamId: env.APPLE_TEAM_ID.trim(), keyId: env.APPLE_KEY_ID.trim(), privateKey: pemKey(env.APPLE_PRIVATE_KEY),
+      // The iPhone app's bundle ID: its native Sign in with Apple codes are issued to it, not to the website's Services ID.
+      bundleId: env.APPLE_BUNDLE_ID?.trim() || 'com.roundsdrinks.app' }
     : null;
   // A wrong Apple setting turns Apple sign-in off with a warning (no values logged); it must not stop guests ordering.
   const problems = apple ? appleProblems(apple) : [];
@@ -84,11 +86,12 @@ export function googleProvider({ clientId, clientSecret }, { fetchImpl = fetch }
   };
 }
 
-// Apple's client secret is a short-lived ES256 JWT signed with the team's Sign in with Apple key.
-export function appleClientSecret({ servicesId, teamId, keyId, privateKey }, now = Date.now()) {
+// Apple's client secret is a short-lived ES256 JWT signed with the team's Sign in with Apple key. Its subject is the client:
+// the website's Services ID, or the iPhone app's bundle ID for codes the app's native sign-in sheet returns.
+export function appleClientSecret({ servicesId, teamId, keyId, privateKey }, now = Date.now(), clientId = servicesId) {
   const iat = Math.floor(now / 1000);
   const head = b64url(JSON.stringify({ alg: 'ES256', kid: keyId }));
-  const body = b64url(JSON.stringify({ iss: teamId, iat, exp: iat + 300, aud: 'https://appleid.apple.com', sub: servicesId }));
+  const body = b64url(JSON.stringify({ iss: teamId, iat, exp: iat + 300, aud: 'https://appleid.apple.com', sub: clientId }));
   const signature = sign('sha256', Buffer.from(`${head}.${body}`), { key: createPrivateKey(privateKey), dsaEncoding: 'ieee-p1363' });
   return `${head}.${body}.${signature.toString('base64url')}`;
 }
@@ -112,6 +115,17 @@ export function appleProvider(settings, { fetchImpl = fetch } = {}) {
       // Apple sends the name only on the first sign-in, in the form, not the token.
       let name = '';
       try { const parsed = JSON.parse(typeof user === 'string' && user.length < 2048 ? user : '{}'); name = [parsed?.name?.firstName, parsed?.name?.lastName].filter((part) => typeof part === 'string').join(' '); } catch { /* No name sent. */ }
+      return { provider: 'apple', sub: claims.sub, email: claims.email, emailVerified: claims.email_verified === true || claims.email_verified === 'true', name };
+    },
+    // The iPhone app's native sheet (ASAuthorizationAppleIDProvider) returns a code issued to the app's bundle ID. Native
+    // codes need no redirect URI. The same Apple account has the same sub in both, so it reaches the same Rounds user.
+    async finishNative({ code, nonce, firstName, lastName }) {
+      if (!settings.bundleId) throw fail('Sign in with Apple is not set up for the app.');
+      if (typeof code !== 'string' || !code || code.length > 2048) throw fail('The sign-in could not be confirmed.');
+      const idToken = await tokenRequest(fetchImpl, 'https://appleid.apple.com/auth/token',
+        { code, client_id: settings.bundleId, client_secret: appleClientSecret(settings, Date.now(), settings.bundleId), grant_type: 'authorization_code' });
+      const claims = checkClaims(decodeIdToken(idToken), { issuers: ['https://appleid.apple.com'], audience: settings.bundleId, nonce });
+      const name = [firstName, lastName].filter((part) => typeof part === 'string' && part.trim() && part.length <= 100).map((part) => part.trim()).join(' ');
       return { provider: 'apple', sub: claims.sub, email: claims.email, emailVerified: claims.email_verified === true || claims.email_verified === 'true', name };
     },
   };

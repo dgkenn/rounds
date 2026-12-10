@@ -1,6 +1,13 @@
 import { forget, hasDurableStorage, read, update, write } from './storage.js';
 
 const $ = selector => document.querySelector(selector);
+// Inside the Rounds iPhone app (ios-app/): Capacitor's bridge is injected into this page. Native calls go straight to the
+// app's plugins by name; in a browser there is no bridge and every native call quietly does nothing.
+const nativeApp = Boolean(window.Capacitor?.isNativePlatform?.());
+const native = (plugin, method, options = {}) => (nativeApp && window.Capacitor?.nativePromise
+  ? window.Capacitor.nativePromise(plugin, method, options) : Promise.reject(new Error('not in the app')));
+const haptic = type => { if (nativeApp) native('Haptics', 'notification', { type }).catch(() => {}); };
+if (nativeApp) document.documentElement.classList.add('in-app');
 const roles = { customer: 'Customer', bartender: 'Bartender', manager: 'Manager' };
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const money = cents => currency.format((cents ?? 0) / 100);
@@ -159,6 +166,7 @@ function toast(message, type = '') {
   const element = $('#toast');
   element.className = `toast${type ? ` toast-${type}` : ''}`;
   element.textContent = message;
+  if (message) haptic(type === 'error' ? 'ERROR' : type === 'warning' ? 'WARNING' : 'SUCCESS');
   clearTimeout(toastTimer);
   if (message) toastTimer = setTimeout(() => { element.textContent = ''; }, 4500);
 }
@@ -471,7 +479,9 @@ function signInScreen() {
   const options = state.options ?? {};
   const venueName = options.venues?.[state.venueId];
   const signUp = state.signUp && options.signUp;
-  const providers = [
+  const providers = nativeApp ? [
+    options.appleNative && `<button type="button" class="btn provider-button wide" data-provider="apple" data-action="apple-native" data-value="${signUp ? 1 : 0}">${appleMark}<span>Continue with Apple</span></button>`,
+  ].filter(Boolean).join('') : [
     options.google && `<a class="btn provider-button wide" data-provider="google" href="/auth/google/start?remember=${signUp ? 1 : 0}">${googleMark}<span>Continue with Google</span></a>`,
     options.apple && `<a class="btn provider-button wide" data-provider="apple" href="/auth/apple/start?remember=${signUp ? 1 : 0}">${appleMark}<span>Continue with Apple</span></a>`,
   ].filter(Boolean).join('');
@@ -1849,10 +1859,11 @@ const payIcons = {
 function appleMarkSmall() { return appleMark.replace('class="provider-mark"', ''); }
 
 function payPicker() {
-  const offered = state.payOptions?.methods ?? ['simulated'];
+  const offered = (state.payOptions?.methods ?? ['simulated']).filter(method => !(nativeApp && (method === 'apple_pay' || method === 'google_pay')));
   const preferred = state.account?.settings?.payMethod;
   const first = offered.includes(preferred) ? preferred : offered[0];
-  const methods = squareOn() ? ['card', 'apple_pay', 'google_pay', 'venmo'] : ['simulated', 'card', 'apple_pay', 'google_pay', 'venmo'];
+  const methods = (squareOn() ? ['card', 'apple_pay', 'google_pay', 'venmo'] : ['simulated', 'card', 'apple_pay', 'google_pay', 'venmo'])
+    .filter(method => !(nativeApp && (method === 'apple_pay' || method === 'google_pay')));
   const tiles = methods.map(method => {
     const on = offered.includes(method);
     const note = method === 'venmo' ? 'Coming soon' : on ? '' : 'Needs Square';
@@ -1915,8 +1926,8 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
     await card.attach('#card-container');
     squareMethods.card = card;
     const request = () => { const made = payments.paymentRequest({ countryCode: 'US', currencyCode: 'USD', total: { amount: (amount() / 100).toFixed(2), label: 'Rounds' } }); walletRequests.push(made); return made; };
-    try { squareMethods.apple_pay = await payments.applePay(request()); } catch { disableTile('apple_pay', 'Unavailable'); }
-    try {
+    if (!nativeApp) try { squareMethods.apple_pay = await payments.applePay(request()); } catch { disableTile('apple_pay', 'Unavailable'); }
+    if (!nativeApp) try {
       const googlePay = await payments.googlePay(request());
       await googlePay.attach('#google-pay-button', { buttonColor: 'white', buttonSizeMode: 'fill', buttonType: 'order' });
       squareMethods.google_pay = googlePay;
@@ -2000,7 +2011,7 @@ function accountPage() {
   }
   const settings = account.settings ?? {};
   const tips = tipOptions.map(bps => `<label class="chip-choice"><input type="radio" name="defaultTipBps" value="${bps}"${settings.defaultTipBps === bps ? ' checked' : ''}><span>${bps ? `${bps / 100}%` : 'No tip'}</span></label>`).join('');
-  const pays = ['card', 'apple_pay', 'google_pay', 'venmo'].map(method => `<label class="pay-tile${method === 'venmo' ? ' is-off' : ''}"><input type="radio" name="payMethod" value="${method}"${settings.payMethod === method ? ' checked' : ''}${method === 'venmo' ? ' disabled' : ''}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${method === 'venmo' ? '<span class="pay-note">Coming soon</span>' : ''}</label>`).join('');
+  const pays = ['card', 'apple_pay', 'google_pay', 'venmo'].filter(method => !(nativeApp && (method === 'apple_pay' || method === 'google_pay'))).map(method => `<label class="pay-tile${method === 'venmo' ? ' is-off' : ''}"><input type="radio" name="payMethod" value="${method}"${settings.payMethod === method ? ' checked' : ''}${method === 'venmo' ? ' disabled' : ''}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${method === 'venmo' ? '<span class="pay-note">Coming soon</span>' : ''}</label>`).join('');
   const bars = (state.bars ?? []).filter(bar => bar.onRounds).map(bar => `<option value="${escape(bar.id)}"${settings.homeVenue === bar.id ? ' selected' : ''}>${escape(bar.name)}</option>`).join('');
   const provider = squareOn() ? payNote() : 'Simulated payments: no card is asked for and no money moves.';
   return `<section class="account-page">${head}
@@ -2835,6 +2846,28 @@ const actionHandlers = {
   'start-demo': enterDemo,
   'exit-demo': exitDemo,
   'change-bar': () => { state.pickBar = true; state.barSearch = ''; render(); },
+  'apple-native': async value => {
+    if (state.busy) return;
+    state.busy = true;
+    state.signInError = '';
+    render();
+    const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body), cache: 'no-store' })
+      .then(async response => { const parsed = await response.json().catch(() => null); if (!response.ok) throw new Error(parsed?.error?.message ?? 'Sign in with Apple did not finish. Try again.'); return parsed.data; });
+    try {
+      const started = await post('/auth/apple/native/start', { remember: value === '1' || $('#sign-in-remember')?.checked === true });
+      let answer;
+      try { answer = await native('RoundsApple', 'authorize', { nonce: started.nonce }); } catch (error) {
+        state.busy = false;
+        if (/cancel/i.test(String(error?.code ?? error?.message))) { render(); return; }
+        throw new Error('Sign in with Apple did not finish. Try again or use email.');
+      }
+      await post('/auth/apple/native/finish', { state: started.state, code: answer.code, firstName: answer.givenName ?? '', lastName: answer.familyName ?? '' });
+      location.replace('/');
+    } catch (error) {
+      state.busy = false;
+      showSignIn(error.message);
+    }
+  },
   'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; state.authNotice = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
   'auth-mode': setAuthMode,
   'open-outbox': openOutbox,

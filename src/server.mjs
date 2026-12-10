@@ -34,6 +34,10 @@ const files = new Map([
   ['/vendor/jsQR.js', ['vendor/jsQR.js', 'text/javascript; charset=utf-8']],
   ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
+  // The privacy policy and support pages the App Store listing links to.
+  ['/privacy', ['privacy.html', 'text/html; charset=utf-8']],
+  ['/support', ['support.html', 'text/html; charset=utf-8']],
+  ['/legal.css', ['legal.css', 'text/css; charset=utf-8']],
   ['/fonts/big-shoulders-display-latin-800-normal.woff2', ['fonts/big-shoulders-display-latin-800-normal.woff2', 'font/woff2']],
   ['/fonts/instrument-sans-latin-400-normal.woff2', ['fonts/instrument-sans-latin-400-normal.woff2', 'font/woff2']],
   ['/fonts/instrument-sans-latin-600-normal.woff2', ['fonts/instrument-sans-latin-600-normal.woff2', 'font/woff2']],
@@ -109,7 +113,7 @@ function etagMatches(header, tag) {
 // mailer: from createMailer (email.mjs). Left out, a local server keeps a simulated outbox and a hosted one has no email.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
   owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, durableStorage = false, mailer = null,
-  applePayDomainAssociation = null, clientAddress = null,
+  applePayDomainAssociation = null, clientAddress = null, supportEmail = null,
   // Monitoring (src/alerts.mjs): opsToken turns on GET /api/ops/status; alertWebhookUrl gets alerts as Slack/Discord JSON.
   // extraChecks add checks to both; clock is for tests.
   opsToken = null, alertWebhookUrl = null, alertFetch = fetch, alertLog = undefined, extraChecks = [], clock = Date.now } = {}) {
@@ -226,6 +230,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     ...(publicHost ? [clearLegacyCookie] : [])];
   // Ties a Google or Apple round trip to this browser. Apple answers with a cross-site POST, so it must be SameSite=None.
   const binderCookie = (value) => `rounds_signin=${value}; Path=/auth/; HttpOnly; Max-Age=${value ? 600 : 0}; ${publicHost ? 'SameSite=None; Secure' : 'SameSite=Lax'}`;
+  const supportContact = supportEmail
+    ? `Email <a href="mailto:${encodeURIComponent(supportEmail).replace('%40', '@')}">${supportEmail.replace(/[&<>"']/g, '')}</a>.`
+    : 'Ask the staff at your bar, who can reach the Rounds team.';
   const venueOrDefault = (value) => {
     if (value === undefined || value === null || value === '') return 'small-victories';
     if (typeof value !== 'string' || !Object.hasOwn(venues, value)) throw fail(404, 'VENUE_NOT_FOUND', 'That bar is not on Rounds.');
@@ -408,7 +415,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           return json(200, { data: { ...identity.profile(userId), required: true } });
         };
         if (req.method === 'GET' && path === '/api/sign-in-options') {
-          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), demo: Boolean(demoWorld), venues,
+          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), appleNative: Boolean(providers.apple?.finishNative), demo: Boolean(demoWorld), venues,
             email: Boolean(identity) && mailer.configured, outbox: Boolean(identity && mailer.outbox) } });
         }
         if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: connections ? { ...paymentOptions, locations: barLocations() } : paymentOptions });
@@ -734,6 +741,30 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         }
         throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
       }
+      // Sign in with Apple from the iPhone app's native sheet: the app asks for a state and nonce, shows Apple's sheet with
+      // that nonce, and posts the code back. The state is bound to this web view by the same short-lived cookie as the web flow.
+      if (req.method === 'POST' && (path === '/auth/apple/native/start' || path === '/auth/apple/native/finish')) {
+        if (!providers.apple?.finishNative) throw fail(404, 'NOT_FOUND', 'That sign-in option is not set up.');
+        const body = await bodyOf(req);
+        if (path.endsWith('/start')) {
+          spend(`address:${address}:oauth`);
+          const { state, binder, nonce } = identity.createSignInState('apple-native', { remember: body?.remember === true });
+          res.setHeader('Set-Cookie', binderCookie(binder));
+          return json(200, { data: { state, nonce } });
+        }
+        const pending = identity.takeSignInState('apple-native', typeof body?.state === 'string' ? body.state : '', readCookie(req.headers.cookie, 'rounds_signin'));
+        if (!pending) { res.setHeader('Set-Cookie', binderCookie('')); throw fail(400, 'SIGN_IN_EXPIRED', 'That sign-in took too long. Try again.'); }
+        let claims;
+        try {
+          claims = await providers.apple.finishNative({ code: body.code, nonce: pending.nonce, firstName: body.firstName, lastName: body.lastName });
+        } catch (error) {
+          console.error('apple app sign-in failed:', error.code ?? error.name);
+          res.setHeader('Set-Cookie', binderCookie(''));
+          throw fail(400, 'SIGN_IN_FAILED', 'Apple could not confirm that sign-in. Try again.');
+        }
+        res.setHeader('Set-Cookie', [binderCookie(''), ...accountCookie(identity.createSession(identity.externalSignIn(claims), pending.remember), pending.remember)]);
+        return json(200, { data: { signedIn: true } });
+      }
       const auth = /^\/auth\/(google|apple)\/(start|callback)$/.exec(path);
       if (auth) {
         const [, name, step] = auth;
@@ -777,7 +808,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       }
       if (req.method !== 'GET' || !files.has(path)) throw fail(404, 'NOT_FOUND', 'That page does not exist.');
       const [name, type] = files.get(path);
-      const content = await readFile(resolve(root, 'public', name));
+      let content = await readFile(resolve(root, 'public', name));
+      // The contact line: ROUNDS_SUPPORT_EMAIL when set (escaped; it is server configuration, not user input).
+      if (name === 'privacy.html' || name === 'support.html') content = content.toString('utf8').replaceAll('{{SUPPORT_CONTACT}}', supportContact);
       if (name === 'sw.js') res.setHeader('Service-Worker-Allowed', '/');
       res.writeHead(200, { 'Content-Type': type });
       res.end(content);
@@ -828,6 +861,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     durableStorage: Boolean(process.env.LITESTREAM_BUCKET),
     // Apple Pay: the domain verification file Square gives you for this domain (see README).
     applePayDomainAssociation: process.env.APPLE_PAY_DOMAIN_ASSOCIATION || null,
+    // The contact on /privacy and /support (the App Store listing links to both).
+    supportEmail: /^[^\s@<>"']+@[^\s@<>"']+\.[a-z]{2,}$/i.test(process.env.ROUNDS_SUPPORT_EMAIL ?? '') ? process.env.ROUNDS_SUPPORT_EMAIL : null,
     // Monitoring: ROUNDS_OPS_TOKEN (32+ characters) turns on /api/ops/status; ROUNDS_ALERT_WEBHOOK_URL (https) receives alerts.
     opsToken: process.env.ROUNDS_OPS_TOKEN || null, alertWebhookUrl: process.env.ROUNDS_ALERT_WEBHOOK_URL || null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));

@@ -1,0 +1,9 @@
+:root { color-scheme: dark; }
+body { margin: 0; background: #0b1026; color: #e9ecf8; font: 17px/1.55 -apple-system, system-ui, "Instrument Sans", sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 32px 20px 64px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 6px; }
+h2 { font-size: 20px; margin: 30px 0 8px; }
+p, li { color: #cfd5ea; }
+a { color: #5ee0e6; }
+.updated { color: #8c94b3; font-size: 14px; margin: 0 0 24px; }
+.back { display: inline-block; margin-bottom: 22px; }

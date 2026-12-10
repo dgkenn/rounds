@@ -2,6 +2,33 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## iPhone app, first build (2026-12-10, user request)
+
+`ios-app/` is a Capacitor 9 app that shows the live site, plus native Sign in with Apple, haptics, status bar, splash
+and icon. It is built and uploaded to TestFlight by `.github/workflows/ios.yml` on a GitHub-hosted Mac, because the user
+has no Mac. Details and limits: [ios-app/README.md](../ios-app/README.md).
+
+- **Server:**
+  - `POST /auth/apple/native/start` and `/finish`. The state is bound to the web view by the existing `rounds_signin` cookie and stored as provider `apple-native`, so a web state cannot finish a native sign-in, or the other way round.
+  - Apple's code is exchanged with `client_id` set to the bundle ID and a client secret signed for it, with no redirect URI. Audience and nonce are checked.
+  - `/api/sign-in-options` gains `appleNative`. `APPLE_BUNDLE_ID` overrides the default `com.roundsdrinks.app`.
+  - `/privacy` and `/support` pages fill in their contact from `ROUNDS_SUPPORT_EMAIL`, with a fallback when it is unset. The footer links to both.
+- **Site in the app** (`window.Capacitor` present):
+  - The Apple button calls the native sheet; Google sign-in is left out.
+  - Apple Pay and Google Pay tiles are left out, so only Square's card form shows.
+  - Toasts trigger haptics.
+  - In a browser nothing changes.
+- **Tests:**
+  - `accounts`: native Apple sign-in; refusals for a missing binding, wrong audience, wrong nonce and a web state; the same Apple account reaching the same user; off when Apple is not set up; bundle ID setting.
+  - `legal-pages`: the two pages.
+  - Browser `ios-app.spec`, with the native bridge stood in: the in-app sign-in screen, native sign-in through to checkout without wallets, haptics, cancel, and a browser unchanged.
+  - Mutation checks went red: audience set to the Services ID; finish reading web states; the missing-state guard removed.
+- **Not verified:**
+  - Nothing has compiled on a Mac yet; the first workflow run is the first compile.
+  - Native sign-in against Apple for real; this needs the user's App ID grouped with the Sign in with Apple key.
+  - App Review acceptance (guideline 4.2).
+  - No APNs push. Apple Pay is not in the app.
+
 ## Remaining low/medium security findings (2026-12-10)
 
 From [THREAT_MODEL.md](THREAT_MODEL.md); each fix had a failing test first, then a mutation check (guard broken, test red, restored).
