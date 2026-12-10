@@ -217,7 +217,7 @@ const words = line => line.split(' ').map(w => '<span class="w">' + w + '</span>
 function buildHeads() {
   $('heads').innerHTML = beats.map((b, i) => {
     if (b.kind === 'card') return '<div class="head" id="h' + i + '"><div class="num ' + b.role + '-c"><span class="w">' + b.n + '</span></div><h1 style="font-size:150px"><span class="ln">' + words(b.title) + '</span></h1></div>';
-    if (b.kind === 'value') return '<div class="head" id="h' + i + '"><h1><span class="ln"><span class="' + b.role + '-c">' + words(b.lines[0]) + '</span>' + (b.lines[1] ? ' ' + words(b.lines[1]) : '') + '</span><span class="ln">' + words(b.lines[2]) + '</span></h1></div>';
+    if (b.kind === 'value') return '<div class="head" id="h' + i + '"><h1><span class="ln"><span class="' + b.role + '-c">' + words(b.lines[0]) + '</span>' + (b.lines[1] ? words(b.lines[1]) : '') + '</span><span class="ln">' + words(b.lines[2]) + '</span></h1></div>';
     return '<div class="head" id="h' + i + '"><h1>' + b.title.split('|').map(l => '<span class="ln">' + words(l) + '</span>').join('') + '</h1></div>';
   }).join('');
   // Hero size: as large as fits (at most 150 px for shots, 160 px for value cards), never under 120 px.
