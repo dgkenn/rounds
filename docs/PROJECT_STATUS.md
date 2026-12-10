@@ -2,6 +2,16 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Square webhooks and Apple Pay domain checked live (2026-12-10)
+
+The user registered the sandbox webhook subscription and the Apple Pay sandbox domain; both settings are on Render.
+
+- Square's subscription lists `https://roundsdrinks.onrender.com/api/webhooks/square`, enabled, with `payment.updated`, `refund.created`, `refund.updated`, `dispute.created`, `dispute.state.updated`.
+- Square's "test event" API, sent once for each of the 5 types: the live endpoint answered 200, so it accepted Square's real signature. Unsigned and wrongly signed posts get 403.
+- Square's test events come from Square's own sample location, so the server acknowledges them and records nothing (by design). Recording for our own payments is covered by `test/square-webhooks.test.mjs`.
+- `/.well-known/apple-developer-merchantid-domain-association` is served live: 200, text/plain, 9098 bytes (same as the Render setting).
+- **Not verified:** Apple's Verify button in the Square console (user), and Apple Pay paying in Safari on an iPhone or Mac (headless Chromium can't show Apple Pay).
+
 ## Logo holds on a full mug (2026-12-10)
 
 - The user picked the frame with a full mug as "the" logo. The beer now pours once at load and stays full: no draining, no overflow drip, no pop lines. The ring trace, the mug drop and the written word still play at load, and a letter still buzzes now and then (a deliberate neon touch). Test: `demo-mode.spec.mjs` checks the mug is full at 3 s and 8 s, when the old loop had drained it; it failed on the old logo.
