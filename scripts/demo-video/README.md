@@ -29,3 +29,20 @@ Smoother and slower than the GIF above, rendered one exact frame at a time at 30
 3. Encode:
    - MP4: `ffmpeg -framerate 30 -i out3/%05d.jpg -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart rounds-demo.mp4` (about 15 MB, 82 s).
    - GIF: `fps=15,scale=800:450`, `palettegen=max_colors=200:stats_mode=diff`, then `paletteuse=dither=none:diff_mode=rectangle` (about 22 MB, under Gmail's 25 MB limit).
+
+## Short value-proposition GIF (`scenes.mjs`)
+
+About 27 s of faceless 3D figures, made with Three.js and rendered frame by frame like the film.
+
+- **The old way:** the bar five deep and a stressed bartender with a declined, dropped card. A wait timer runs and a walked-out counter climbs.
+- **With Rounds:**
+  - Guests scan the QR code on the bar. A phone inset shows the viewfinder.
+  - They order and tip on the phone.
+  - Bartenders claim tipped orders, and the tips are counted.
+  - Pickup is scanned from the green screen.
+  - Guests order another round.
+- **End card:** the neon sign.
+
+Setup: in `<work-dir>`, run `npm i three@0.170.0` and copy the two Instrument Sans woff2 files there. Then run `node scripts/demo-video/scenes.mjs <work-dir> <logo-dir> [workers]`. It renders about 800 frames in about 10 minutes on 3 workers, using SwiftShader WebGL. Frames go to `<work-dir>/out/`. Encode them the same way as the film.
+
+The figures, counters and dollar amounts are an illustration, not measured results.
