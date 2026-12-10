@@ -1629,6 +1629,12 @@ export class RoundsService {
 
   pushKey() { return this.#push ? this.#vapidKeys().publicKey : null; }
 
+  // A deleted account's notification addresses (as guest and as manager, at every bar). Its orders stay as receipts.
+  forgetPerson(userId) {
+    requireCondition(typeof userId === 'string' && userId.length > 0, 422, 'invalid_person', 'Which account to forget is missing.');
+    return { pushSubscriptions: Number(this.#db.prepare('DELETE FROM push_subscriptions WHERE customer_id = ?').run(userId).changes) };
+  }
+
   // A guest subscribes for tab notices; a manager subscribes a phone for monitoring alerts (src/alerts.mjs).
   subscribePush(actor, request) {
     requireActor(actor, this.#staff, 'customer', 'manager');

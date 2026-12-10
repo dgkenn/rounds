@@ -541,6 +541,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           }
           if (action === 'delete') {
             await checked(() => identity.deleteAccount(signedIn, { password: body.password, confirm: body.confirm }));
+            service.forgetPerson(signedIn);
             res.setHeader('Set-Cookie', accountCookie('', null));
             return json(200, { data: { username: null, required: true } });
           }
@@ -752,6 +753,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           res.setHeader('Set-Cookie', binderCookie(binder));
           return json(200, { data: { state, nonce } });
         }
+        spend(`address:${address}:oauth`);
         const pending = identity.takeSignInState('apple-native', typeof body?.state === 'string' ? body.state : '', readCookie(req.headers.cookie, 'rounds_signin'));
         if (!pending) { res.setHeader('Set-Cookie', binderCookie('')); throw fail(400, 'SIGN_IN_EXPIRED', 'That sign-in took too long. Try again.'); }
         let claims;

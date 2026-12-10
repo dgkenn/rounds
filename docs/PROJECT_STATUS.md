@@ -23,6 +23,13 @@ has no Mac. Details and limits: [ios-app/README.md](../ios-app/README.md).
   - `legal-pages`: the two pages.
   - Browser `ios-app.spec`, with the native bridge stood in: the in-app sign-in screen, native sign-in through to checkout without wallets, haptics, cancel, and a browser unchanged.
   - Mutation checks went red: audience set to the Services ID; finish reading web states; the missing-state guard removed.
+- **Independent review** (a fresh agent; no account takeover, CSRF or state, nonce or binder bypass found). Fixed:
+  - The Swift plugin now keeps its controller, ignores answers from any other controller, and refuses a second sign-in while one is open.
+  - Native `/finish` is rate-limited like `/start`.
+  - Deleting an account now also deletes its push subscriptions (`forgetPerson`, test `account-deletion`; the mutation that kept manager rows went red).
+  - The privacy policy now says saved tab cards stay with tab records, and that Square's checkout form may send Square error reports.
+  - The workflow installs with `--ignore-scripts` and no longer cancels a running upload.
+  - Left for the user: a GitHub Environment with required reviewers for the signing secrets, and actions pinned to commit SHAs. The workflow cannot set either from here.
 - **Not verified:**
   - Nothing has compiled on a Mac yet; the first workflow run is the first compile.
   - Native sign-in against Apple for real; this needs the user's App ID grouped with the Sign in with Apple key.

@@ -13,9 +13,10 @@ on:
 permissions:
   contents: read
 
+# A newer push waits for the running build rather than cancelling it halfway through an upload.
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -35,7 +36,8 @@ jobs:
       - name: Install Capacitor and copy the app's settings into the Xcode project
         working-directory: ios-app
         run: |
-          npm ci --no-audit --no-fund
+          # No install scripts: nothing from npm runs on the machine that later holds the App Store Connect key.
+          npm ci --no-audit --no-fund --ignore-scripts
           npx cap sync ios
           xcodebuild -version
 

@@ -28,7 +28,10 @@ public class RoundsApplePlugin: CAPPlugin, CAPBridgedPlugin, ASAuthorizationCont
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "authorize", returnType: CAPPluginReturnPromise)
     ]
+    // One sign-in at a time. The controller is kept until Apple answers: ASAuthorizationController does not keep itself
+    // alive, and answers from any other controller are ignored.
     private var pending: CAPPluginCall?
+    private var controller: ASAuthorizationController?
 
     @objc func authorize(_ call: CAPPluginCall) {
         guard let nonce = call.getString("nonce"), !nonce.isEmpty, nonce.count <= 128 else {
@@ -36,14 +39,18 @@ public class RoundsApplePlugin: CAPPlugin, CAPBridgedPlugin, ASAuthorizationCont
             return
         }
         DispatchQueue.main.async {
-            self.pending?.reject("Another sign-in started.", "canceled")
-            self.pending = call
+            if self.pending != nil {
+                call.reject("A sign-in is already open.", "busy")
+                return
+            }
             let request = ASAuthorizationAppleIDProvider().createRequest()
             request.requestedScopes = [.fullName, .email]
             request.nonce = nonce
             let controller = ASAuthorizationController(authorizationRequests: [request])
             controller.delegate = self
             controller.presentationContextProvider = self
+            self.pending = call
+            self.controller = controller
             controller.performRequests()
         }
     }
@@ -52,9 +59,15 @@ public class RoundsApplePlugin: CAPPlugin, CAPBridgedPlugin, ASAuthorizationCont
         bridge?.viewController?.view.window ?? ASPresentationAnchor()
     }
 
-    public func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
-        guard let call = pending else { return }
+    private func finish(_ controller: ASAuthorizationController) -> CAPPluginCall? {
+        guard controller === self.controller, let call = pending else { return nil }
         pending = nil
+        self.controller = nil
+        return call
+    }
+
+    public func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        guard let call = finish(controller) else { return }
         guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
               let codeData = credential.authorizationCode,
               let code = String(data: codeData, encoding: .utf8) else {
@@ -69,8 +82,7 @@ public class RoundsApplePlugin: CAPPlugin, CAPBridgedPlugin, ASAuthorizationCont
     }
 
     public func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        guard let call = pending else { return }
-        pending = nil
+        guard let call = finish(controller) else { return }
         let canceled = (error as? ASAuthorizationError)?.code == .canceled
         call.reject(canceled ? "The sign-in was canceled." : "Sign in with Apple did not finish.", canceled ? "canceled" : "failed")
     }
