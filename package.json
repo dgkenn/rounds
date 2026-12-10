@@ -13,6 +13,7 @@
     "test": "node --test --test-concurrency=1 test/*.test.mjs",
     "test:simulation": "node --test test/simulation.test.mjs",
     "test:browser": "playwright test",
+    "load": "node scripts/load/run.mjs",
     "square:setup": "node src/square-setup.mjs",
     "square:check": "node --env-file-if-exists=.env src/square-check.mjs",
     "square:smoke": "node --env-file=.env src/square-smoke.mjs",
