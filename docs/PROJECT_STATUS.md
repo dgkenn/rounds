@@ -36,6 +36,37 @@ The user registered the sandbox webhook subscription and the Apple Pay sandbox d
 - **Apple Pay domain file.** Set `APPLE_PAY_DOMAIN_ASSOCIATION` to the file from Square's Developer Console; it is served at `/.well-known/apple-developer-merchantid-domain-association`. Test in `test/http.test.mjs`.
 - **Apple sign-in is on** on the hosted app, with a new key set directly from the uploaded `.p8` (never printed). The sign-in button redirects to Apple with the right Services ID and return URL. **Not verified:** a completed Apple sign-in with a real Apple ID.
 - **Not verified:** Apple Pay and saved cards in a real browser against Square (needs the sandbox domain registered), live cards.
+## Load-test fixes: smaller polled screens and more pickup words (2026-12-10)
+
+Fixes for bottlenecks 1–4 in [LOAD_TEST.md](LOAD_TEST.md#after-the-fixes-for-bottlenecks-14-2026-12-10), with before/after numbers there.
+
+- **Staff order list** is now tonight's orders: open ones, any whose payment is still requested, unknown or `void_failed` (at any
+  age, so unknown outcomes stay visible), and those changed in the last 18 hours. Lines load in one query. Guests still see all their own.
+  - **Behaviour change:** bartenders and managers no longer receive older served/cancelled orders on every poll. Managers get them
+    with "Show older orders" in Orders & refunds (`GET /api/order-history[/<before>]`, manager-only, 50 a page; mirrored in
+    `demo/browser-api.mjs`). A refund started on this device and not yet answered loads its order by id, so "Retry refund" reuses
+    the original key after the order leaves tonight's list.
+- **Dashboard** sends every unsynced POS record plus the newest 100 synced ones (was every record ever). Metrics and reconciliation
+  are unchanged; the reconciliation was not cached or narrowed (its clock-dependent findings make a write-keyed cache unsafe). It is
+  the remaining per-poll cost on a long history (≈ 110–165 ms at 2000 orders).
+- **Menu** answers with an ETag and 304; the app sends `If-None-Match` and reuses its copy. Staff-only settings still go only to
+  staff who may act. Friday menu traffic: 279 MB → 16 MB.
+- **Pickup words** 40 → 143 (original forty first). The `todo` tests for security findings 7 and 8 now pass, but neither finding is
+  closed: enough accounts or demo patrons can still take every word. Left as `todo`.
+- Service worker cache `rounds-shell-v22`.
+- **Tests:** `test/load-fixes.test.mjs` (8: staff list contents and window, batched lines equal `getOrder`, history paging and
+  roles, outbox slice, menu ETag/304 per audience, demo history route, word pool, 143 rounds open at once then 503);
+  `test/browser/order-history.spec.mjs` (2: older orders and a refund from them, menu 304 while polling; lost refund answer retried
+  with its key after its order ages out).
+- **Mutation checks:** dropping the unresolved-payment clause, or the 18-hour window, fails the list test (window also the history
+  test); returning the whole outbox fails the dashboard test; removing `conditional: true` from the menu poll, or the refund-order
+  load, fails the matching browser test.
+- **Runs:** `npm test` 274 tests, 271 pass, 2 todo, 1 fail: the existing Apple `.p8` settings test in `test/accounts.test.mjs`,
+  which fails about half the time on the unchanged base too (random key text); not touched here. Browser suite 68 / 68 pass.
+  Load runs: Friday (local auth) and a 5-minute soak, 14 / 14 money checks each, before and after.
+- **Not verified / not done:** the committed load harness fails in accounts mode (staff emails must be confirmed) and in `history`
+  (per-guest hold limit), and does not send `If-None-Match`; numbers came from a scratch copy (see LOAD_TEST.md). The 30-minute soak
+  and accounts-on runs were not repeated. No hosted (Render) measurement.
 
 ## Demo no longer bounces to sign-in; tabs ask the guest for room (2026-12-10)
 

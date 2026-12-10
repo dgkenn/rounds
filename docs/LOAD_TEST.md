@@ -220,6 +220,9 @@ red, and the untouched copy passed.
 
 ## Bottlenecks, with evidence
 
+*Status: items 1–4 were addressed on 2026-12-10 (item 2 only in part: the response, not the reconciliation); see
+[After the fixes](#after-the-fixes-for-bottlenecks-14-2026-12-10). Line numbers below are from before that change.*
+
 No money or concurrency bug was found. The server was never CPU-bound here (≤ 28% of one core at 27 requests a second). What limits it
 is how much the polled screens read and send, which grows with the night.
 
@@ -257,6 +260,95 @@ is how much the polled screens read and send, which grows with the night.
    decision before a busy launch night.
 7. **Rate limit:** 600 requests a minute per session is about 9× what a polling device uses (≈ 50–70 a minute); it stopped a stuck phone
    within 0.3 s and affected nobody else. No change needed.
+
+## After the fixes for bottlenecks 1–4 (2026-12-10)
+
+What changed (commit "Keep the polled screens small on a busy night…"):
+
+1. **Staff order list** (`listOrders`): open orders, any order whose payment is still requested, unknown or `void_failed` (whatever
+   its age, so an unknown outcome never drops off the bartender's or manager's screen), and every order changed in the last 18 hours
+   (the same window as `listTabs`). The lines of all listed orders come from one query. Guests still get all of their own orders.
+   Older orders: `GET /api/order-history[/<before>]` (managers only, newest first, 50 a page), shown by "Show older orders" in
+   Orders & refunds. A refund this device started (kept in IndexedDB until its answer is known) loads its order on its own, so
+   "Retry refund" with the original key still works after the order leaves tonight's list.
+2. **Dashboard**: `outbox` lists every unsynced POS record plus the newest 100 synced ones (oldest first, as before). Metrics,
+   events (already 200) and reconciliation are unchanged. The reconciliation itself was **not** made cheaper or cached: it reads the
+   venue's whole history and the simulator's records, and some findings depend on the clock (overdue close-outs, tab holds past
+   expiry), so a cache keyed on writes alone could change a result. Profile at 1000 orders: about 58 ms a call, two thirds in the
+   comparison (a sixth in `simulator.effects`), a third in loading the accounting rows.
+3. **Menu**: `/api/menu` sends an `ETag` (hash of the exact body, so guest and staff bodies have different tags) and answers 304 with
+   no body to a matching `If-None-Match`. `Cache-Control: no-store` stays; the app keeps its own copy and sends the tag itself.
+   Staff-only settings are still sent only when `identity.canAct` allows (unchanged code path; the tag is computed from what is sent).
+4. **Pickup words**: 40 → 143 (the first forty unchanged), each 4–7 letters, no colour names, chosen so no two rhyme or share an
+   opening syllable (`pickupWords` in `src/domain.mjs`).
+
+### How these numbers were taken (read this before comparing)
+
+The committed harness no longer runs as documented against this branch's base: `--auth=accounts` stops at "grant manager failed:
+409 EMAIL_NOT_VERIFIED" (staff granted by email now need a confirmed email), and `history` stops after 10 rounds on the per-guest
+card-hold limit (10 an hour). It also never sends `If-None-Match`. So both "before" and "after" below were measured with a scratch
+copy of `scripts/load/` (not committed) with three changes: the server comes from a given tree, `history` uses a fresh guest every 9
+rounds, and (after only, `LOAD_CONDITIONAL=1`) GET requests carry the last ETag as `public/app.js` now does. Runs use
+`--auth=local` (no sign-ups, 4 bartender devices on 2 staff ids), so they are not comparable with the accounts-on tables above; compare
+before with after only. Same machine as above, one run each; a few seconds of unit tests overlapped the first minutes of the "before" history and Friday runs. Before = `origin/main-h84f36` (e9b368b).
+**Harness follow-up for the owner of `scripts/load/`:** verify staff emails (or use invite links) in accounts mode, rotate history
+guests under the hold limit, and send `If-None-Match` on the menu poll.
+
+### Busy Friday (`friday --auth=local`, 200 guests, 4 bartenders, 10 min)
+
+| | Before | After |
+|---|---|---|
+| Requests (rate) | 13,992 (25.9/s) | 13,652 (23.3/s) |
+| All routes p50 / p95 / p99 ms | 4.2 / 68.7 / 116.8 | 4.2 / **52.8 / 81.4** |
+| GET /api/menu p50 / p95 ms, avg size | 3.8 / 65.9, 80.8 KB | 3.8 / 52.1, **4.9 KB** |
+| GET /api/orders p50 / p95 ms, avg size | 4.5 / 75.4, 48.4 KB | 4.3 / 57.6, 61 KB |
+| GET /api/orders, last minute: p95, avg size | 138 ms, 280 KB | 77 ms, 270 KB |
+| GET /api/dashboard p50 / p95 ms, avg size | 40.8 / 80.4, 138.7 KB | 34.9 / 56.3, **58.9 KB** |
+| GET /api/dashboard size, last minute | 218 KB | 67 KB |
+| Bytes sent, all routes / menu only | 515 MB / 279 MB | **280 MB / 16 MB** |
+| Server RSS peak; CPU median; event-loop p99 (worst sample); longest stall | 312 MB; 7.9%; 38.5 ms; 143 ms | 278 MB; 5.9%; 12.7 ms; 112 ms |
+| Pickup words used; 503 `intake_capacity` | 38 of 40; 0 | 34 of 143; 0 |
+| Money checks | 14 / 14 pass | 14 / 14 pass |
+
+Outcomes differ a little run to run (timing is not seeded): before 335 rounds placed, 317 served, 29 tabs; after 365 placed, 338
+served, 27 tabs. The staff order list does not shrink within one night (every order of the night is within 18 hours), so its size
+still grows to ~270 KB by last call; what fell is the time to build it (one line query) and everything else on the event loop.
+
+### Soak, shortened (`soak --minutes=5 --auth=local`, 30 guests)
+
+| | Before | After |
+|---|---|---|
+| All routes p50 / p95 / p99 ms | 6.3 / 23.7 / 36.7 | 6.2 / 20.6 / 26.9 |
+| GET /api/menu avg size | 80.9 KB | 2.7 KB |
+| GET /api/dashboard p50 / p95 ms | 11.3 / 25.1 | 9.1 / 15.4 |
+| Bytes sent, all routes | 114 MB | 26 MB |
+| RSS start → end (peak) | 87 → 100 MB (104) | 87 → 99 MB (121) |
+| Money checks | 14 / 14 | 14 / 14 |
+
+Five minutes says nothing about RSS levelling off over a night; the 30-minute soak was not re-run.
+
+### History growth (`history --steps=250,1000,2000`)
+
+Through the API, as before (all orders made within minutes, so all are "tonight"):
+
+| Orders | GET /api/orders p50 / p95 ms, size: before → after | GET /api/dashboard p50 / p95 ms, size: before → after |
+|---:|---|---|
+| 250 | 12.2 / 19.9, 261 KB → 6.2 / 8.3, 261 KB | 20.8 / 27.3, 168 KB → 17.3 / 29.0, 65 KB |
+| 1000 | 40.1 / 68.7, 1058 KB → 23.7 / 37.5, 1058 KB | 73.3 / 111.1, 554 KB → 64.1 / 87.4, 65 KB |
+| 2000 | 74.8 / 119.2, 2116 KB → 60.5 / 71.7, 2116 KB | 141.1 / 189.6, 1068 KB → 147.7 / 185.6, 66 KB |
+
+Older nights (what the 18-hour window is for), measured in-process on `RoundsService` (scratch script, 20 calls each): 2000 served
+orders moved 20 hours into the past, then 30 orders tonight (10 still waiting):
+
+| | Before | After |
+|---|---|---|
+| `listOrders(bartender)` p50, size | 60.6 ms, 2229 KB | **1.0 ms, 32 KB** |
+| `dashboard(manager)` p50 (min), size | 140 ms (111), 1082 KB | 165 ms (110), **80 KB** |
+
+**What is left:** the dashboard's reconciliation still grows with all orders ever (≈ 110–165 ms at 2000 orders, synchronous). A
+manager polling every 3.5 s on a venue with months of history will still block the event loop for that long each time. Options for
+a later change: reconcile on a timer or after writes and serve the stored result with its time, and scope the per-poll view to the
+business date with an all-time check on demand.
 
 ## Limits of this test
 
