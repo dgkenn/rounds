@@ -88,6 +88,17 @@ test('the sign lights letter by letter: a random letter of the logo buzzes every
   expect(flickered.length).toBeGreaterThan(0);
 });
 
+test('the sign settles on a full mug: the beer pours once and never drains, overflows or drips', async ({ page }) => {
+  await page.goto(`${address}/?venue=small-victories`);
+  await expect(page.locator('.logo .logo-spill, .logo .logo-drop, .logo .logo-pop')).toHaveCount(0);
+  // The old loop drained the mug from about 6 s and left it empty at 8 s; now it stays full.
+  for (const at of [3000, 8000]) {
+    await page.waitForTimeout(at === 3000 ? 3000 : 5000);
+    const fill = await page.locator('.logo .logo-beer').evaluate(node => new DOMMatrix(getComputedStyle(node).transform).d);
+    expect(fill).toBeCloseTo(1, 2);
+  }
+});
+
 // The server forgets demo sessions on every deploy, restart and sleep. A browser holding an old demo token must open a fresh
 // demo session, not bounce to the sign-in screen (it used to loop there: each "Try demo mode" reused the dead token).
 test('a demo token the server has forgotten opens a fresh demo session instead of bouncing to sign-in', async ({ page }) => {

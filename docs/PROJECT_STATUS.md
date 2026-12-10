@@ -2,6 +2,10 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Logo holds on a full mug (2026-12-10)
+
+- The user picked the frame with a full mug as "the" logo. The beer now pours once at load and stays full: no draining, no overflow drip, no pop lines. The ring trace, the mug drop and the written word still play at load, and a letter still buzzes now and then (a deliberate neon touch). Test: `demo-mode.spec.mjs` checks the mug is full at 3 s and 8 s, when the old loop had drained it; it failed on the old logo.
+
 ## Saved cards on tabs, Apple Pay domain file, Apple sign-in on (2026-12-10)
 
 - **Saved card adds room by itself** (option A of `docs/superpowers/specs/2026-12-10-tab-strategy-design.md`, approved by the user). The guest can tick "Save this card for this tab" (never pre-ticked; hidden for Apple Pay and Google Pay, which Square can't save). When the bartender's drink doesn't fit, Rounds places a bigger hold on the saved card without the guest and pours once Square confirms it. A decline falls back to asking the guest; an unknown result stays blocked (`room_pending`) and retries with the same key. The card is disabled when the tab ends or the guest taps **Remove saved card**. T1 is unchanged: no drink goes on outside a confirmed hold at a 25% tip.
