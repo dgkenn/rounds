@@ -14,7 +14,7 @@
 | 8 | Out-of-order webhook | Do not regress verified state; reconcile | Planned |
 | 9 | Two bartenders claim simultaneously | Exactly one owner/capture; losers conflict | Covered: competing claim and cancel race |
 | 10 | Bartender disconnects after claim | Confirmed work visible; stale actions rejected | Partial: persistence/version tests; offline device absent |
-| 11 | Bartender app crashes with active orders | Server remains authoritative; recover queue | Partial: backend restart payment recovery; client crash absent |
+| 11 | Bartender app crashes with active orders | Server remains authoritative; recover queue | Partial: backend restart payment recovery, and `test/crash.test.mjs` SIGKILLs the real server mid-payment and restarts it; client crash absent |
 | 12 | Device restarts offline | Read-only snapshot; block mutations | Partial: browser test reloads offline from the service-worker shell and disables checkout; staff mutation paths share the same guard but are not separately exercised |
 | 13 | Stale device serves transferred order | Reject by owner/version | Covered: stale owner/version serve test |
 | 14 | POS creates order, response lost | Lookup/retry stable key; one effective sale | Covered: simulator lost response/restart |
@@ -29,7 +29,7 @@
 | 23 | Merchant payout fails/returned | Settlement exception visible; no “paid” claim | Planned: settlement unverified |
 | 24 | Kitchen ticket acknowledgment lost | Reconcile before another ticket | Deferred: food module absent |
 | 25 | Duplicate kitchen production instruction | Single routing authority | Deferred: no kitchen routing |
-| 26 | Restore database backup | Restore app/provider consistency and replay safely | Planned: no backup/restore test |
+| 26 | Restore database backup | Restore app/provider consistency and replay safely | Partial (local): `test/restore-drill.test.mjs` and a manual drill restore every replicated database from a `file://` Litestream replica, check integrity and money, and start the app on the copy; not run against R2 |
 | 27 | Rolling deploy during active orders | Compatible migration; no event/order loss | Planned: no deployment certification |
 | 28 | Customer browser closes after authorization | Server order persists; recover receipt | Covered (local): browser reload after authorization restores the order, QR and status from the server |
 | 29 | Emergency shutdown with paid unfulfilled orders | Pause intake; preserve/resolve orders | Partial: pause controls; emergency workflow test needed |
