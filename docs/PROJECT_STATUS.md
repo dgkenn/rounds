@@ -2,6 +2,19 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Hosted settings fixed and checked live (2026-12-10)
+
+- **The cause of the failed deploys.** The Google, Apple and Litestream settings had first been added to a separate Render static site, not the app's web service. Once they were moved to the web service, its deploys failed for two reasons:
+  - R2 refused Litestream with a 401: the secret was the token value, and the Access Key ID came from a different token. They were replaced with the token's own ID and secret, which were checked against the bucket first (200), and the old values were kept privately.
+  - The server stopped on the Apple key: the .p8's lines had landed in the four Apple settings.
+- **Code change (fbae6b6).** A malformed Apple setup now turns Apple sign-in off with a warning that names the setting, never its value. A pasted .p8 is accepted with or without its BEGIN/END lines, and with newlines as spaces or `\n`. There is a new test in `test/accounts.test.mjs`.
+- **Live checks:**
+  - Google sign-in is on and redirects to `https://roundsdrinks.onrender.com/auth/google/callback` with PKCE.
+  - Apple is off until a new key is entered (the old key's first line was exposed in a debugging session; replace it).
+  - Litestream replicates to R2. Durability: an account created, then a fresh deploy (new disk) restored from R2, and the account signed in (200). The test account was then deleted.
+  - Two emulated iPhones on the live demo, script `.claude/skills/rounds-dev/scripts/live-demo-check.mjs`. The guest opens a tab and gets its QR, the bartender's demo scan finds a tab, a Vodka soda is rung on, the guest tips 20%, and the tab closes at $14.88 ($11.00 + $0.69 tax + $2.20 tip + $0.99 fee). No page errors.
+- **Not verified:** real Apple sign-in, a Google sign-in completed with a real account, real Square webhooks, email delivery.
+
 ## Security review fixes and email accounts (2026-12-10)
 
 An independent security review (plan item 8) wrote `docs/THREAT_MODEL.md`, `test/tenant-isolation.test.mjs` and `test/rate-limits.test.mjs`. Each finding was a failing test marked todo; fixed findings now run as normal tests.
