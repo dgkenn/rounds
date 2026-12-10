@@ -30,7 +30,8 @@ From [THREAT_MODEL.md](THREAT_MODEL.md); each fix had a failing test first, then
 - **17, sign-up enumeration (open, product decision).** While new password accounts work at once, a sign-up then sign-in probe
   reveals existing emails whatever sign-up answers, so a uniform answer plus a "you already have an account" email would not close
   it. Closing it means holding new password accounts until their email link is clicked. Left as is.
-- **Tests (Linux cloud container, Node 24.23.0, container Chromium):** `npm test` 291 tests, 291 pass, 0 fail, 0 todo. Browser suite
+- **Tests (Linux cloud container, Node 24.23.0, container Chromium), after rebasing on the Square-connect work:** `npm test` 300
+  tests, 300 pass, 0 fail, 0 todo (the revocation webhook test in `square-connect.test.mjs` also moved to `hosted-fetch.mjs`). Browser suite
   72 of 72 pass.
 - **Not verified:** anything on Render (cookie move-over in a real browser on the hosted site, Render's `X-Forwarded-For`, Render
   health checks with a path set), Safari/Firefox handling of the policy header.
