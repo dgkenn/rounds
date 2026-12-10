@@ -31,3 +31,18 @@ test('business date rejects invalid venue settings', () => {
   assert.throws(() => nextDate('2026-13-01'), RangeError);
   assert.throws(() => fromToastDate('2026128'), RangeError);
 });
+
+test('nextLocalHour finds the next wall-clock hour, and on a spring-forward night a skipped hour becomes the first instant after it', async () => {
+  const { nextLocalHour } = await import('../src/bridge/business-date.mjs');
+  const ny = 'America/New_York';
+  // An ordinary night: 21:00 EST on 2027-01-15 → 02:00 EST on the 16th.
+  assert.equal(new Date(nextLocalHour(Date.parse('2027-01-16T02:00:00Z'), ny, 2)).toISOString(), '2027-01-16T07:00:00.000Z');
+  // 2027-03-14: 02:00 does not exist in New York (01:59 EST → 03:00 EDT). Last call is 03:00 EDT, five hours away, not 28.
+  assert.equal(new Date(nextLocalHour(Date.parse('2027-03-14T02:00:00Z'), ny, 2)).toISOString(), '2027-03-14T07:00:00.000Z');
+  // Fall back, 2027-11-07: 01:00 happens twice; the first one counts.
+  assert.equal(new Date(nextLocalHour(Date.parse('2027-11-07T03:00:00Z'), ny, 1)).toISOString(), '2027-11-07T05:00:00.000Z');
+  // Strictly after: at exactly 02:00 the next one is tomorrow's.
+  assert.equal(new Date(nextLocalHour(Date.parse('2027-01-16T07:00:00Z'), ny, 2)).toISOString(), '2027-01-17T07:00:00.000Z');
+  // Half-hour zone.
+  assert.equal(new Date(nextLocalHour(Date.parse('2027-01-15T12:00:00Z'), 'Asia/Kolkata', 2)).toISOString(), '2027-01-15T20:30:00.000Z');
+});

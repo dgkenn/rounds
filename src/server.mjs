@@ -3,6 +3,7 @@ import { mkdir, readFile, rm } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
+import { demoPatron } from './demo-patron.mjs';
 import { RoundsService, guestConfig, venues } from './domain.mjs';
 import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
@@ -406,6 +407,13 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const entered = tst.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
             mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
           return json(200, { data: { entered: true, checkGuid: entered.guid } });
+        }
+        // Demo mode only: a sample guest with a paid round, for the bartender's demo scan. Never reaches the real service.
+        if (req.method === 'POST' && path === '/api/demo/patron') {
+          await bodyOf(req);
+          if (!demoWorking) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
+          return json(201, { data: await demoPatron(demoWorld.service, actor.venueId) });
         }
         if (req.method === 'GET' && path === '/api/push/key') return json(200, { data: { publicKey: svc.pushKey() } });
         if (req.method === 'POST' && path === '/api/push/subscribe') return json(200, { data: svc.subscribePush(actor, await bodyOf(req)) });

@@ -24,6 +24,10 @@ const drink = (itemId = 'common0') => ({ itemId, idempotencyKey: randomUUID(), e
 // common0 is $11.00. At the 25% cap: 1 drink 1543, 4 drinks 5874, 5 drinks 7318 (tax 6.25%, fee 99).
 const capped = (subtotal) => subtotal + centsAtRate(subtotal, 625) + centsAtRate(subtotal, 2500) + 99;
 
+// Tabs are refused for a few hours after last call (02:00 by default), so tests that open one at the real time put last call
+// twelve hours away. Tests about last call itself set their own clock.
+const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
+
 function setup(t, options = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'rounds-tabs-'));
   const paths = { dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite') };
@@ -37,7 +41,9 @@ function setup(t, options = {}) {
     for (const instance of instances) instance.close();
     rmSync(folder, { recursive: true, force: true });
   });
-  return { service: start(), start, paths };
+  const service = start();
+  service.updateConfig(manager, { tabCloseHour: farLastCall() });
+  return { service, start, paths };
 }
 
 const simPayment = (service, providerId) => service.simulator.payments(venueId).find((payment) => payment.id === providerId);
@@ -309,7 +315,8 @@ test('bar close sends one closing notice, then the tab auto-closes at the guest 
   const sent = [];
   const fetchImpl = async (url, init) => { sent.push({ url, init }); return { status: 201 }; };
   const { service } = setup(t, { push: { fetchImpl, subject: 'https://rounds.example' } });
-  await service.updateConfig(manager, { timeZone: 'America/New_York', tabCloseHour: 2, tabGraceMinutes: 30 });
+  const lastCall = farLastCall();
+  await service.updateConfig(manager, { timeZone: 'America/New_York', tabCloseHour: lastCall, tabGraceMinutes: 30 });
   const ua = createECDH('prime256v1');
   ua.generateKeys();
   const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: ua.getPublicKey().toString('base64url'), auth: Buffer.alloc(16, 7).toString('base64url') } };
@@ -320,7 +327,7 @@ test('bar close sends one closing notice, then the tab auto-closes at the guest 
   service.addTabLine(bartender, first.id, drink());
   service.addTabLine(bartender, second.id, drink());
   service.requestTabClose(guest, first.id, { tipBps: 1500 });
-  const noticeAt = nextLocalHour(first.openedAt, 'America/New_York', 2);
+  const noticeAt = nextLocalHour(first.openedAt, 'America/New_York', lastCall);
   assert.equal(first.noticeAt, noticeAt);
   assert.equal(first.autoCloseAt, noticeAt + 30 * 60000);
   const now = Date.now;
@@ -434,4 +441,56 @@ test('Web Push: payloads decrypt for the subscriber, VAPID tokens verify, and on
   let called = false;
   assert.equal(await sendWebPush({ endpoint: 'https://127.0.0.1/x', ...keys }, {}, { keys: vapid, subject: 'https://rounds.example', fetchImpl: async () => { called = true; } }), 0);
   assert.equal(called, false);
+});
+
+test('no new tab opens in the hours right after last call, so a tab never runs into the next night', async (t) => {
+  const { service } = setup(t);
+  await service.updateConfig(manager, { timeZone: 'America/New_York', tabCloseHour: 2 });
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  // 02:15 EST, a quarter hour after last call: refused, and nothing is held.
+  Date.now = () => Date.parse('2027-01-16T07:15:00Z');
+  await assert.rejects(service.openTab(guest, open()), code('tabs_closed_tonight'));
+  assert.equal(service.simulator.payments(venueId).length, 0);
+  // 21:00 the next evening: fine, and last call is five hours away.
+  Date.now = () => Date.parse('2027-01-17T02:00:00Z');
+  const tab = await service.openTab(guest, open());
+  assert.equal(tab.noticeAt, Date.parse('2027-01-17T07:00:00Z'));
+});
+
+test('reconciliation checks every tab hold at the provider: a replaced hold that was captured, or a live hold voided, is an error', async (t) => {
+  const { service, paths } = setup(t);
+  const tab = await service.openTab(guest, open());
+  await service.raiseTabHold(guest, tab.id, { amount: 10000, idempotencyKey: randomUUID() });
+  const [replaced, live] = holdOf(paths, tab.id);
+  assert.equal(simPayment(service, replaced.provider_id).state, 'voided');
+  assert.deepEqual(errors(service), []);
+  const tamper = (sql, id) => { const db = new DatabaseSync(paths.providerPath); try { db.prepare(sql).run(id); } finally { db.close(); } };
+  // Charged outside Rounds on a hold Rounds released.
+  tamper(`UPDATE payments SET state = 'captured', captured = amount WHERE id = ?`, replaced.provider_id);
+  assert.deepEqual(errors(service).map((finding) => [finding.code, finding.tabId]), [['tab_hold_captured', tab.id]]);
+  // The hold behind an open tab is gone: drinks would be handed over with nothing held.
+  tamper(`UPDATE payments SET state = 'voided' WHERE id = ?`, live.provider_id);
+  assert.deepEqual(errors(service).map((finding) => finding.code).sort(), ['tab_hold_captured', 'tab_hold_state_mismatch']);
+  assert.ok(errors(service).every((finding) => finding.tabId === tab.id && !finding.orderId));
+});
+
+test('a push service that never answers does not hold up the tab worker', async (t) => {
+  const hung = () => new Promise(() => {});
+  const { service } = setup(t, { push: { fetchImpl: hung, subject: 'https://rounds.example' } });
+  const lastCall = farLastCall();
+  service.updateConfig(manager, { timeZone: 'America/New_York', tabCloseHour: lastCall, tabGraceMinutes: 30 });
+  for (let index = 0; index < 5; index += 1) {
+    const ua = createECDH('prime256v1');
+    ua.generateKeys();
+    service.subscribePush(guest, { endpoint: `https://fcm.googleapis.com/fcm/send/${index}`, keys: { p256dh: ua.getPublicKey().toString('base64url'), auth: Buffer.alloc(16, index).toString('base64url') } });
+  }
+  const tab = await service.openTab(guest, open());
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  Date.now = () => tab.noticeAt + 1000;
+  const started = now();
+  await service.tick();
+  assert.ok(now() - started < 6000, `tick took ${now() - started} ms`);
+  assert.equal(service.getTab(guest, tab.id).closingNotice, true);
 });

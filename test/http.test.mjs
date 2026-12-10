@@ -298,9 +298,14 @@ test('a superseded close-out revision cannot be rung into simulated Toast, guest
     assert.equal((await request('/api/session', null, { role: 'customer' }, { 'Content-Type': type })).status, 201, type);
 });
 
+// Tabs are refused for a few hours after last call (02:00 by default), so tests that open one at the real time put last call
+// twelve hours away. Tests about last call itself set their own clock.
+const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
+
 test('HTTP bar tab: open, ring drinks, tip, close; boundaries and the QR hold', async t => {
   const { request, session, url } = await setup(t);
   const guest = await session('customer'), stranger = await session('customer'), staff = await session('bartender', 'bartender-a'), manager = await session('manager');
+  assert.equal((await request('/api/config', manager.token, { tabCloseHour: farLastCall() })).status, 200);
   const opened = await request('/api/tabs', guest.token, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID() });
   assert.equal(opened.status, 201);
   let tab = opened.body.data;

@@ -5,10 +5,14 @@ import { join } from 'node:path';
 import { createApplication } from '../../src/server.mjs';
 
 // Bar tabs end to end: the guest opens a tab, the bartender rings drinks on face to face, the guest tips, the bartender closes.
+// Tabs are refused for a few hours after last call (02:00 by default), so tests that open one at the real time put last call
+// twelve hours away. Tests about last call itself set their own clock.
+const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
 let app, address, directory;
 test.beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'rounds-browser-tabs-'));
   app = await createApplication({ dataDir: directory, workerInterval: 1000 });
+  app.service.updateConfig({ venueId: 'small-victories', id: 'manager-a', role: 'manager' }, { tabCloseHour: farLastCall() });
   address = await app.listen(0);
 });
 test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
@@ -103,4 +107,33 @@ test('a guest who walks out is closed at 25%, and a manager sets the tab hold', 
   await expect(bar.getByText(/with the 25% auto-close tip because the guest left/)).toBeVisible();
   await bar.getByRole('button', { name: /^Close & charge/ }).click();
   await expect(bar.getByText(/^Tab closed: \$\d+\.\d\d captured\.$/)).toBeVisible();
+});
+
+test('a drink whose answer was lost is retried with the same key, so the tab gets one drink, not two', async ({ page }) => {
+  await app.service.openTab({ venueId: 'small-victories', id: 'guest-lost', role: 'customer' }, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: crypto.randomUUID() });
+  const bodies = [];
+  await page.route(/\/api\/tabs\/[^/]+\/drinks$/, async route => {
+    bodies.push(route.request().postDataJSON());
+    if (bodies.length === 1) {
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(200);
+      await committed.dispose();
+      await route.abort('failed');
+    } else await route.continue();
+  });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await page.getByRole('button', { name: /^Tabs/ }).click();
+  await page.getByRole('button', { name: /^Open tab/ }).click();
+  await page.getByLabel('I checked this guest’s ID and can serve them.').check();
+  await page.getByLabel('Find a drink to add').fill('vodka soda');
+  await page.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
+  await expect.poll(() => bodies.length).toBe(1);
+  // Back online, the bartender taps again.
+  await expect(page.getByRole('button', { name: 'Add Vodka soda to the tab' })).toBeEnabled({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
+  await expect.poll(() => bodies.length).toBe(2);
+  expect(bodies[1].idempotencyKey).toBe(bodies[0].idempotencyKey);
+  const [tab] = app.service.listTabs({ venueId: 'small-victories', id: 'manager-a', role: 'manager' });
+  expect(tab.lines.filter(line => !line.removed)).toHaveLength(1);
 });

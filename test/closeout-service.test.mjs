@@ -489,3 +489,17 @@ test('a close-out cannot be waived before it was ever checked against Toast', as
   assert.equal((await service.verifyCloseoutNow(manager, issued.id)).state, 'discrepancy');
   assert.equal(service.waiveCloseout(manager, issued.id, { revision: issued.revision, reason }).state, 'waived');
 });
+
+test('an open tab blocks issuing its night’s close-out until it is closed', async (t) => {
+  const { service } = setup(t);
+  await toastVenue(service);
+  const hour = (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
+  service.updateConfig(manager, { tabCloseHour: hour });
+  const opened = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID() });
+  const tab = service.getTab(manager, opened.id);
+  const draft = service.closeoutDraft(manager, tab.businessDate);
+  assert.deepEqual(draft.blockers.map((blocker) => [blocker.tabId, blocker.reason]), [[tab.id, 'tab_open']]);
+  assert.throws(() => service.issueCloseout(manager, tab.businessDate), code('closeout_blocked'));
+  await service.closeTab(bartender, tab.id, { version: tab.version, defaultTip: true });
+  assert.equal(service.issueCloseout(manager, tab.businessDate).sheet.blockers.length, 0);
+});

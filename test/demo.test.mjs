@@ -111,3 +111,25 @@ test('demo data starts fresh at every restart; real accounts are kept', async (t
   assert.deepEqual((await second.call('/api/orders', { token: bar })).body.data, []);
   assert.equal((await second.call('/api/login', { body: { username: 'kept@example.com', password: 'guest password 9' } })).status, 200);
 });
+
+test('a demo bartender can conjure a sample patron to scan; a guest cannot, and outside demo the route does not exist', async (t) => {
+  const { call, demoSession, ownerCookie } = await setup(t);
+  const bartender = await demoSession('bartender', 'bartender-a');
+  const made = await call('/api/demo/patron', { token: bartender, body: {} });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.ok(made.body.data.claimToken && made.body.data.firstName);
+  const waiting = (await call('/api/orders', { token: bartender })).body.data.find((entry) => entry.id === made.body.data.id);
+  assert.equal(waiting.payment.state, 'authorization_confirmed');
+  const claimed = await call(`/api/orders/${waiting.id}/claim`, { token: bartender, body: { version: waiting.version, eligible: true, claimToken: made.body.data.claimToken } });
+  assert.equal(claimed.status, 200, JSON.stringify(claimed.body));
+  assert.equal((await call('/api/demo/patron', { token: await demoSession('customer'), body: {} })).status, 403);
+  // Real accounts never reach it, and the real world has no orders from it.
+  const realManager = (await call('/api/session', { cookie: ownerCookie, body: { role: 'manager' } })).body.data.token;
+  assert.equal((await call('/api/demo/patron', { cookie: ownerCookie, token: realManager, body: {} })).status, 404);
+  assert.deepEqual((await call('/api/orders', { cookie: ownerCookie, token: realManager })).body.data, []);
+});
+
+test('outside demo mode there is no sample-patron route', async (t) => {
+  const { call } = await setup(t, { demo: false });
+  assert.notEqual((await call('/api/demo/patron', { body: {} })).status, 201);
+});

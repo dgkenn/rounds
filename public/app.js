@@ -515,6 +515,9 @@ function pickBar(id) {
   remember('venue', state.rememberBar ? id : null);
   savePreference('venue', id);
   state.pickBar = false;
+  // Next the guest says how they're drinking tonight: rounds in the app, or a tab at the bar.
+  state.chooseStart = true;
+  state.customerView = 'menu';
   if (state.account || !state.options?.required) loadWorkspace(); else start({ picked: true });
 }
 
@@ -562,8 +565,9 @@ function demoLabels(on) {
 
 function enterDemo() {
   workspaceVersion += 1;
+  const first = !demoStored();
   try { sessionStorage.setItem('rounds:demo', 'on'); } catch { /* Lasts until reload. */ }
-  Object.assign(state, { demo: true, signIn: false, pickBar: false, accountPage: false, signInError: '', venueId: 'small-victories', directory: [], staffAdmin: null, inviteLink: null,
+  Object.assign(state, { demo: true, chooseStart: first, customerView: 'menu', signIn: false, pickBar: false, accountPage: false, signInError: '', venueId: 'small-victories', directory: [], staffAdmin: null, inviteLink: null,
     realPayOptions: state.realPayOptions ?? state.payOptions, payOptions: { provider: 'simulator', methods: ['simulated'] } });
   demoLabels(true);
   loadWorkspace();
@@ -670,7 +674,28 @@ function subnav(actions, name) {
   return `<nav aria-label="${name}" class="subnav">${actions.map(([label, action, value, active]) => option(label, action, value, { className: `subnav-button${active ? ' selected' : ''}`, pressed: active })).join('')}</nav>`;
 }
 
+// Right after picking a bar: order rounds in the app, or start a tab and order face to face. Skipped when the bar runs
+// no tabs, or the guest already has a tab or a round going.
+const showStartChoice = () => state.chooseStart && tabsOn() && !liveTab() && !state.basket.items.length
+  && !state.orders.some(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
+
+function startChoice() {
+  const bar = state.bars.find(entry => entry.id === state.venueId);
+  const place = bar ? bar.name : 'Small Victories';
+  const hold = state.config?.tabHold ?? 6000;
+  const card = (action, value, title, lead, points) => option(`<span class="start-title">${title}</span><span class="start-lead">${lead}</span><span class="start-points">${points.map(point => `<span>${point}</span>`).join('')}</span>`, action, value, { className: 'start-option' });
+  return `<section class="start-choice" aria-labelledby="start-title">
+    <p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)}</p>
+    <h1 id="start-title">How are you drinking tonight?</h1>
+    <div class="start-options">
+      ${card('start-with', 'menu', 'Order rounds in the app', 'Pick drinks, pay on your phone, skip the wait at the bar.', ['Show your code, grab your round'])}
+      ${card('start-with', 'tab', 'Start a tab', 'Order face to face. The bartender rings drinks onto your tab.', [`${money(hold)} hold on your card`, 'Pay only for what you drink'])}
+    </div>
+  </section>`;
+}
+
 function customerWorkspace() {
+  if (showStartChoice()) return startChoice();
   if (state.customerView === 'checkout') return checkoutPage();
   if (state.customerView === 'tab') return `<h1 class="sr-only">Your tab</h1>${customerLinks()}${customerTab()}`;
   const ordersSelected = state.customerView === 'orders';
@@ -964,12 +989,14 @@ function claimPanel() {
   // Any browser with a camera can scan: the built-in QR reader where there is one, the bundled decoder elsewhere (iPhone, iPad).
   // Without camera access in the page (plain http, an embedded frame), the device's camera app opens the pickup link here.
   const scannerSupported = Boolean(navigator.mediaDevices?.getUserMedia) && window.isSecureContext !== false;
-  const scanner = scannerSupported
-    ? option(`${icon('scan')} Scan pickup QR`, 'scan', '', { className: 'btn wide', disabled: prohibited() })
+  // The scan is the bartender's main move, so it is the biggest thing here. In demo mode it always finds a guest.
+  const scanner = scannerSupported || state.demo
+    ? option(`<span class="scan-hero-frame" aria-hidden="true">${icon('scan')}</span><span class="scan-hero-copy"><span class="scan-hero-label">Scan guest QR</span><span class="scan-hero-note">${state.demo ? 'Demo: point it anywhere and it picks a guest' : 'Pickup code or tab'}</span></span>`, 'scan', '', { className: 'scan-hero', disabled: prohibited(), ariaLabel: 'Scan pickup QR' })
     : '<p class="fine-print scan-hint">Scan pickup QRs with this device’s Camera app; the order opens here. Or type the code below.</p>';
-  const demo = `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><div class="scanner-view" aria-hidden="true"><span class="scanner-frame"></span><span class="scanner-line"></span></div><div class="scanner-copy"><p class="scanner-title">Demo scanner</p><p class="fine-print">Stands in for the bar tablet’s camera. It reads the pickup QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-small', disabled: prohibited() || Boolean(state.config?.paused) })}<p class="fine-print" id="demo-scan-note" role="status"></p></div></section>`;
+  // Local rehearsal on one browser: read the QR showing on this browser's Customer tab, no camera needed.
+  const demo = hosted() || state.demo ? '' : `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><p class="fine-print">No camera? Read the QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-small btn-quiet', disabled: prohibited() || Boolean(state.config?.paused) })}<p class="fine-print" id="demo-scan-note" role="status"></p></section>`;
   const scanned = state.scanToken ? `<p class="inline-success">Pickup QR detected. Select the order that matches the guest’s word and number.</p>${option('Use manual matching', 'clear-scan', '', { className: 'btn btn-small' })}` : '';
-  return `<aside class="panel claim" aria-label="Find an order">${panelHeading('Find an order', chip(count(waitingOrders().length, 'waiting order')))}<div class="panel-body stack">${demo}${scanner}${scanned}<div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by word, color, number or last name" placeholder="Code or last name" autocomplete="off"></div><div id="waiting-orders" class="waiting-orders">${claimRows()}</div></div></aside>`;
+  return `<aside class="panel claim" aria-label="Find an order">${panelHeading('Find an order', chip(count(waitingOrders().length, 'waiting order')))}<div class="panel-body stack">${scanner}${scanned}<div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by word, color, number or last name" placeholder="Or type the code word or last name" autocomplete="off"></div>${demo}<div id="waiting-orders" class="waiting-orders">${claimRows()}</div></div></aside>`;
 }
 
 // One edit apart (a typo, a dropped or doubled letter): "tigr", "tigger" and "tiger" all find TIGER.
@@ -1294,7 +1321,7 @@ function closeoutPanel() {
   const modeChip = chip(simulated ? 'Simulated Toast' : 'Live Toast read', simulated ? 'warning' : '');
   const stateChip = live ? chip(closeoutStateLabels[live.state] ?? human(live.state), { verified: 'success', discrepancy: 'warning', waived: 'warning' }[live.state] ?? '') : '';
   const frozen = live && frozenStates.has(live.state);
-  const blockers = !frozen && draft.blockers.length ? `<div class="notice warning"><div><strong>Resolve uncertain payments first</strong><ul class="blocker-list">${draft.blockers.map(blocker => `<li>${escape(blocker.word)}, ${escape(human(blocker.reason))}, ${escape(blocker.businessDate)}</li>`).join('')}</ul></div></div>` : '';
+  const blockers = !frozen && draft.blockers.length ? `<div class="notice warning"><div><strong>Resolve these first</strong><ul class="blocker-list">${draft.blockers.map(blocker => `<li>${escape(blocker.word)}, ${escape(blocker.tabId ? 'tab still open' : human(blocker.reason))}, ${escape(blocker.businessDate)}</li>`).join('')}</ul></div></div>` : '';
   const canIssue = !frozen && !draft.blockers.length && date <= list.businessDate;
   const issued = live?.state === 'issued';
   const checkable = live && ['entered', 'discrepancy'].includes(live.state);
@@ -2015,8 +2042,6 @@ async function consumeClaimLink() {
 // The token goes from the guest's screen to the bartender the same way a camera would carry it; the server still checks it on claim.
 async function demoScan() {
   if (prohibited()) return;
-  const view = $('#demo-scanner .scanner-view');
-  view?.classList.add('scanning');
   let raw = '';
   try {
     const guest = await read(sessionKey('customer'));
@@ -2028,8 +2053,6 @@ async function demoScan() {
       if (showing) raw = `rounds:claim:${showing.id}:${showing.claimToken}`;
     }
   } catch { /* Nothing readable in view; the note below says so. */ }
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) await new Promise(resolve => setTimeout(resolve, 700));
-  view?.classList.remove('scanning');
   if (!await applyScan(raw)) {
     const note = $('#demo-scan-note');
     if (note) note.textContent = 'No guest QR in view. Place an order on the Customer tab first.';
@@ -2087,7 +2110,9 @@ function toCodeSearch() {
 }
 
 async function scanPickup() {
-  if (!navigator.mediaDevices?.getUserMedia || prohibited()) return;
+  if (prohibited()) return;
+  if (state.demo) return demoCameraScan();
+  if (!navigator.mediaDevices?.getUserMedia) return;
   openDialog('Scan pickup QR', `<div class="stack"><p>Point the camera at the guest’s pickup QR.</p><video id="pickup-camera" autoplay muted playsinline></video><p id="scan-note" class="fine-print" role="status">Requesting camera access…</p>${option(`${icon('search')} Type the code instead`, 'type-code', '', { className: 'btn wide' })}</div>`);
   const video = $('#pickup-camera');
   const note = $('#scan-note');
@@ -2142,6 +2167,66 @@ async function scanPickup() {
       ? 'Camera access is off for Rounds. Type the guest’s code word, number or last name, or allow the camera in the browser settings.'
       : 'The camera is not available. Type the guest’s code word, number or last name.');
   }
+}
+
+// Demo mode: the camera opens as usual and reads a real QR if one is held up; otherwise, after a moment, it "finds" a guest:
+// the one on this browser's Customer tab, else someone already waiting (a round or an open tab), else a new sample patron.
+async function demoCameraScan() {
+  openDialog('Scan guest QR', `<div class="stack"><div class="demo-viewfinder"><video id="pickup-camera" autoplay muted playsinline></video><span class="scanner-frame" aria-hidden="true"></span><span class="scanner-line" aria-hidden="true"></span></div><p id="scan-note" class="fine-print" role="status">Demo mode: hold up a guest’s QR, or wait a second and Rounds picks a guest for you.</p></div>`);
+  dialog.classList.add('scan-dialog');
+  const video = $('#pickup-camera');
+  let stream;
+  let closed = false;
+  let timer;
+  const stop = () => { clearInterval(timer); stream?.getTracks().forEach(track => track.stop()); };
+  dialog.addEventListener('close', () => { closed = true; stop(); dialog.classList.remove('scan-dialog'); }, { once: true });
+  try {
+    const read = await qrReader();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    if (closed) return stop();
+    video.srcObject = stream;
+    await video.play();
+    let busy = false;
+    timer = setInterval(async () => {
+      if (busy || closed) return;
+      busy = true;
+      try {
+        const raw = (await read(video)).find(match => parseScan(match.rawValue))?.rawValue;
+        if (raw && !closed) { dialog.close(); await applyScan(raw); }
+      } catch { /* the demo pick below still runs */ } finally { busy = false; }
+    }, 300);
+  } catch { video.closest('.demo-viewfinder')?.classList.add('no-camera'); }
+  $('.demo-viewfinder')?.classList.add('scanning');
+  await new Promise(resolve => setTimeout(resolve, matchMedia('(prefers-reduced-motion: reduce)').matches ? 400 : 1800));
+  if (closed) return;
+  dialog.close();
+  await demoPickGuest();
+}
+
+async function demoPickGuest() {
+  feedback('scan');
+  try {
+    const guest = await read(sessionKey('customer'));
+    if (guest?.token) {
+      const showing = (await request('/orders', { token: guest.token })).filter(order => order.claimToken).sort((a, b) => b.createdAt - a.createdAt)[0];
+      if (showing) return applyScan(`rounds:claim:${showing.id}:${showing.claimToken}`);
+    }
+  } catch { /* no guest on this browser */ }
+  const waiting = [...waitingOrders().map(order => ({ order })), ...state.tabs.filter(tab => tab.state === 'open').map(tab => ({ tab }))];
+  const chosen = waiting[Math.floor(Math.random() * waiting.length)];
+  if (chosen?.tab) { toast(`Demo scan: ${chosen.tab.customerName}’s tab.`); return openScannedTab(chosen.tab.id); }
+  if (chosen?.order) {
+    toast(`Demo scan: ${chosen.order.customerName}.`);
+    state.scanToken = '';
+    state.scanOrder = chosen.order.id;
+    render();
+    return orderDialog(chosen.order, 'claim');
+  }
+  try {
+    const patron = await request('/demo/patron', { method: 'POST', body: {} });
+    toast(`Demo scan: ${patron.firstName} ${patron.lastName} just ordered.`);
+    await applyScan(`rounds:claim:${patron.id}:${patron.claimToken}`);
+  } catch (error) { toast(error.message, 'warning'); }
 }
 
 function findOrder(id) { return state.orders.find(order => order.id === id); }
@@ -2355,12 +2440,29 @@ function tabDetail(tab) {
     ${lines.length ? priceLines(tab.money, open) : ''}</section>${close}</div>`;
 }
 
+const tabAddKeys = new Map();
 function addTabDrink(value) {
   const [tabId, itemId] = value.split('/');
   const tab = findTab(tabId);
   const item = state.menu.find(entry => entry.id === itemId);
   if (!tab || !item) return;
-  const send = modifier => tabCall(`/${encodeURIComponent(tabId)}/drinks`, { itemId, modifier, idempotencyKey: crypto.randomUUID(), eligible: state.tabChecked.has(tabId) }, `${item.name} added.`);
+  // A tap whose answer was lost (timeout, offline, 5xx, throttled) is retried with the same key, so it cannot add a second
+  // drink; the key is dropped once the server gives a definite answer.
+  const send = async modifier => {
+    const slot = `${tabId}/${itemId}/${modifier ?? ''}`;
+    const idempotencyKey = tabAddKeys.get(slot) ?? crypto.randomUUID();
+    tabAddKeys.set(slot, idempotencyKey);
+    await perform(async () => {
+      try {
+        const tab = saveTab(await request(`/tabs/${encodeURIComponent(tabId)}/drinks`, { method: 'POST', body: { itemId, modifier, idempotencyKey, eligible: state.tabChecked.has(tabId) } }));
+        tabAddKeys.delete(slot);
+        return tab;
+      } catch (error) {
+        if (!(error.status === 0 || error.status >= 500 || [408, 429].includes(error.status))) tabAddKeys.delete(slot);
+        throw error;
+      }
+    }, `${item.name} added.`);
+  };
   if (!item.modifiers?.length) return send(null);
   openDialog(item.name, `<form class="stack"><div class="field"><label for="tab-modifier">Option</label><select id="tab-modifier" name="modifier">${item.requiredModifier ? '' : '<option value="">None</option>'}${item.modifiers.map(choice => `<option>${escape(choice)}</option>`).join('')}</select></div><button class="btn btn-primary">Add to tab</button></form>`, form => {
     dialog.close();
@@ -2389,6 +2491,7 @@ const actionHandlers = {
     loadWorkspace();
   },
   'customer-view': view => { state.customerView = view; render(); },
+  'start-with': view => { state.chooseStart = false; state.customerView = view === 'tab' ? 'tab' : 'menu'; render(); window.scrollTo(0, 0); },
   'leave-checkout': () => leaveCheckout(),
   'manager-view': view => { state.managerView = view; render(); loadExtras(); },
   'bar-view': view => { state.barView = view; render(); },
@@ -2637,4 +2740,22 @@ document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!docum
 setInterval(() => { if (!document.hidden) refresh(); }, 3500);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
+// The sign's tired tube: every few seconds one random letter of "Rounds" buzzes (styles.css, letter-buzz). Sometimes two.
+function flickerLogo() {
+  const letters = [...document.querySelectorAll('.logo-word tspan')];
+  if (!letters.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const buzz = () => {
+    const picks = Math.random() < 0.2 ? 2 : 1;
+    for (let index = 0; index < picks; index += 1) {
+      const letter = letters[Math.floor(Math.random() * letters.length)];
+      letter.classList.remove('flicker');
+      letter.getBoundingClientRect();
+      letter.classList.add('flicker');
+      letter.addEventListener('animationend', () => letter.classList.remove('flicker'), { once: true });
+    }
+    setTimeout(buzz, 1400 + Math.random() * 3600);
+  };
+  setTimeout(buzz, 3200);
+}
+flickerLogo();
 start();

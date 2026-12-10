@@ -90,6 +90,10 @@ const venueId = 'small-victories';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };
+// Tabs are refused for a few hours after last call (02:00 by default), so tests that open one at the real time put last call
+// twelve hours away. Tests about last call itself set their own clock.
+const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
+
 const card = { method: 'card', sourceId: 'cnon:card-nonce-ok' };
 const input = (changes = {}) => ({ items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, customerName: 'Jamie Test',
   idempotencyKey: randomUUID(), payment: card, ...changes });
@@ -246,6 +250,7 @@ test('Square on the server: options name the sandbox app, and the page allows on
 
 test('Square: a tab holds until auto-close, lowers the hold to the tab total, then captures exactly that', async (t) => {
   const { service, square } = setup(t);
+  service.updateConfig(manager, { tabCloseHour: farLastCall() });
   await assert.rejects(service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID() }), code('payment_required'));
   const tab = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID(), payment: card });
   assert.equal(tab.state, 'open');
@@ -267,6 +272,7 @@ test('Square: a tab holds until auto-close, lowers the hold to the tab total, th
 
 test('Square: a hold that cannot be lowered leaves the tab capture unknown and blocked, never charged at the hold', async (t) => {
   const { service, square } = setup(t, { amountChange: false });
+  service.updateConfig(manager, { tabCloseHour: farLastCall() });
   const tab = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID(), payment: card });
   service.addTabLine(bartender, tab.id, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
   const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
@@ -274,4 +280,22 @@ test('Square: a hold that cannot be lowered leaves the tab capture unknown and b
   assert.equal([...square.payments.values()][0].status, 'APPROVED');
   assert.equal(square.requests.filter((request) => request.path.endsWith('/complete')).length, 0);
   assert.ok(service.dashboard(manager).reconciliation.some((finding) => finding.code === 'payment_pending'));
+});
+
+test('Square: if a tab hold that could not be lowered then expires, the capture ends declined and is an error, not unknown forever', async (t) => {
+  const { service, square } = setup(t, { amountChange: false });
+  service.updateConfig(manager, { tabCloseHour: farLastCall() });
+  const tab = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID(), payment: card });
+  service.addTabLine(bartender, tab.id, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  assert.equal(closed.order.paymentState, 'capture_outcome_unknown');
+  // Square lets the hold lapse: CANCELED, still at the hold amount, never lowered.
+  [...square.payments.values()][0].status = 'CANCELED';
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  Date.now = () => now() + 3600_000;
+  await service.tick();
+  assert.equal(service.getOrder(manager, closed.order.id).payment.state, 'authorization_expired');
+  assert.equal(square.requests.filter((request) => request.path.endsWith('/complete')).length, 0);
+  assert.ok(service.dashboard(manager).reconciliation.some((finding) => finding.code === 'tab_capture_failed' && finding.severity === 'error'));
 });

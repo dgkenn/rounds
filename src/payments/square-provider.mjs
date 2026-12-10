@@ -169,6 +169,12 @@ export class SquarePayments {
     const raw = reply.body?.payment;
     if (kind === 'capture' && params.authorizedAmount !== undefined && raw?.status === 'APPROVED' && raw.total_money?.amount === params.authorizedAmount
       && raw.id === params.providerId && raw.location_id === this.#locationId && raw.reference_id === params.orderId) return null;
+    // The same hold, never lowered, that then lapsed or failed: nothing was charged, so the capture is declined (not unknown).
+    if (kind === 'capture' && params.authorizedAmount !== undefined && ['CANCELED', 'FAILED'].includes(raw?.status)
+      && raw.total_money?.amount === params.authorizedAmount && raw.total_money?.currency === params.currency
+      && raw.id === params.providerId && raw.location_id === this.#locationId && raw.reference_id === params.orderId) {
+      return this.#evidence('capture', params, 'declined', raw.id, params.amount, raw.status === 'CANCELED' ? 'authorization_expired' : 'capture_failed');
+    }
     const payment = this.#checkPayment(raw, params);
     const status = payment.status;
     if (kind === 'authorize') {

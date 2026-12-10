@@ -2,6 +2,7 @@
 // following the routes in src/server.mjs. There is no network boundary here, so this is never a security model.
 import QRCode from 'qrcode';
 import { RoundsService, guestConfig } from '../src/domain.mjs';
+import { demoPatron } from '../src/demo-patron.mjs';
 import { SessionStore } from '../src/sessions.mjs';
 import { businessDate } from '../src/bridge/business-date.mjs';
 import { capabilityMatrix } from '../src/bridge/capabilities.mjs';
@@ -84,6 +85,10 @@ export function createDemoApi() {
       const entered = simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
         mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
       return { data: { entered: true, checkGuid: entered.guid } };
+    }
+    if (method === 'POST' && path === '/api/demo/patron') {
+      if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
+      return { status: 201, data: await demoPatron(service, actor.venueId) };
     }
     if (method === 'GET' && path === '/api/push/key') return { data: { publicKey: service.pushKey() } };
     if (method === 'POST' && path === '/api/push/subscribe') return { data: service.subscribePush(actor, body) };

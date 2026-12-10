@@ -2,6 +2,23 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Lit sign, demo scan, tab-or-order choice, and the tab review fixes (2026-12-10)
+
+- **Logo:** brighter, like a lit bar sign (white-hot tubes, wider bloom, a solid amber beer). It never sits still: the beer fills in crude steps, holds, is drunk and refills every 7 s; about every third pour it overflows and a drip runs down the glass; every 1.4–5 s one random letter of "Rounds" buzzes (`flickerLogo` in app.js). Reduced motion shows the still, lit sign. Service-worker cache `rounds-shell-v18`.
+- **Bartender scan:** one big "Scan guest QR" tile at the top of Find an order. The local "Demo scanner" panel is now a small line below the search, and is gone on the hosted app and in demo mode. In demo mode (`ROUNDS_DEMO=on`) the scan opens the camera, reads a real QR if one is held up, and otherwise after about 2 s picks a guest: the one on this browser's Customer tab, else someone already waiting (a round or an open tab), else a new sample patron from `POST /api/demo/patron` (`src/demo-patron.mjs`; demo world and staff only, 404 everywhere else).
+- **After picking a bar** (and on first entering demo mode) the guest chooses "Order rounds in the app" or "Start a tab". Skipped when the bar runs no tabs, or the guest already has a tab, a round or a bag going.
+- **Independent review of bar tabs (verdict: with fixes), all fixed:**
+  1. `nextLocalHour` now handles a skipped hour (spring forward: 02:00 → 03:00 EDT that night, not 28 h later); new tabs are refused for four hours after last call (`tabs_closed_tonight`).
+  2. Reconciliation checks every tab hold at the provider: a replaced or released hold that was captured (`tab_hold_captured`), or a hold voided while Rounds still relies on it (`tab_hold_state_mismatch`), is an error; tab holds also get the `captured_outside_rounds` and `missing_decline_evidence` checks. Tab findings name the tab (`tabId`), not a future order id.
+  3. Square: a tab hold that could not be lowered and then lapsed or failed ends declined (`authorization_expired`), not unknown forever. A tab capture still unconfirmed after its hold expired is an error.
+  4. The bartender's "Add" keeps its idempotency key until a definite answer, so a re-tap after a lost response cannot add a second drink.
+  5. Closing notices go out in parallel and the worker waits at most 3 s for them.
+  6. An open tab blocks issuing its night's close-out.
+  Left as is (low risk, noted): the tab QR token is not checked by the server (staff can list their venue's tabs anyway); a push subscription moves to whoever re-submits the same endpoint (needs the endpoint's secret).
+- **Tests:** tests that open a tab at the real time now set last call twelve hours away (`farLastCall`), since tabs are refused right after last call; no assertion was weakened. New: DST cases for `nextLocalHour`; tabs refused after last call; reconciliation of replaced and live holds; a hung push service; a lapsed Square tab hold; open tab blocks close-out; demo patron route (2); browser: lost drink response re-sent with the same key, demo scan with no camera, letter flicker. Mutation check: a new key per tap fails the lost-response test.
+- **Re-run:** `npm test` 216 of 216 pass; browser suite 62 of 62 pass; `npm run demo:build` OK (Linux cloud container, Node 24.23.0, Chromium through the temporary config).
+- **Not verified:** the demo scan with a real phone camera (headless Chromium has none, so only the fallback pick is tested); the logo animation on real phones (checked in screenshots only).
+
 ## Bar tabs (2026-12-10)
 
 For face-to-face nights. The guest opens a tab once on a hold ($60 by default, set per venue from $20 to $500), then orders out loud; the bartender rings each drink onto the tab in Rounds; the guest picks a tip on their phone and the bartender closes the tab, which captures the total from the hold. Rounds is the ledger: the closed tab becomes one ordinary order, so the POS outbox, the Toast close-out, refunds, reconciliation and the dashboard treat it like any round. At the venue's last-call hour (default 2 a.m.) the guest gets a notice (Web Push on the hosted app, an in-app banner everywhere); after a grace period (default 60 minutes) an open tab closes by itself at the guest's tip or 25%. Design and invariants T1–T11: `docs/superpowers/specs/2026-12-10-bar-tabs-design.md`.

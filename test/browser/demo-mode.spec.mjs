@@ -20,6 +20,10 @@ test('demo mode skips sign-in, switches between guest, bartender and manager, an
   await page.goto(`${address}/?venue=small-victories`);
   await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
   await page.getByRole('button', { name: 'Try demo mode' }).click();
+  // Like a guest who just picked a bar: rounds in the app, or a tab at the bar.
+  await expect(page.getByRole('heading', { name: 'How are you drinking tonight?' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Start a tab/ })).toBeVisible();
+  await page.getByRole('button', { name: /Order rounds in the app/ }).click();
 
   const tabs = page.getByRole('navigation', { name: 'Workspaces' });
   for (const name of ['Customer', 'Bartender', 'Manager']) await expect(tabs.getByRole('button', { name, exact: true })).toBeVisible();
@@ -51,4 +55,35 @@ test('the bar picker offers demo mode too', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Where are you drinking?' })).toBeVisible();
   await page.getByRole('button', { name: 'Try demo mode' }).click();
   await expect(page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Manager', exact: true })).toBeVisible();
+});
+
+test('in the demo, the bartender scan finds a guest even with no camera and nobody waiting, and the scan is the biggest thing on the screen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`${address}/?venue=small-victories`);
+  await page.getByRole('button', { name: 'Try demo mode' }).click();
+  await page.getByRole('button', { name: /Start a tab/ }).click();
+  await expect(page.getByRole('button', { name: /Open a tab/ })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Bartender', exact: true }).click();
+  const scan = page.getByRole('button', { name: 'Scan pickup QR' });
+  await expect(scan).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Demo scanner' })).toHaveCount(0);
+  // The workspace re-renders as data arrives, so measure once it settles.
+  await expect.poll(async () => (await scan.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(100);
+  // Headless Chromium has no camera: the demo still "scans" and makes a sample guest with a paid round.
+  await scan.click();
+  await expect(page.getByText('QR matched this order', { exact: false })).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('.dialog-order .guest-last')).not.toBeEmpty();
+  expect(errors).toEqual([]);
+});
+
+test('the sign lights letter by letter: a random letter of the logo buzzes every few seconds', async ({ page }) => {
+  await page.goto(`${address}/?venue=small-victories`);
+  const flickered = await page.evaluate(() => new Promise(resolve => {
+    const seen = new Set();
+    new MutationObserver(records => records.forEach(record => record.target.classList.contains('flicker') && seen.add(record.target.textContent)))
+      .observe(document.querySelector('.logo-word'), { subtree: true, attributes: true, attributeFilter: ['class'] });
+    setTimeout(() => resolve([...seen]), 12_000);
+  }));
+  expect(flickered.length).toBeGreaterThan(0);
 });

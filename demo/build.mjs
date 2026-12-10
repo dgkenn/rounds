@@ -48,7 +48,7 @@ const demoPlugin = (role) => ({
       contents: replaceExact(await readFile(args.path, 'utf8'), 'app.js', [
         ["const initialRole = preference('role', 'customer');", `const initialRole = '${role}';`],
         ['Small Victories, South Boston', venue],
-        ["It reads the pickup QR on this browser’s Customer tab.", 'In this demo it reads the newest waiting guest’s pickup QR.'],
+        ['No camera? Read the QR on this browser’s Customer tab.', 'No camera? Read the newest waiting guest’s pickup QR.'],
         ['No guest QR in view. Place an order on the Customer tab first.', 'No guest QR in view. Tap New guest order at the top first.'],
         ["if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});", ''],
         // A demo page has no /vendor folder: the bartender page bundles the decoder, the others never scan.

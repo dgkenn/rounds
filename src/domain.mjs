@@ -980,6 +980,9 @@ export class RoundsService {
       const word = this.#freeWord(actor.venueId);
       const now = Date.now();
       const noticeAt = nextLocalHour(now, config.timeZone, config.tabCloseHour);
+      // Last call was under four hours ago: a tab opened now would run until tomorrow night's. Rounds in the app still work.
+      requireCondition(noticeAt - now <= 20 * 3600_000, 409, 'tabs_closed_tonight',
+        'Last call has passed, so tabs are closed for tonight. Order rounds in the app instead.');
       const id = randomUUID();
       // The tax rate is fixed when the tab opens, so a later settings change cannot push a tab past its hold.
       const openRequest = JSON.stringify({ customerName, firstName, lastName, taxBps: config.taxBps, hold: config.tabHold });
@@ -1252,6 +1255,7 @@ export class RoundsService {
     const now = Date.now();
     const noticed = this.#db.prepare(`SELECT * FROM tabs WHERE state = 'open' AND notified_at IS NULL AND notice_at <= ?
       AND (? IS NULL OR venue_id = ?)`).all(now, venueId, venueId);
+    const notices = [];
     for (const row of noticed) {
       const tab = transaction(this.#db, () => {
         const current = this.#tab(row.id);
@@ -1259,8 +1263,15 @@ export class RoundsService {
         this.#advanceTab(current, { notified_at: now }, 'tab.closing_notice', 'tab-worker');
         return current;
       });
-      if (tab) await this.#notifyGuest(tab.venue_id, tab.customer_id, { title: 'Bar’s closing',
-        body: 'Close your tab with your bartender. Open tabs close by themselves soon.', url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab` });
+      if (tab) notices.push(this.#notifyGuest(tab.venue_id, tab.customer_id, { title: 'Bar’s closing',
+        body: 'Close your tab with your bartender. Open tabs close by themselves soon.', url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab` }));
+    }
+    // All of tonight's notices go out together, and the worker waits at most a few seconds for slow push services: payment
+    // recovery and auto-close share this tick. A notice is best effort; the tab closes on time either way.
+    if (notices.length) {
+      let timer;
+      await Promise.race([Promise.allSettled(notices), new Promise((resolve) => { timer = setTimeout(resolve, 3000); timer.unref?.(); })]);
+      clearTimeout(timer);
     }
     const overdue = this.#db.prepare(`SELECT id FROM tabs WHERE state = 'open' AND auto_close_at <= ? AND (? IS NULL OR venue_id = ?)`)
       .all(now, venueId, venueId);
@@ -1307,10 +1318,11 @@ export class RoundsService {
   async #notifyGuest(venueId, customerId, payload) {
     if (!this.#push) return;
     const subscriptions = this.#db.prepare('SELECT * FROM push_subscriptions WHERE venue_id = ? AND customer_id = ?').all(venueId, customerId);
-    for (const subscription of subscriptions) {
-      const status = await sendWebPush(subscription, payload, { keys: this.#vapidKeys(), subject: this.#push.subject, fetchImpl: this.#push.fetchImpl });
+    const keys = this.#vapidKeys();
+    await Promise.all(subscriptions.map(async (subscription) => {
+      const status = await sendWebPush(subscription, payload, { keys, subject: this.#push.subject, fetchImpl: this.#push.fetchImpl });
       if ([404, 410].includes(status) && !this.#closed) this.#db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(subscription.endpoint);
-    }
+    }));
   }
 
   updateConfig(actor, patch) {
@@ -1582,6 +1594,10 @@ export class RoundsService {
     const isMember = this.#db.prepare('SELECT 1 FROM closeout_members WHERE venue_id = ? AND kind = ? AND ref = ?');
     const blockers = orders.filter((order) => /requested|unknown/.test(order.payment_state))
       .map((order) => ({ orderId: order.id, word: order.word, businessDate: order.business_date, reason: order.payment_state }));
+    // A tab still open has drinks already served whose sale is not on any sheet yet: close it before issuing its night.
+    blockers.push(...this.#db.prepare(`SELECT id, word, business_date FROM tabs WHERE venue_id = ? AND state IN ('opening','open')
+      AND business_date <= ? ORDER BY number`).all(venueId, date)
+      .map((tab) => ({ tabId: tab.id, word: tab.word, businessDate: tab.business_date, reason: 'tab_open' })));
     const succeededRefunds = this.#db.prepare(`SELECT * FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND state = 'succeeded'`);
     const sales = orders.filter((order) => capturedPayments.has(order.payment_state) && !isMember.get(venueId, 'sale', order.id)).map((order) => {
       const money = JSON.parse(order.money);
@@ -1620,7 +1636,7 @@ export class RoundsService {
         'This night was already rung into Toast. Later changes appear on the current night’s sheet.');
       const sheet = this.#buildSheet(actor.venueId, date);
       requireCondition(!sheet.blockers.length, 409, 'closeout_blocked',
-        `Resolve ${sheet.blockers.length} uncertain payment${sheet.blockers.length === 1 ? '' : 's'} before issuing this close-out.`);
+        `Resolve ${sheet.blockers.length} uncertain payment${sheet.blockers.length === 1 ? '' : 's'} or open tab${sheet.blockers.length === 1 ? '' : 's'} before issuing this close-out.`);
       this.#db.prepare(`UPDATE closeouts SET state = 'draft' WHERE venue_id = ? AND business_date = ? AND state = 'issued'`).run(actor.venueId, date);
       const closeoutId = randomUUID();
       const revision = (revisions.at(-1)?.revision ?? 0) + 1;
@@ -1842,12 +1858,15 @@ export class RoundsService {
       .all(venueId);
     const tabOperations = this.#db.prepare(`SELECT op.* FROM tab_operations AS op JOIN tabs ON tabs.id = op.tab_id WHERE tabs.venue_id = ?
       ORDER BY op.created_at`).all(venueId);
-    return { orders, operations, ledger, outbox, tabOperations };
+    const tabs = this.#db.prepare('SELECT id, state, hold_key, order_id FROM tabs WHERE venue_id = ?').all(venueId);
+    return { orders, operations, ledger, outbox, tabOperations, tabs };
   }
 
-  #compareSimulator(venueId, { orders, operations, ledger, outbox, tabOperations = [] }) {
+  #compareSimulator(venueId, { orders, operations, ledger, outbox, tabOperations = [], tabs = [] }) {
     const findings = [];
     const finding = (severity, code, message, orderId) => findings.push({ severity, code, message, ...(orderId && { orderId }) });
+    // A tab hold has no order of its own until it is captured, so its findings name the tab.
+    const tabFinding = (severity, code, message, tabId) => findings.push({ severity, code, message, tabId });
     const orderById = new Map(orders.map((order) => [order.id, order]));
     const operationByKey = new Map(operations.map((op) => [op.key, op]));
     const outboxByKey = new Map(outbox.map((op) => [op.key, op]));
@@ -1864,17 +1883,41 @@ export class RoundsService {
     }
 
     // A tab hold's provider record carries the id its order would have; holds never post to the ledger.
+    const paymentByOrder = new Map((simulatedPayments ? this.simulator.payments(venueId) : []).map((payment) => [payment.order_id, payment]));
     const tabOpByKey = new Map(tabOperations.map((op) => [op.key, { ...op, order_id: JSON.parse(op.params).orderId }]));
     const tabHoldOrders = new Set([...tabOpByKey.values()].map((op) => op.order_id));
+    const tabById = new Map(tabs.map((tab) => [tab.id, tab]));
+    const releaseOf = new Map([...tabOpByKey.values()].filter((op) => op.kind === 'void').map((op) => [op.hold_key, op]));
     for (const op of tabOpByKey.values()) {
       const evidence = evidenceByKey.get(op.key)?.result;
       const params = JSON.parse(op.params);
       if (simulatedPayments && op.state === 'succeeded' && (evidence?.state !== 'confirmed' || evidence.amount !== params.amount ||
         (op.kind === 'void' && evidence.providerId !== params.providerId))) {
-        finding('error', 'payment_evidence_mismatch', 'A confirmed tab hold operation lacks matching independent evidence.', op.order_id);
+        tabFinding('error', 'payment_evidence_mismatch', 'A confirmed tab hold operation lacks matching independent evidence.', op.tab_id);
       }
-      if (['pending', 'unknown'].includes(op.state)) finding('warning', 'tab_hold_pending', `A tab ${op.kind === 'void' ? 'hold release' : 'hold'} still needs verification.`, op.order_id);
-      if (op.kind === 'void' && op.state === 'failed') finding('error', 'tab_release_failed', 'The provider refused to release a tab hold. Review it with the provider.', op.order_id);
+      if (simulatedPayments && op.state === 'failed' && evidence?.state !== 'declined') {
+        tabFinding('error', 'missing_decline_evidence', 'A declined tab hold operation lacks corresponding simulator evidence.', op.tab_id);
+      }
+      if (op.state === 'unknown' && op.last_error === 'square_already_captured') {
+        tabFinding('error', 'captured_outside_rounds', `Square shows a tab hold already captured while Rounds expected ${op.kind === 'void' ? 'to release it' : 'a hold'}. Review it in Square and refund there.`, op.tab_id);
+      } else if (['pending', 'unknown'].includes(op.state)) {
+        tabFinding('warning', 'tab_hold_pending', `A tab ${op.kind === 'void' ? 'hold release' : 'hold'} still needs verification.`, op.tab_id);
+      }
+      if (op.kind === 'void' && op.state === 'failed') tabFinding('error', 'tab_release_failed', 'The provider refused to release a tab hold. Review it with the provider.', op.tab_id);
+      // Every hold that did not become the tab's order: never captured; voided once Rounds released it; still held while it
+      // backs an open tab.
+      if (op.kind !== 'authorize' || orderById.has(op.order_id)) continue;
+      const payment = paymentByOrder.get(op.order_id);
+      if (!payment) continue;
+      const tab = tabById.get(op.tab_id);
+      const release = releaseOf.get(op.key);
+      if (payment.state === 'captured') {
+        tabFinding('error', 'tab_hold_captured', 'A tab hold that Rounds did not close out was captured. Review it with the provider and refund the guest.', op.tab_id);
+      } else if ((release?.state === 'succeeded' && payment.state !== 'voided') ||
+        (op.state === 'succeeded' && !release && payment.state === 'voided') ||
+        (tab?.state === 'open' && tab.hold_key === op.key && payment.state !== 'authorized')) {
+        tabFinding('error', 'tab_hold_state_mismatch', 'A tab hold’s state at the provider disagrees with Rounds (released, or not held while the tab is open).', op.tab_id);
+      }
     }
     for (const effect of effects) {
       const operation = effect.kind.startsWith('pos_') ? outboxByKey.get(effect.key) : operationByKey.get(effect.key) ?? tabOpByKey.get(effect.key);
@@ -1919,7 +1962,6 @@ export class RoundsService {
       }
     }
 
-    const paymentByOrder = new Map((simulatedPayments ? this.simulator.payments(venueId) : []).map((payment) => [payment.order_id, payment]));
     const overdueBefore = addDays(businessDate(Date.now(), this.config(venueId)), -1);
     const coveredSales = new Set(this.#db.prepare(`SELECT members.ref FROM closeout_members AS members
       JOIN closeouts ON closeouts.id = members.closeout_id WHERE members.venue_id = ? AND members.kind = 'sale'
@@ -1973,6 +2015,7 @@ export class RoundsService {
         // A tab is served before capture by design; it is an error only once the capture has failed.
         if (!order.tab_id) finding('error', 'unpaid_handoff', 'A served order has no confirmed capture.', order.id);
         else if (!pendingCapture.has(order.id)) finding('error', 'tab_capture_failed', 'A closed tab’s drinks were served but its hold was not captured. Review it with the provider.', order.id);
+        else if (Date.now() > order.expires_at) finding('error', 'tab_capture_failed', 'A closed tab’s capture is still unconfirmed after its hold expired. Review it with the provider.', order.id);
       }
       const pos = posByOrder.get(order.id);
       const sync = syncedPos.get(order.id);
