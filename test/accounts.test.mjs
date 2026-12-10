@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { hashPassword } from '../src/accounts.mjs';
 import { createApplication } from '../src/server.mjs';
-import { appleClientSecret } from '../src/oauth.mjs';
+import { appleClientSecret, oauthSettings } from '../src/oauth.mjs';
 
 // Test-only credentials, never used anywhere else.
 const owner = { username: 'owner-test', password: 'correct horse 42' };
@@ -366,4 +366,26 @@ test('payment options say which provider is on; the simulator needs no card and 
   const page = await fetch(new URL('/', (await setup(t)).url));
   assert.match(page.headers.get('content-security-policy'), /script-src 'self';/);
   assert.match(page.headers.get('content-security-policy'), /frame-src 'none'/);
+});
+
+test('Apple settings: a .p8 pasted with or without its BEGIN/END lines, newlines or spaces works; a scrambled setup turns Apple off without stopping the server', () => {
+  const pem = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const body = pem.split('\n').filter((line) => line && !line.startsWith('-----'));
+  const base = { APPLE_SERVICES_ID: 'com.example.rounds.web', APPLE_TEAM_ID: 'ABCDE12345', APPLE_KEY_ID: 'KEY1234567' };
+  const warn = console.warn; const warnings = []; console.warn = (message) => warnings.push(message);
+  try {
+    for (const pasted of [pem, pem.replace(/\n/g, '\\n'), pem.replace(/\n/g, ' '), body.join('\n'), body.join('')]) {
+      const { apple } = oauthSettings({ ...base, APPLE_PRIVATE_KEY: pasted });
+      assert.ok(apple, 'a pasted key was refused');
+      assert.equal(appleClientSecret(apple).split('.').length, 3);
+    }
+    assert.deepEqual(warnings, []);
+    // The .p8's lines landed in the wrong settings (a bulk paste): Apple is off, the server would start, no value is logged.
+    const scrambled = { APPLE_SERVICES_ID: `${body[0]}\n`, APPLE_TEAM_ID: body[1], APPLE_KEY_ID: body[2], APPLE_PRIVATE_KEY: body[2].slice(-8) };
+    const result = oauthSettings(scrambled);
+    assert.equal(result.apple, null);
+    assert.equal(result.problems.length, 4);
+    assert.equal(warnings.length, 1);
+    for (const line of body) assert.ok(!warnings[0].includes(line), 'a key line was logged');
+  } finally { console.warn = warn; }
 });

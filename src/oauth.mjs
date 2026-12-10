@@ -11,10 +11,30 @@ const fail = (message) => Object.assign(new Error(message), { status: 400, code:
 export function oauthSettings(env = process.env) {
   const google = env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null;
   // APPLE_PRIVATE_KEY: the .p8 file's contents. Render keeps newlines in values; "\n" escapes are accepted too.
-  const apple = env.APPLE_SERVICES_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY
-    ? { servicesId: env.APPLE_SERVICES_ID, teamId: env.APPLE_TEAM_ID, keyId: env.APPLE_KEY_ID, privateKey: env.APPLE_PRIVATE_KEY.replace(/\\n/g, '\n') }
+  let apple = env.APPLE_SERVICES_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY
+    ? { servicesId: env.APPLE_SERVICES_ID.trim(), teamId: env.APPLE_TEAM_ID.trim(), keyId: env.APPLE_KEY_ID.trim(), privateKey: pemKey(env.APPLE_PRIVATE_KEY) }
     : null;
-  return { google, apple };
+  // A wrong Apple setting turns Apple sign-in off with a warning (no values logged); it must not stop guests ordering.
+  const problems = apple ? appleProblems(apple) : [];
+  if (problems.length) { console.warn(`Apple sign-in is off: ${problems.join('; ')}.`); apple = null; }
+  return { google, apple, problems };
+}
+
+// The .p8 file's contents, however they were pasted: with or without its BEGIN/END lines, with real or "\n" newlines, or
+// with the newlines turned into spaces. Returns a PEM string; createPrivateKey decides whether it is a key.
+export function pemKey(value) {
+  const body = String(value).replace(/\\n/g, '\n').replace(/-----(BEGIN|END) PRIVATE KEY-----/g, '').replace(/[\s"']/g, '');
+  return `-----BEGIN PRIVATE KEY-----\n${body.match(/.{1,64}/g)?.join('\n') ?? ''}\n-----END PRIVATE KEY-----\n`;
+}
+
+export function appleProblems({ servicesId, teamId, keyId, privateKey }) {
+  const problems = [];
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]{2,200}$/.test(servicesId)) problems.push('APPLE_SERVICES_ID should be the Services ID, like com.example.web');
+  if (!/^[A-Z0-9]{10}$/.test(teamId)) problems.push('APPLE_TEAM_ID should be the 10-character Team ID');
+  if (!/^[A-Z0-9]{10}$/.test(keyId)) problems.push('APPLE_KEY_ID should be the 10-character Key ID from the .p8 file name');
+  try { if (createPrivateKey(privateKey).asymmetricKeyType !== 'ec') problems.push('APPLE_PRIVATE_KEY is not an Apple (EC) key'); }
+  catch { problems.push('APPLE_PRIVATE_KEY is not a readable .p8 key: paste the whole file, BEGIN and END lines included'); }
+  return problems;
 }
 
 export function decodeIdToken(idToken) {
