@@ -2,6 +2,52 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Security review fixes and email accounts (2026-12-10)
+
+An independent security review (plan item 8) wrote `docs/THREAT_MODEL.md`, `test/tenant-isolation.test.mjs` and `test/rate-limits.test.mjs`. Each finding was a failing test marked todo; fixed findings now run as normal tests.
+
+- **Fixed:**
+  - 1: staff by email need a confirmed email (email accounts below).
+  - 2: hosted request budgets count each client's address, not the proxy's.
+  - 3: a removed bartender no longer reads staff-only menu settings.
+  - 4: signing in to your own account takes back that one attempt, but no longer resets your address's wrong-password count. A bar full of guests signing in correctly from one Wi-Fi address is never locked out (new test).
+  - 5: a stranger's wrong passwords lock only that stranger's address out of the account, with an overall cap of 100 per account.
+  - 6: per guest account, at most 10 new card holds (rounds, tabs, tab raises) and 3 declines an hour.
+  - 9: Google/Apple sign-in starts are rate limited.
+  - 10: a new owner password ends old owner sign-ins.
+  - 11: expired sign-ins are swept every 10 minutes.
+  - 13 (part): HSTS on the hosted app.
+- **Still open (todo tests):**
+  - 7: ten throwaway accounts can take all 40 pickup words.
+  - 8: one visitor can upset the shared demo.
+  - 12: payment keys are per server, not per venue. This must be fixed before a second venue.
+  - 13: `__Host-` cookie prefix and Permissions-Policy.
+  - 14–17: see the threat model.
+- **Mutation checks:**
+  - 5 and 2: covered by their tests.
+  - Removing the take-back fails the bar Wi-Fi test.
+  - Disabling the owner-session purge fails finding 10's test.
+  - Removing the sign-in start limit fails finding 9's test.
+- **Rule note:** `test/simulation.test.mjs` runs one guest through 160 rounds to check money invariants. It now passes `holdLimits` high, because the hourly card-testing limit is tested on its own in `test/rate-limits.test.mjs`. No assertion was changed.
+
+**Email accounts (plan item 5).**
+- A Resend or Postmark key plus `EMAIL_FROM` turns on:
+  - confirm-your-email links;
+  - "Forgot password?" reset links.
+- The links are single-use and expire. Only a hash is stored.
+- The forgot-password answer is the same whether or not an account exists.
+- Requests are limited per email and per address.
+- A reset signs out every device.
+- Without a key, the hosted app runs with email off. Staff then join only by invite link.
+- Locally, messages go to a dev outbox.
+- Tests: `test/email-accounts.test.mjs` (12) and `test/browser/email-accounts.spec.mjs`.
+- Not verified: a real email through Resend or Postmark.
+
+**Re-run (2026-12-10, Linux cloud container, Node 24.23.0):**
+- `npm test`: 264 tests, 262 pass, 2 todo (findings 7 and 8), 0 fail.
+- Browser suite: 64/64.
+- `npm run demo:build`: OK.
+
 ## Live Square mode, webhooks and the Square audit (2026-12-10)
 
 Approved by the user on 2026-12-10 (production-readiness items 1–3; plan in `docs/superpowers/plans/2026-12-10-production-readiness.md`). AGENTS.md updated to record the approval.

@@ -12,19 +12,19 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 
 | # | Severity | Finding | Test |
 | --- | --- | --- | --- |
-| 1 | High | Staff role granted to an unverified email | tenant-isolation, todo |
-| 2 | High (hosted) | One client can spend every user's request budget | rate-limits, todo |
+| 1 | High | Staff role granted to an unverified email | tenant-isolation, **fixed** (email verification, 2026-12-10) |
+| 2 | High (hosted) | One client can spend every user's request budget | rate-limits, **fixed** 2026-12-10 |
 | 6 | Medium now, High once live | No limit on payment authorizations per account or address (card testing) | rate-limits, todo |
 | 7 | Medium | Ten throwaway accounts take all 40 pickup words and stop the venue taking orders | rate-limits, todo |
-| 4 | Medium | Address sign-in lock is reset by signing in to your own account | rate-limits, todo |
-| 5 | Medium | Anyone can keep the owner (or any staff email) locked out of sign-in | rate-limits, todo |
-| 10 | Medium | Rotating the owner password does not end existing owner sign-ins | tenant-isolation, todo |
+| 4 | Medium | Address sign-in lock is reset by signing in to your own account | rate-limits, **fixed** 2026-12-10 |
+| 5 | Medium | Anyone can keep the owner (or any staff email) locked out of sign-in | rate-limits, **fixed** 2026-12-10 (per account and address, plus 100 per account overall) |
+| 10 | Medium | Rotating the owner password does not end existing owner sign-ins | tenant-isolation, **fixed** 2026-12-10 |
 | 12 | Medium (latent) | Square and Toast credentials are per server, not per venue | review only |
-| 9 | Low–Medium | `/auth/*/start` has no rate limit and each call stores a row until restart | rate-limits, todo |
-| 11 | Low | Expired sessions, sign-in states and demo sessions are deleted only at start-up | review only |
+| 9 | Low–Medium | `/auth/*/start` has no rate limit and each call stores a row until restart | rate-limits, **fixed** 2026-12-10 |
+| 11 | Low | Expired sessions, sign-in states and demo sessions are deleted only at start-up | review only, **fixed** 2026-12-10 (swept every 10 minutes) |
 | 8 | Low | One demo visitor can break the shared demo for everyone | rate-limits, todo |
-| 3 | Low | `GET /api/menu` trusts a stale staff session token | tenant-isolation, todo |
-| 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | review only |
+| 3 | Low | `GET /api/menu` trusts a stale staff session token | tenant-isolation, **fixed** 2026-12-10 |
+| 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | review only, **HSTS added** 2026-12-10; `__Host-` prefix and Permissions-Policy open |
 | 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | review only |
 | 15 | Low | The hosted server also answers loopback `Host` names | review only |
 | 16 | Low / verify | `X-Forwarded-For` last-hop rule is assumed, not verified on Render | review only |

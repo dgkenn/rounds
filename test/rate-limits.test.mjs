@@ -162,7 +162,7 @@ test('hosted: one client cannot spend everyone’s budget for opening a session'
 
 // Finding 6: nothing limits how many payment authorizations one account (or one address) starts. Place-and-cancel loops, or
 // fresh sessions, give a card tester as many attempts as the per-session request budget allows: 600 a minute per session.
-test('one account cannot start an unlimited number of payment authorizations', { todo: 'security finding 6' }, async (t) => {
+test('one account cannot start an unlimited number of payment authorizations', async (t) => {
   const { call, signUp, session } = await start(t);
   const cookie = await signUp('tester@example.com');
   const statuses = [];
@@ -256,4 +256,11 @@ test('push: a guest keeps at most five devices, and only browser push services a
   db.close();
   assert.equal(rows.length, 5);
   assert.deepEqual(calls, []);
+});
+
+test('hosted: the app tells browsers to use https only; the local app does not', async (t) => {
+  const hosted = await start(t, { publicHost });
+  assert.equal((await hosted.call('/api/health')).headers['strict-transport-security'], 'max-age=31536000');
+  const local = await start(t);
+  assert.equal((await local.call('/api/health')).headers['strict-transport-security'], undefined);
 });

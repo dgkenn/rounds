@@ -295,7 +295,7 @@ test('Apple sign-in: signed client secret, cross-site form POST answer, and the 
 });
 
 test('the bar directory is public, puts bars on Rounds first, and the owner can add a self-made staff account by email', async (t) => {
-  const { call, session, signUp, ownerCookie, ownerManager } = await setup(t);
+  const { app, call, session, signUp, ownerCookie, ownerManager } = await setup(t);
   const bars = (await call('/api/bars')).body.data;
   assert.deepEqual(bars[0], { id: 'small-victories', name: 'Small Victories', neighborhood: 'South Boston', onRounds: true });
   assert.ok(bars.length > 10 && bars.slice(1).every((bar) => bar.onRounds === false));
@@ -306,6 +306,9 @@ test('the bar directory is public, puts bars on Rounds first, and the owner can 
   assert.equal((await session(cookie, 'bartender')).status, 403);
   const missing = await call('/api/staff/grant', { cookie: ownerCookie, token: ownerManager.token, body: { email: 'nobody@example.com', role: 'bartender' } });
   assert.equal(missing.body.error.code, 'ACCOUNT_NOT_FOUND');
+  // Only an account that confirmed its email can be added by email (see test/email-accounts.test.mjs): Kim opens her emailed link.
+  const verifyToken = app.mailer.outbox.latest('kim@example.com').text.match(/#verify=([A-Za-z0-9_-]{43})/)[1];
+  assert.equal((await call('/api/account/verify-email', { cookie, body: { token: verifyToken } })).status, 200);
   const granted = await call('/api/staff/grant', { cookie: ownerCookie, token: ownerManager.token, body: { email: 'KIM@example.com', role: 'manager' } });
   assert.deepEqual(granted.body.data.members.map((member) => [member.name, member.role]), [['Kim Park', 'manager']]);
   assert.equal((await session(cookie, 'manager')).status, 201);

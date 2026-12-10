@@ -27,6 +27,10 @@ const isBoolean = (value) => typeof value === 'boolean';
 // simulator: per-order outbox. toast_closeout: nightly verified close-out. The others are reserved and unsupported.
 const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);
 const maxWaitingPerGuest = 3;
+// Card testing (security finding 6): per guest account, across bars, new payment holds (rounds, tabs and tab raises) per hour,
+// and declines per hour. A retry of the same hold is not a new one.
+const maxHoldsPerHour = 10;
+const maxDeclinesPerHour = 3;
 // $5,000 of drinks per round. Keeps every rate calculation far inside exact integer range.
 const maxSubtotal = 500_000;
 // Bar tabs. A drink goes on only if the tab, at this tip, still fits in the confirmed hold; tab tips are capped at it, and an
@@ -214,8 +218,10 @@ export class RoundsService {
   // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
   // staff: { isBartender(venueId, id) }, who may own and work orders. Defaults to the local Bartender A and B.
   constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
-    payments = (simulator) => new SimulatorPayments(simulator), push = null }) {
+    payments = (simulator) => new SimulatorPayments(simulator), push = null,
+    holdLimits = { perHour: maxHoldsPerHour, declinesPerHour: maxDeclinesPerHour } }) {
     this.#staff = staff;
+    this.#holdLimits = holdLimits;
     if (push) {
       if (typeof push.fetchImpl !== 'function' || !/^(https:\/\/|mailto:)/.test(push.subject ?? '')) throw new Error('Web Push needs a fetch function and an https: or mailto: subject');
       this.#push = { fetchImpl: push.fetchImpl, subject: push.subject };
@@ -590,6 +596,23 @@ export class RoundsService {
     return key;
   }
 
+  #holdLimits;
+
+  // Refuses a new card hold once a guest has started too many, or had too many declined, in the last hour.
+  #holdBudget(actor) {
+    const since = Date.now() - 3600_000;
+    const counts = [
+      this.#db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(op.state = 'failed'), 0) AS declined FROM payment_operations AS op
+        JOIN orders ON orders.id = op.order_id WHERE op.kind = 'authorize' AND orders.customer_id = ? AND op.created_at > ?`).get(actor.id, since),
+      this.#db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(op.state = 'failed'), 0) AS declined FROM tab_operations AS op
+        JOIN tabs ON tabs.id = op.tab_id WHERE op.kind = 'authorize' AND tabs.customer_id = ? AND op.created_at > ?`).get(actor.id, since)];
+    const holds = counts[0].n + counts[1].n, declined = counts[0].declined + counts[1].declined;
+    requireCondition(declined < this.#holdLimits.declinesPerHour, 429, 'too_many_declines',
+      `${this.#holdLimits.declinesPerHour} payments were declined in the last hour. Wait an hour, or order from the bartender.`);
+    requireCondition(holds < this.#holdLimits.perHour, 429, 'too_many_holds',
+      'Too many payments were started from this account in the last hour. Wait a little, or order from the bartender.');
+  }
+
   async checkout(actor, request) {
     requireActor(actor, this.#staff, 'customer');
     const { idempotencyKey, selections, customerName, firstName, lastName, tipBps, expectedTotal, payment } = checkoutDetails(request);
@@ -606,6 +629,7 @@ export class RoundsService {
       // a retry of an existing one reuses its original authorization and parameters.
       requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
         'Add a card, Apple Pay or Google Pay to place this round.');
+      this.#holdBudget(actor);
       const config = this.config(actor.venueId);
       requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
       // One guest cannot hold every pickup word: a few unclaimed rounds at a time.
@@ -972,6 +996,7 @@ export class RoundsService {
       }
       requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
         'Add a card, Apple Pay or Google Pay to open a tab.');
+      this.#holdBudget(actor);
       const config = this.config(actor.venueId);
       requireCondition(config.tabsEnabled, 409, 'tabs_disabled', 'This bar is not running tabs right now. Order rounds in the app instead.');
       requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
@@ -1022,6 +1047,7 @@ export class RoundsService {
         .get(tab.id), 409, 'raise_pending', 'A limit change is already being checked with your card.');
       requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
         'Approve the new limit with your card, Apple Pay or Google Pay.');
+      this.#holdBudget(actor);
       this.#event(tab.venue_id, null, 'tab.raise_requested', actor.id, tab.version, { tabId: tab.id, from: tab.hold_amount, to: amount });
       return this.#newTabHold(tab, amount, payment, idempotencyKey);
     });

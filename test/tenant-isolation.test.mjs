@@ -23,6 +23,9 @@ const ROUTES = [
   ['POST', '/api/login'], ['POST', '/api/signup'], ['POST', '/api/logout'], ['POST', '/api/demo/session'],
   ['GET', '/api/account'], ['POST', '/api/account/settings'], ['POST', '/api/account/confirm-age'], ['POST', '/api/account/password'],
   ['POST', '/api/account/sign-out-others'], ['POST', '/api/account/delete'], ['POST', '/api/invites/accept'],
+  // Email links (test/email-accounts.test.mjs covers their limits, single use and demo refusal; the outbox is local-only).
+  ['POST', '/api/account/verify-email'], ['POST', '/api/account/resend-verification'], ['POST', '/api/password/forgot'],
+  ['POST', '/api/password/reset'], ['GET', '/api/dev/outbox'],
   ['GET', '/api/menu'], ['POST', '/api/session'],
   ['GET', '/api/staff/directory'], ['GET', '/api/staff'], ['POST', '/api/staff/invites'], ['POST', '/api/staff/grant'],
   ['POST', '/api/staff/invites/revoke'], ['POST', '/api/staff/remove'], ['GET', '/api/venue-qr'],
@@ -424,7 +427,7 @@ test('a removed bartender’s old session token no longer reads staff-only venue
 
 // Finding 1 (docs/THREAT_MODEL.md): sign-up never proves the email address, yet "Add to staff by email" trusts it. Whoever
 // registers a future bartender's address first is given the staff role the owner meant for that person.
-test('adding staff by email does not hand the role to an account that never proved it owns the address', { todo: 'security finding 1' }, async (t) => {
+test('adding staff by email does not hand the role to an account that never proved it owns the address', async (t) => {
   const { call, signUp, ownerManager } = await hosted(t);
   const squatter = await signUp('new.bartender@example.com', 'Not The Bartender');
   const granted = await call('/api/staff/grant', { ...ownerManager, body: { email: 'new.bartender@example.com', role: 'manager' } });

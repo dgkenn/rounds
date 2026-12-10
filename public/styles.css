@@ -650,6 +650,21 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #1E3460; 
 .chip-choice input:focus-visible + span { outline: 2px solid var(--amber); outline-offset: 2px; }
 @media (max-width: 600px) { .account-head { grid-template-columns: auto 1fr; } .account-head > .btn { grid-column: 1 / -1; } .account-row { flex-direction: column; align-items: stretch; } }
 
+/* Email links: forgot password, reset, confirm email, and the local-only outbox. */
+.forgot-row { margin: -4px 0 0; text-align: center; color: var(--muted); }
+.forgot-row .link-button { min-height: 44px; }
+.sign-in-done { margin: 0 0 14px; border-left-color: var(--success); }
+.dev-outbox { display: grid; gap: 8px; margin-top: 14px; }
+.dev-outbox .sign-in-note { margin: 0; }
+.email-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.badge-verified { background: var(--success-wash); color: var(--success); }
+.badge-unverified { background: var(--warning-wash); color: var(--warning); }
+.email-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+.outbox-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 12px; }
+.outbox-item { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--grain-strong); border-radius: var(--r-control); overflow-wrap: anywhere; }
+.outbox-item p { margin: 0; }
+.outbox-link { justify-self: start; text-decoration: none; }
+
 /* Pay with: tiles for each method; ones this device or server cannot use are greyed out. */
 .pay-methods { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 10px; }
 .pay-methods legend { padding: 0; margin-bottom: 8px; font-weight: 600; }

@@ -3,7 +3,7 @@ import { hashPassword, verifyPassword } from './accounts.mjs';
 
 // Accounts for the hosted app: guests sign up with email and password, Google or Apple; staff join a venue through an
 // invite link the owner creates. The owner comes from the server environment (ROUNDS_OWNER_*) and is never a table row.
-// Only hashes of cookie tokens, invite tokens and sign-in states are stored.
+// Only hashes of cookie tokens, invite tokens, email link tokens and sign-in states are stored.
 
 export const ownerId = 'owner';
 const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -14,12 +14,19 @@ export const rememberSeconds = 30 * 86400;
 const browserSessionMs = 12 * 3600_000;
 const inviteMs = 7 * 86400_000;
 const stateMs = 10 * 60_000;
+// Email links: confirming an address works for 24 hours, a password reset for 30 minutes. Each works once.
+export const verifyMs = 24 * 3600_000;
+export const resetMs = 30 * 60_000;
 export const tipChoices = [0, 1800, 2000, 2500, 3000];
 export const payChoices = ['card', 'apple_pay', 'google_pay'];
 // A real, fixed hash, so a sign-in for an email that has no account costs the same as a wrong password.
 const decoyHash = await hashPassword(randomBytes(12).toString('base64url'));
 
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
+// One rule for every new password: sign-up, change and reset.
+function checkPassword(value) {
+  if (typeof value !== 'string' || value.length < 8 || value.length > 200) throw fail(422, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
+}
 
 export function normalEmail(value) {
   const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -54,7 +61,11 @@ export class Identity {
         used_by TEXT, used_at INTEGER, revoked_at INTEGER);
       CREATE TABLE IF NOT EXISTS sign_in_states (
         state_hash TEXT PRIMARY KEY, provider TEXT NOT NULL, binder_hash TEXT NOT NULL, verifier TEXT NOT NULL,
-        nonce TEXT NOT NULL, remember INTEGER NOT NULL, expires_at INTEGER NOT NULL);`);
+        nonce TEXT NOT NULL, remember INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS email_tokens (
+        token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, purpose TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+        email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER);
+      CREATE INDEX IF NOT EXISTS email_tokens_user ON email_tokens (user_id, purpose);`);
     // Added after launch: guest settings and the 21+ confirmation. ADD COLUMN fails harmlessly once it exists.
     for (const column of ["settings TEXT NOT NULL DEFAULT '{}'", 'adult_confirmed_at INTEGER']) {
       try { db.exec(`ALTER TABLE users ADD COLUMN ${column}`); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
@@ -74,6 +85,8 @@ export class Identity {
   sweep(now = Date.now()) {
     this.#db.prepare('DELETE FROM user_sessions WHERE expires_at < ?').run(now);
     this.#db.prepare('DELETE FROM sign_in_states WHERE expires_at < ?').run(now);
+    // Used and expired links are kept a day so a late click still gets a clear "already used" or "expired" answer.
+    this.#db.prepare('DELETE FROM email_tokens WHERE expires_at < ?').run(now - 86400_000);
   }
 
   #tx(work) {
@@ -86,7 +99,7 @@ export class Identity {
   async signUp({ email, password, name, adult }) {
     const address = normalEmail(email);
     if (!address) throw fail(422, 'INVALID_EMAIL', 'Enter a valid email address.');
-    if (typeof password !== 'string' || password.length < 8 || password.length > 200) throw fail(422, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
+    checkPassword(password);
     const displayName = cleanName(name);
     if (!displayName) throw fail(422, 'NAME_REQUIRED', 'Enter your name.');
     if (adult !== true) throw fail(422, 'AGE_REQUIRED', 'Confirm that you are 21 or older.');
@@ -160,6 +173,76 @@ export class Identity {
     });
   }
 
+  // ---- Email links: confirm an address, reset a password ------------------------------------------------------------
+  // The token goes only into the emailed link; the database keeps its SHA-256 hash. A newer link of the same kind
+  // replaces any earlier unused one.
+
+  #issueEmailToken(userId, purpose, email) {
+    const value = token();
+    const now = Date.now();
+    const expiresAt = now + (purpose === 'reset' ? resetMs : verifyMs);
+    this.#tx(() => {
+      this.#db.prepare('DELETE FROM email_tokens WHERE user_id = ? AND purpose = ? AND used_at IS NULL').run(userId, purpose);
+      this.#db.prepare('INSERT INTO email_tokens (token_hash, user_id, purpose, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(digest(value), userId, purpose, email, now, expiresAt);
+    });
+    return { token: value, email, expiresAt };
+  }
+
+  // A link to confirm the account's email, or null when there is nothing to confirm (no email, or already confirmed).
+  createVerification(userId) {
+    const user = this.#user(userId);
+    if (!user.email || user.email_verified) return null;
+    return this.#issueEmailToken(userId, 'verify', user.email);
+  }
+
+  // A reset link for the account with this email, or null. The caller answers the same either way.
+  createPasswordReset(email) {
+    const address = normalEmail(email);
+    const user = address ? this.#db.prepare('SELECT id FROM users WHERE email = ?').get(address) : null;
+    return user ? this.#issueEmailToken(user.id, 'reset', address) : null;
+  }
+
+  // Inside a transaction: the live row for a link, or a clear error. Nothing is changed here.
+  #emailToken(value, purpose) {
+    const kind = purpose === 'reset' ? 'reset' : 'confirmation';
+    const ask = purpose === 'reset' ? 'Ask for a new reset link.' : 'Open Account and choose Resend link.';
+    const row = isToken(value) ? this.#db.prepare('SELECT * FROM email_tokens WHERE token_hash = ? AND purpose = ?').get(digest(value), purpose) : null;
+    const user = row ? this.#db.prepare('SELECT id, email FROM users WHERE id = ?').get(row.user_id) : null;
+    if (!row || !user || user.email !== row.email) throw fail(404, purpose === 'reset' ? 'RESET_LINK_INVALID' : 'VERIFY_LINK_INVALID', `This ${kind} link is not valid. It may have been replaced by a newer one. ${ask}`);
+    if (row.used_at) throw fail(409, purpose === 'reset' ? 'RESET_LINK_USED' : 'VERIFY_LINK_USED', `This ${kind} link was already used. ${ask}`);
+    if (row.expires_at <= Date.now()) throw fail(410, purpose === 'reset' ? 'RESET_LINK_EXPIRED' : 'VERIFY_LINK_EXPIRED', `This ${kind} link has expired. ${ask}`);
+    return row;
+  }
+
+  // Confirming needs the browser to be signed in to the same account. Otherwise someone who signed up with another
+  // person's address could get it confirmed just by that person clicking the link out of curiosity.
+  verifyEmail(value, userId) {
+    return this.#tx(() => {
+      const row = this.#emailToken(value, 'verify');
+      if (row.user_id !== userId) throw fail(403, 'VERIFY_OTHER_ACCOUNT', 'This link is for a different Rounds account. Sign in to the account that uses that email, then open the link again.');
+      this.#db.prepare('UPDATE email_tokens SET used_at = ? WHERE token_hash = ?').run(Date.now(), row.token_hash);
+      this.#db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(row.user_id);
+      return { userId: row.user_id, email: row.email };
+    });
+  }
+
+  // Sets the new password, marks the email confirmed (the link proved it) and signs out every device.
+  // A weak password is refused before the link is used, so the person can try again with the same link.
+  async resetPassword(value, password) {
+    checkPassword(password);
+    this.#emailToken(value, 'reset'); // a quick read first, so a bad link costs no password hashing
+    const hash = await hashPassword(password);
+    return this.#tx(() => {
+      const row = this.#emailToken(value, 'reset');
+      this.#db.prepare('UPDATE email_tokens SET used_at = ? WHERE token_hash = ?').run(Date.now(), row.token_hash);
+      this.#db.prepare('DELETE FROM email_tokens WHERE user_id = ? AND used_at IS NULL').run(row.user_id);
+      this.#db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(hash, row.user_id);
+      this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(row.user_id);
+      return { userId: row.user_id, email: row.email };
+    });
+  }
+
   // ---- Browser sign-ins (HttpOnly cookie) ---------------------------------------------------------------------------
 
   createSession(userId, remember) {
@@ -206,7 +289,7 @@ export class Identity {
     const roles = Object.fromEntries(this.#db.prepare('SELECT venue_id, role FROM staff WHERE user_id = ?').all(userId).map((row) => [row.venue_id, row.role]));
     return { userId, name: user.name, email: user.email, owner: false, username: user.email ?? user.name, roles,
       settings: this.#settings(user), hasPassword: Boolean(user.password_hash), linked: { google: Boolean(user.google_sub), apple: Boolean(user.apple_sub) },
-      adultConfirmed: Boolean(user.adult_confirmed_at), memberSince: user.created_at };
+      emailVerified: Boolean(user.email && user.email_verified), adultConfirmed: Boolean(user.adult_confirmed_at), memberSince: user.created_at };
   }
 
   // ---- Account settings (guests and staff; the owner's sign-in lives in the server environment) ------------------------
@@ -260,7 +343,7 @@ export class Identity {
   // Every other signed-in device is signed out; this one stays.
   async setPassword(userId, { current, next }, keepToken) {
     const user = this.#user(userId);
-    if (typeof next !== 'string' || next.length < 8 || next.length > 200) throw fail(422, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
+    checkPassword(next);
     if (user.password_hash) {
       if (!(await verifyPassword(typeof current === 'string' ? current : '', user.password_hash))) throw fail(403, 'WRONG_PASSWORD', 'Your current password is not right.');
     } else if (!user.email || !user.email_verified) {
@@ -293,6 +376,7 @@ export class Identity {
     }
     this.#tx(() => {
       this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
+      this.#db.prepare('DELETE FROM email_tokens WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM staff WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM users WHERE id = ?').run(userId);
     });
@@ -345,8 +429,10 @@ export class Identity {
     if (!staffRoles.has(role)) throw fail(422, 'INVALID_ROLE', 'Choose bartender or manager.');
     const address = normalEmail(email);
     if (!address) throw fail(422, 'INVALID_EMAIL', 'Enter a valid email address.');
-    const user = this.#db.prepare('SELECT id, name FROM users WHERE email = ?').get(address);
+    const user = this.#db.prepare('SELECT id, name, email_verified FROM users WHERE email = ?').get(address);
     if (!user) throw fail(404, 'ACCOUNT_NOT_FOUND', 'No Rounds account uses that email. Ask them to create one first, or send an invite link.');
+    // Anyone can sign up with any address, so only an account that proved it owns the address may be given staff access by it.
+    if (!user.email_verified) throw fail(409, 'EMAIL_NOT_VERIFIED', 'That account has not confirmed its email yet. Ask them to open the link Rounds emailed them (Account, Resend link), or send an invite link instead.');
     this.#db.prepare(`INSERT INTO staff (venue_id, user_id, role, name, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT (venue_id, user_id) DO UPDATE SET role = excluded.role, added_by = excluded.added_by, added_at = excluded.added_at`)
       .run(venueId, user.id, role, user.name, grantedBy, Date.now());

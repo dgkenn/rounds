@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { RoundsService } from '../src/domain.mjs';
 
 test('seeded service sequences preserve payment, ledger, refund and POS invariants', async (t) => {
-  const service = new RoundsService({ dbPath: ':memory:', providerPath: ':memory:' });
+  // One seeded guest places 160 rounds to exercise the money invariants; the hourly card-testing limit is tested in rate-limits.
+  const service = new RoundsService({ dbPath: ':memory:', providerPath: ':memory:', holdLimits: { perHour: 1000, declinesPerHour: 1000 } });
   t.after(() => service.close());
   let seed = 0xa8dc7193;
   const next = (max) => {

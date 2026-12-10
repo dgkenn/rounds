@@ -148,6 +148,10 @@ test('a staff member who made their own account is added by the owner by email',
   await kim.getByLabel('I’m 21 or older', { exact: false }).check();
   await kim.getByRole('button', { name: 'Create account' }).click();
   await expect(kim.getByRole('button', { name: 'Bartender', exact: true })).toHaveCount(0);
+  // Only an account that confirmed its email can be added by email: Kim opens the link Rounds emailed her.
+  await expect(kim.getByRole('button', { name: 'Account settings for Kim Park' })).toBeVisible();
+  await kim.goto(app.mailer.outbox.latest('kim@example.com').text.match(/http\S+#verify=[\w-]+/)[0]);
+  await expect(kim.getByText('Your email is confirmed.')).toBeVisible();
 
   const ownerPage = await (await browser.newContext({ viewport: { width: 1366, height: 900 } })).newPage();
   await ownerPage.goto(`${address}/?venue=small-victories`);
