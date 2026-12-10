@@ -258,11 +258,17 @@ test('throwaway accounts holding every single pickup word cannot stop the venue 
 });
 
 // Finding 8: every demo visitor shares one demo venue. One visitor's demo bartender can conjure sample patrons until every
-// pickup word is taken (or the demo manager pauses ordering), and the demo stops working for everyone else.
-test('one demo visitor cannot break the shared demo for everyone else', { todo: 'security finding 8' }, async (t) => {
+// pickup word is taken (or the demo manager pauses ordering), and the demo stops working for everyone else. Sample patrons are
+// now capped at twelve waiting at once; pausing and settings changes by a demo manager are still shared (documented, open).
+test('one demo visitor cannot fill the shared demo with sample patrons', async (t) => {
   const { call } = await start(t, { demo: true });
   const bartender = (await call('/api/demo/session', { body: { role: 'bartender', staffId: 'bartender-a' } })).body.data.token;
-  for (let patron = 0; patron < 45; patron += 1) await call('/api/demo/patron', { token: bartender, body: {} });
+  const statuses = [];
+  for (let patron = 0; patron < pickupWords.length + 5; patron += 1) statuses.push((await call('/api/demo/patron', { token: bartender, body: {} })).status);
+  assert.deepEqual(statuses.slice(0, 12), Array(12).fill(201));
+  assert.ok(statuses.slice(12).every((status) => status === 409), `${[...new Set(statuses.slice(12))]}`);
+  const waiting = (await call('/api/orders', { token: bartender })).body.data.filter((order) => order.customerId.startsWith('demo-patron-') && !order.ownerId && !order.closedAt);
+  assert.equal(waiting.length, 12);
   const visitor = (await call('/api/demo/session', { body: { role: 'customer' } })).body.data.token;
   const result = await call('/api/orders', { token: visitor, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Visitor', tipBps: 2000, idempotencyKey: randomUUID() } });
   assert.equal(result.status, 201, `${result.status} ${JSON.stringify(result.body)}`);

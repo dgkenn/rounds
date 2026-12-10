@@ -22,7 +22,7 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 | 12 | Medium (latent) | Square and Toast credentials are per server, not per venue | review only |
 | 9 | Low–Medium | `/auth/*/start` has no rate limit and each call stores a row until restart | rate-limits, **fixed** 2026-12-10 |
 | 11 | Low | Expired sessions, sign-in states and demo sessions are deleted only at start-up | review only, **fixed** 2026-12-10 (swept every 10 minutes) |
-| 8 | Low | One demo visitor can break the shared demo for everyone | rate-limits, todo |
+| 8 | Low | One demo visitor can break the shared demo for everyone | rate-limits, **partly fixed** 2026-12-10 (sample patrons capped; demo settings still shared) |
 | 3 | Low | `GET /api/menu` trusts a stale staff session token | tenant-isolation, **fixed** 2026-12-10 |
 | 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | rate-limits, **fixed** 2026-12-10 (HSTS, `__Host-` cookie with a transition, Permissions-Policy) |
 | 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | browser sign-in spec, **fixed** 2026-12-10 |
@@ -133,6 +133,10 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
   other demo visitor's order fails or the demo looks broken until a restart. No real data or money is reachable (verified below).
 - Fix: give each demo visitor their own demo venue id (the service already scopes everything by venue), or reset the demo world on a
   timer; cap sample patrons per demo session.
+- **Partly fixed 2026-12-10.** Sample patrons are capped at twelve waiting (unclaimed, open) at once in the demo world; more are
+  refused with 409. With the two-word pickup codes (finding 7) the demo can no longer run out of codes either. Still open: a demo
+  manager can pause ordering, change tax or turn tabs off for every demo visitor until a restart. The real fix is one demo venue per
+  visitor or a timed reset; not small, so left for later. Test: rate-limits (twelve patrons, then 409; a visitor still orders).
 
 ### 3. Low: `GET /api/menu` trusts a session token without the account checks
 

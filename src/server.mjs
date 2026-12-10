@@ -679,6 +679,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           await bodyOf(req);
           if (!demoWorking) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
           if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
+          // The demo is one shared world: one visitor cannot fill it with sample patrons for everyone else (security finding 8).
+          const waitingPatrons = svc.listOrders(actor).filter((order) => order.customerId.startsWith('demo-patron-') && !order.ownerId && !order.closedAt).length;
+          if (waitingPatrons >= 12) throw fail(409, 'DEMO_PATRONS_WAITING', 'Twelve sample guests are already waiting. Claim or serve some first.');
           return json(201, { data: await demoPatron(demoWorld.service, actor.venueId) });
         }
         if (req.method === 'GET' && path === '/api/push/key') return json(200, { data: { publicKey: svc.pushKey() } });
