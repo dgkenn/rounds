@@ -109,7 +109,7 @@ function etagMatches(header, tag) {
 // mailer: from createMailer (email.mjs). Left out, a local server keeps a simulated outbox and a hosted one has no email.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
   owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, durableStorage = false, mailer = null,
-  applePayDomainAssociation = null,
+  applePayDomainAssociation = null, clientAddress = null,
   // Monitoring (src/alerts.mjs): opsToken turns on GET /api/ops/status; alertWebhookUrl gets alerts as Slack/Discord JSON.
   // extraChecks add checks to both; clock is for tests.
   opsToken = null, alertWebhookUrl = null, alertFetch = fetch, alertLog = undefined, extraChecks = [], clock = Date.now } = {}) {
@@ -128,6 +128,16 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   if (publicHost && !owner) throw new Error('A public address needs the owner sign-in (ROUNDS_OWNER_USERNAME and ROUNDS_OWNER_PASSWORD_HASH).');
   if (publicHost && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(publicHost)) throw new Error('The public host must be a plain host name.');
   if (!publicHost && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Demo identities require a loopback listener.');
+  // Which forwarded value is the client on the public host (security finding 16). hops: how many proxies append to
+  // X-Forwarded-For; the client is that many entries from the end (1 = only the host's proxy). header: one header a trusted
+  // edge sets to the client address, read instead (ROUNDS_CLIENT_IP_HEADER, or ROUNDS_PROXY_HOPS for hops).
+  const clientHeader = typeof clientAddress?.header === 'string' ? clientAddress.header.toLowerCase() : null;
+  const proxyHops = clientAddress?.hops ?? 1;
+  if (clientAddress?.header !== undefined && clientAddress.header !== null && (!/^[a-z0-9-]{1,64}$/.test(clientHeader ?? '') || clientAddress.hops !== undefined
+    || ['cookie', 'host', 'authorization', 'x-forwarded-for', 'x-rounds-session', 'origin'].includes(clientHeader))) {
+    throw new Error('The client address header must be one plain header name a trusted proxy sets (and no proxy hop count with it).');
+  }
+  if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('The client address rule needs 1 to 5 proxy hops.');
   mailer ??= createMailer({}, { publicHost });
   // The simulated outbox is for a local computer only; a hosted server must use a real provider or say it has none.
   if (publicHost && mailer.simulated) throw new Error('A public address cannot use the simulated email outbox.');
@@ -296,8 +306,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       let url;
       try { url = new URL(req.url, 'http://rounds.local'); } catch { throw fail(400, 'BAD_REQUEST', 'Malformed request path.'); }
       const path = url.pathname;
-      // Behind Render's proxy every socket is the proxy's; the client is the last X-Forwarded-For entry (the one the proxy adds).
-      const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
+      // Behind Render's proxy every socket is the proxy's; the client is the X-Forwarded-For entry the first trusted proxy added
+      // (the last one by default), or the one header a trusted edge sets (see clientAddress above, security finding 16).
+      const forwarded = !isPublic ? '' : clientHeader ? String(req.headers[clientHeader] ?? '').trim() : String(req.headers['x-forwarded-for'] ?? '').split(',').at(-proxyHops)?.trim();
+      const address = forwarded || req.socket.remoteAddress;
       // Per-minute request budgets, by bucket.
       const spend = (bucket, now = Date.now()) => {
         let count = limits.get(bucket);
@@ -787,6 +799,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const mailer = createMailer(process.env, { publicHost });
   const app = await createApplication({ mailer, mode: process.env.ROUNDS_MODE ?? 'simulation', host: publicHost ? '0.0.0.0' : process.env.HOST ?? '127.0.0.1',
     owner, publicHost, oauth, square, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
+    // Which forwarded address is the client (docs/THREAT_MODEL.md, finding 16). Unset: the last X-Forwarded-For entry.
+    clientAddress: { ...(process.env.ROUNDS_CLIENT_IP_HEADER && { header: process.env.ROUNDS_CLIENT_IP_HEADER }), ...(process.env.ROUNDS_PROXY_HOPS && { hops: Number(process.env.ROUNDS_PROXY_HOPS) }) },
     // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
     black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null,
     // Demo only: ROUNDS_BIG_TIP=demo flags tips of 25% or more to the guest and the bartender.

@@ -27,7 +27,7 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 | 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | rate-limits, **fixed** 2026-12-10 (HSTS, `__Host-` cookie with a transition, Permissions-Policy) |
 | 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | review only |
 | 15 | Low | The hosted server also answers loopback `Host` names | rate-limits, **fixed** 2026-12-10 |
-| 16 | Low / verify | `X-Forwarded-For` last-hop rule is assumed, not verified on Render | review only |
+| 16 | Low / verify | `X-Forwarded-For` last-hop rule is assumed, not verified on Render | rate-limits; rule **configurable** 2026-12-10, Render behaviour **still unverified** |
 | 17 | Low | Sign-up reveals which emails have accounts | review only |
 | 18–22 | Info | See "Informational" below | review only |
 
@@ -186,6 +186,18 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
   Render (or Cloudflare in front of it) appends its own hop last, every client behind one edge shares a lock and twenty wrong passwords
   lock out a whole region. Not checkable from here (no requests to the live host); confirm with a test request on Render and record
   the result. `test/rate-limits.test.mjs` covers the intended behaviour.
+- **Configurable 2026-12-10; still not verified on Render.** Render's documentation could not be read from the review machine
+  (render.com is outside its network allow-list) and no request was sent to the hosted site, so the rule is still an assumption. It is
+  now a setting: `ROUNDS_PROXY_HOPS=N` takes the Nth entry from the end (default 1), or `ROUNDS_CLIENT_IP_HEADER=<name>` reads one
+  header a trusted edge sets (for example `true-client-ip` or `cf-connecting-ip`, only if Render documents that it sets and
+  overwrites it) and ignores `X-Forwarded-For`. Bad values (0 or more than 5 hops, both at once, `cookie`, `host`, `x-forwarded-for`)
+  stop the server at start. Test: rate-limits (two hops: one client through three edges shares one lock, other clients do not, a
+  forged front entry does not move it; header mode; bad settings refused).
+- How the owner checks it, with a throwaway account (it locks the address for 15 minutes): from phone data (network A), enter 20
+  wrong passwords for made-up emails; then sign in correctly from a laptop on another network (B). B must sign in and A must get
+  "Too many wrong passwords". If B is locked too, the last entry is an edge address shared by both: set `ROUNDS_PROXY_HOPS=2` and
+  repeat. If A is never locked, the last entry changes per request (a client-controlled or rotating value): stop and look at the
+  headers Render sends before going live.
 
 ### 17. Low: account enumeration
 

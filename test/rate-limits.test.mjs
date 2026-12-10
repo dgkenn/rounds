@@ -25,9 +25,9 @@ async function start(t, options = {}) {
   const url = await app.listen(0);
   t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
   // from: the client address the proxy reports (X-Forwarded-For); only used when the app runs with a public host.
-  function call(path, { body, cookie, token, from, method } = {}) {
+  function call(path, { body, cookie, token, from, method, headers: extra } = {}) {
     const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}), ...(token ? { 'X-Rounds-Session': token } : {}),
-      ...(options.publicHost ? { Host: publicHost, 'X-Forwarded-For': from ?? '192.0.2.1' } : {}) };
+      ...(options.publicHost ? { Host: publicHost, 'X-Forwarded-For': from ?? '192.0.2.1' } : {}), ...extra };
     return new Promise((accept, reject) => {
       const request = httpRequest(url + path, { method: method ?? (body === undefined ? 'GET' : 'POST'), headers }, (response) => {
         let text = '';
@@ -78,6 +78,30 @@ test('sign-in (hosted): twenty wrong passwords lock the client address the proxy
   assert.equal((await login('guest@example.com', guestPassword, '198.51.100.7')).status, 200);
   // The proxy appends the real client address; a forged first entry does not change which address is counted.
   assert.equal((await login('guest@example.com', guestPassword, '198.51.100.7, 203.0.113.9')).status, 429);
+});
+
+// Finding 16: which forwarded entry is the client depends on the proxies in front of the app, which cannot be tested from here.
+// The rule is a setting: how many proxies append to X-Forwarded-For, or one header that a trusted edge sets to the client address.
+test('hosted: the client address rule can count more proxies, or read one trusted header instead', async (t) => {
+  const wrong = (call, extra) => call('/api/login', { body: { username: `nobody${randomUUID()}@example.com`, password: 'wrong password' }, ...extra });
+  const right = (call, extra) => call('/api/login', { body: { username: owner.username, password: owner.password }, ...extra });
+  // Two proxies append: the client is the second entry from the end, whichever edge it came through.
+  const twoHops = await start(t, { publicHost, clientAddress: { hops: 2 } });
+  for (let attempt = 0; attempt < 20; attempt += 1) assert.equal((await wrong(twoHops.call, { from: `203.0.113.9, 10.0.0.${attempt % 3}` })).status, 401);
+  assert.equal((await right(twoHops.call, { from: '203.0.113.9, 10.0.0.7' })).status, 429);
+  assert.equal((await right(twoHops.call, { from: '198.51.100.7, 10.0.0.1' })).status, 200);
+  // A forged entry in front does not move the count.
+  assert.equal((await right(twoHops.call, { from: '198.51.100.99, 203.0.113.9, 10.0.0.1' })).status, 429);
+  // A trusted edge header: X-Forwarded-For is ignored.
+  const edge = await start(t, { publicHost, clientAddress: { header: 'true-client-ip' } });
+  for (let attempt = 0; attempt < 20; attempt += 1) assert.equal((await wrong(edge.call, { from: `192.0.2.${attempt}`, headers: { 'True-Client-IP': '203.0.113.9' } })).status, 401);
+  assert.equal((await right(edge.call, { from: '192.0.2.200', headers: { 'True-Client-IP': '203.0.113.9' } })).status, 429);
+  assert.equal((await right(edge.call, { from: '203.0.113.9', headers: { 'True-Client-IP': '198.51.100.7' } })).status, 200);
+  // Nonsense settings stop the server at start, rather than silently counting the wrong address.
+  for (const clientAddress of [{ hops: 0 }, { hops: 1.5 }, { hops: 9 }, { header: 'x forwarded' }, { header: 'cookie' }, { hops: 2, header: 'true-client-ip' }]) {
+    await assert.rejects(createApplication({ dataDir: join(tmpdir(), 'rounds-unused'), workerInterval: 0, publicHost, clientAddress,
+      owner: { username: owner.username, passwordHash: await hashPassword(owner.password) } }), /client address/i, JSON.stringify(clientAddress));
+  }
 });
 
 test('account-page password checks share the sign-in lockout', async (t) => {
