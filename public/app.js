@@ -1820,7 +1820,7 @@ function disableTile(method, note) {
 }
 
 // Returns { method, sourceId } or null (and says why in the dialog).
-async function paymentToken(totalCents, chosen) {
+async function paymentToken(totalCents, chosen, verify = null) {
   const method = chosen ?? $('#checkout-form input[name="method"]:checked')?.value;
   if (!method) { payError('Choose how to pay.'); return null; }
   if (!squareOn()) return { method: 'simulated' };
@@ -1830,7 +1830,11 @@ async function paymentToken(totalCents, chosen) {
   if (submit?.disabled) return null;
   if (submit) submit.disabled = true;
   try {
-    const result = await source.tokenize();
+    // Saving a card asks Square to verify the buyer for both the hold and the saved card (CHARGE_AND_STORE).
+    const result = verify && method === 'card'
+      ? await source.tokenize({ amount: (totalCents / 100).toFixed(2), currencyCode: 'USD', intent: verify.intent, customerInitiated: true, sellerKeyedIn: false,
+        billingContact: { givenName: verify.givenName, familyName: verify.familyName } })
+      : await source.tokenize();
     if (result.status === 'OK' && result.token) return { method, sourceId: result.token };
     if (result.status === 'Cancel') return null;
     payError(result.errors?.[0]?.message ?? 'Check the card details and try again.');
@@ -2449,11 +2453,20 @@ function roomNotice(tab) {
   const cheapest = Math.min(...state.menu.filter(item => item.available).map(item => item.price), 1000);
   const nearlyFull = tab.headroom < Math.ceil(cheapest * (1 + tabCapBps() / 10000) * 1.1);
   if (checking) return '<p class="inline-warning">Checking the bigger hold with your card…</p>';
-  if (!tab.roomRequested && !nearlyFull) return '';
+  if (!tab.roomRequested && (!nearlyFull || tab.savedCard?.state === 'saved')) return '';
   if (tab.hold.amount >= maxTabHold) return '<p class="inline-warning">Your tab is as big as a tab can get. Close it with your bartender, then open a new one to keep going.</p>';
   const lead = declined ? 'Your card didn’t approve a bigger hold. Try another card to keep ordering.'
     : tab.roomRequested ? 'Your bartender needs more room on your tab to add your next drink.' : 'Your tab is almost full. Add room so your next drink can go on.';
   return `<div class="room-ask stack"><p class="inline-warning">${lead}</p>${option('Approve more room', 'tab-raise', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })}</div>`;
+}
+
+function savedCardNote(tab) {
+  const card = tab.savedCard;
+  if (!card || card.state === 'removed') return '';
+  if (card.state === 'saving') return '<p class="fine-print">Saving your card for this tab…</p>';
+  if (card.state === 'refused') return '<p class="fine-print">Your card couldn’t be saved, so you’ll approve more room yourself if the tab fills up.</p>';
+  if (card.state === 'removing') return '<p class="fine-print">Removing your saved card…</p>';
+  return `<div class="saved-card stack"><p class="fine-print">${escape(card.brand ? human(card.brand) : 'Card')} ending ${escape(card.last4 ?? '••••')} is saved for this tab, so it adds room by itself. It’s removed when the tab closes.</p>${option('Remove saved card', 'tab-card-forget', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}</div>`;
 }
 
 function tabReceipt(tab) {
@@ -2492,7 +2505,7 @@ function customerTab() {
   const closing = tab.closingNotice ? `<p class="inline-warning">Last call. Close your tab with your bartender. Open tabs close by themselves at ${escape(clock(tab.autoCloseAt))} with ${tab.tipChosen ? `your ${tab.tipBps / 100}%` : `a ${tabCapBps() / 100}%`} tip.</p>` : '';
   return `<div class="tracking-layout">
     <section class="pickup-hero c-${colorClass(tab)}${qr ? ' has-qr' : ''}" aria-labelledby="tab-title"><h2 id="tab-title" class="sr-only">Your tab</h2><p class="pickup-label">Your tab is open</p>${qr}<div role="img" aria-label="${escape(`${tab.color} ${tab.number}, ${tab.word}`)}"><p class="pickup-name">${escape(say(tab.color))} ${escape(tab.number)}</p><p class="pickup-word">${escape(say(tab.word))}</p></div><p class="pickup-fallback">Order out loud. The bartender finds your tab by this QR, or say <strong>${escape(spoken)}</strong>.</p>${closing}</section>
-    <aside class="panel receipt">${panelHeading('Your tab', chip(count(tab.drinks, 'drink')))}<div class="panel-body stack">${tabReceipt(tab)}${roomNotice(tab)}
+    <aside class="panel receipt">${panelHeading('Your tab', chip(count(tab.drinks, 'drink')))}<div class="panel-body stack">${tabReceipt(tab)}${roomNotice(tab)}${savedCardNote(tab)}
       ${notify ? `<div class="button-row">${notify}</div>` : ''}
       <section class="tab-close"><h3>Done for the night?</h3><p class="fine-print">Pick a tip, then close out with your bartender. Picking a tip doesn’t charge you; your bartender closes the tab.</p><div class="tip-grid">${tips}</div>
       ${tab.tipChosen ? `<p class="inline-success">Ready to close with a ${tab.tipBps / 100}% tip: ${money(tab.money.total)}. Let your bartender know.</p>` : ''}</section>
@@ -2538,16 +2551,25 @@ function tabHoldDialog({ title, amount, raise }) {
   const amounts = '';
   const chosen = () => raise ? Math.min(findTab(raise).hold.amount + Math.max(4000, state.config?.tabHold ?? 6000), maxTabHold) : amount;
   const label = (total, method) => (raise ? (method === 'apple_pay' ? 'Approve with Apple Pay' : 'Approve more room') : (method === 'apple_pay' ? 'Open tab with Apple Pay' : 'Open tab'));
-  openDialog(title, `<form id="checkout-form" class="stack" novalidate>${names}${amounts}${payPicker()}<p class="fine-print">${raise ? 'A bigger hold is placed on your card and replaces the current one. It isn’t a charge: you still pay only for what you drink.' : `A hold is placed on your card. It isn’t a charge: you pay only for what you drink, plus a ${money(state.config?.customerFee ?? 99)} Rounds fee when the tab closes.`}</p><p class="form-error" id="pay-error" role="alert" hidden></p><button class="btn btn-primary wide" id="pay-submit">${label(chosen())}</button><div id="google-pay-button" hidden></div></form>`, async form => {
-    const payment = await paymentToken(chosen());
+  const save = raise ? '' : `<label class="check-field" id="save-card-field"><input type="checkbox" name="saveCard" id="save-card"><span>Save this card for this tab, so it can add room by itself when you order more. It’s removed when the tab closes.</span></label>`;
+  openDialog(title, `<form id="checkout-form" class="stack" novalidate>${names}${amounts}${payPicker()}${save}<p class="fine-print">${raise ? 'A bigger hold is placed on your card and replaces the current one. It isn’t a charge: you still pay only for what you drink.' : `A hold is placed on your card. It isn’t a charge: you pay only for what you drink, plus a ${money(state.config?.customerFee ?? 99)} Rounds fee when the tab closes.`}</p><p class="form-error" id="pay-error" role="alert" hidden></p><button class="btn btn-primary wide" id="pay-submit">${label(chosen())}</button><div id="google-pay-button" hidden></div></form>`, async form => {
+    const saving = savingCard();
+    const payment = await paymentToken(chosen(), undefined, saving ? { intent: 'CHARGE_AND_STORE', givenName: String(form.get('firstName') ?? '').trim(), familyName: String(form.get('lastName') ?? '').trim() } : null);
     if (payment) send(form, payment);
   });
+  // Only a card can be saved; Apple Pay and Google Pay can't, so the choice is hidden for them.
+  const saveable = () => ['card', 'simulated'].includes($('#checkout-form input[name="method"]:checked')?.value);
+  const savingCard = () => !raise && saveable() && Boolean($('#save-card')?.checked);
+  const syncSave = () => { const field = $('#save-card-field'); if (field) field.hidden = !saveable(); };
+  $('#checkout-form')?.addEventListener('change', syncSave);
+  syncSave();
   const send = (form, payment) => {
     dialog.close();
     if (raise) return tabCall(`/${encodeURIComponent(raise)}/raise`, { amount: chosen(), idempotencyKey: crypto.randomUUID(), payment },
       tab => tab.raise?.state === 'succeeded' ? 'Done. Your bartender can keep pouring.' : tab.raise?.state === 'failed' ? { text: 'Your card didn’t approve a bigger hold.', type: 'warning' } : { text: 'Still checking the bigger hold with your card.', type: 'warning' });
     return perform(async () => {
-      const tab = saveTab(await request('/tabs', { method: 'POST', body: { firstName: String(form.get('firstName') ?? '').trim(), lastName: String(form.get('lastName') ?? '').trim(), idempotencyKey: crypto.randomUUID(), payment } }));
+      const tab = saveTab(await request('/tabs', { method: 'POST', body: { firstName: String(form.get('firstName') ?? '').trim(), lastName: String(form.get('lastName') ?? '').trim(), idempotencyKey: crypto.randomUUID(), payment,
+        ...(savingCard() && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}) } }));
       state.customerView = 'tab';
       return tab;
     }, tab => tab.state === 'open' ? 'Your tab is open. Order at the bar.' : tab.state === 'declined' ? { text: 'Your card didn’t take the hold. Nothing was charged.', type: 'warning' } : { text: 'Still checking your card. Nothing is charged while it does.', type: 'warning' });
@@ -2597,6 +2619,8 @@ function tabDrinkRows(tab) {
   const fits = price => Math.round(price * (1 + (state.config?.taxBps ?? 0) / 10000 + tabCapBps() / 10000)) <= tab.headroom;
   return items.map(item => `<div class="prep-row"><div><strong>${escape(item.name)}</strong><p>${money(item.price)}</p></div>${fits(item.price)
     ? option('Add', 'tab-add', `${tab.id}/${item.id}`, { className: 'btn btn-small', disabled: prohibited() || !checked, ariaLabel: `Add ${item.name} to the tab` })
+    // The guest's saved card adds room first; the drink goes on once the bigger hold is confirmed.
+    : tab.autoRoom ? option('Add', 'tab-add', `${tab.id}/${item.id}`, { className: 'btn btn-small', disabled: prohibited() || !checked, ariaLabel: `Add ${item.name} to the tab, adding room on the guest’s saved card` })
     : tab.roomRequested && tab.raise?.state !== 'failed' ? chip('Waiting for guest', 'warning')
     // Doesn't fit: trying it anyway is how the guest gets asked. The server refuses the drink and pings their phone.
     : option('Ask guest for room', 'tab-add', `${tab.id}/${item.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited() || !checked, ariaLabel: `Ask the guest for room for ${item.name}` })}</div>`).join('');
@@ -2611,7 +2635,7 @@ function tabDetail(tab) {
       : `<p class="fine-print">Waiting for the guest to pick a tip on their phone.</p>${option(`Guest left: close at ${tabCapBps() / 100}%`, 'tab-close-default', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}`;
   return `<div class="tab-detail stack">${option('<span aria-hidden="true">‹</span> All tabs', 'tab-back', '', { className: 'btn btn-quiet back-button' })}
     <div class="dialog-order">${identity(tab)}${guestCard(tab)}</div>${tab.closingNotice && open ? '<p class="inline-warning">Last call sent. This tab closes by itself soon.</p>' : ''}
-    ${open ? `${tabMeter(tab)}${tab.roomRequested ? `<p class="inline-warning">${tab.raise?.state === 'failed' ? 'The guest’s card didn’t approve more room. Ask for another card, or close the tab.' : 'The next drink didn’t fit. The guest has been asked to approve more room on their phone.'}</p>` : ''}<label class="check-field"><input type="checkbox" id="tab-id-check" data-tab="${escape(tab.id)}"${checked ? ' checked' : ''}><span>I checked this guest’s ID and can serve them.</span></label>
+    ${open ? `${tabMeter(tab)}${tab.autoRoom ? '<p class="fine-print">The guest saved their card: the tab adds room by itself.</p>' : ''}${tab.roomRequested ? `<p class="inline-warning">${tab.raise?.state === 'failed' ? 'The guest’s card didn’t approve more room. Ask for another card, or close the tab.' : 'The next drink didn’t fit. The guest has been asked to approve more room on their phone.'}</p>` : ''}<label class="check-field"><input type="checkbox" id="tab-id-check" data-tab="${escape(tab.id)}"${checked ? ' checked' : ''}><span>I checked this guest’s ID and can serve them.</span></label>
     <div class="search-field">${icon('search')}<input id="tab-drink-search" type="search" value="${escape(state.tabDrinkSearch)}" aria-label="Find a drink to add" placeholder="Add a drink" autocomplete="off"></div><div id="tab-drinks">${tabDrinkRows(tab)}</div>` : ''}
     <section><h3>On the tab</h3>${lines.length ? lines.map(line => `<div class="prep-row"><div><strong>${escape(line.name)}</strong><p>${money(line.unitPrice)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</p></div>${open ? option('Remove', 'tab-remove', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Remove ${line.name}` }) : ''}</div>`).join('') : '<p class="muted">Nothing yet.</p>'}
     ${lines.length ? priceLines(tab.money, open) : ''}</section>${close}</div>`;
@@ -2720,6 +2744,7 @@ const actionHandlers = {
   'qr-full': showQrFull,
   'open-tab': () => tabHoldDialog({ title: 'Open a tab', amount: state.config?.tabHold ?? 6000 }),
   'tab-raise': id => tabHoldDialog({ title: 'More room on your tab', raise: id }),
+  'tab-card-forget': id => tabCall(`/${encodeURIComponent(id)}/card`, {}, () => 'Saved card removed. You’ll approve more room yourself if you need it.'),
   'tab-tip': value => { const [id, bps] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/tip`, { tipBps: Number(bps) }, 'Tip saved. Close out with your bartender.'); },
   'tab-qr-full': showTabQr,
   'tab-notify': enableTabAlerts,

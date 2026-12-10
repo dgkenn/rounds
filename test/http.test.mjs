@@ -331,3 +331,18 @@ test('HTTP bar tab: open, ring drinks, tip, close; boundaries and the QR hold', 
   assert.equal((await request('/api/push/key', guest.token)).body.data.publicKey, null);
   assert.equal((await request('/api/push/subscribe', guest.token, { endpoint: 'https://fcm.googleapis.com/x', keys: {} })).status, 404);
 });
+
+test('Apple Pay: the domain verification file is served exactly as given, and not at all when unset', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'rounds-applepay-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const association = '7B227073704964223A2239373943394538343346343131343044463144313834343232393232313734313034353044314339464446394437384337313531303944334643463542433731227D';
+  const path = '/.well-known/apple-developer-merchantid-domain-association';
+  const app = await createApplication({ dataDir: join(folder, 'on'), workerInterval: 0, applePayDomainAssociation: association });
+  t.after(() => app.close());
+  const response = await fetch((await app.listen(0)) + path);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), association);
+  const off = await createApplication({ dataDir: join(folder, 'off'), workerInterval: 0 });
+  t.after(() => off.close());
+  assert.equal((await fetch((await off.listen(0)) + path)).status, 404);
+});

@@ -36,7 +36,7 @@ const ROUTES = [
   ['POST', '/api/closeouts/:id/entered'], ['POST', '/api/closeouts/:id/verify'], ['POST', '/api/closeouts/:id/waive'],
   ['POST', '/api/simulator/toast/enter'], ['POST', '/api/demo/patron'], ['GET', '/api/push/key'], ['POST', '/api/push/subscribe'],
   ['GET', '/api/tabs'], ['POST', '/api/tabs'], ['GET', '/api/tabs/:id'], ['GET', '/api/tabs/:id/qr'],
-  ...['drinks', 'remove', 'tip', 'raise', 'close'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
+  ...['drinks', 'remove', 'tip', 'raise', 'close', 'card'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
   ['GET', '/api/orders/:id'], ['GET', '/api/orders/:id/qr'],
   ...['claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume'].map((action) => ['POST', `/api/orders/:id/${action}`]),
 ];

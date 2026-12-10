@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { ProviderRetry } from './provider.mjs';
 
@@ -68,7 +69,8 @@ export class SquarePayments {
     this.#fetch = fetchImpl;
     this.#db = new DatabaseSync(journalPath);
     this.#db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
-      CREATE TABLE IF NOT EXISTS square_journal (key TEXT PRIMARY KEY, kind TEXT NOT NULL, square_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS square_journal (key TEXT PRIMARY KEY, kind TEXT NOT NULL, square_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS square_customers (guest_ref TEXT PRIMARY KEY, customer_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);`);
   }
 
   close() { this.#db.close(); }
@@ -111,9 +113,15 @@ export class SquarePayments {
   async execute(key, kind, params) {
     if (params.currency !== 'USD' || !Number.isSafeInteger(params.amount) || params.amount <= 0) throw new Error('Square needs a positive USD amount in cents.');
     if (kind === 'authorize') {
-      if (typeof params.sourceId !== 'string' || !params.sourceId) throw new Error('A Square payment token is required.');
+      // A hold on a card the guest saved for their tab is placed without them (merchant-initiated): Square needs the card's
+      // customer, and the payment says the customer did not start it.
+      const onFile = params.cardId !== undefined;
+      if (onFile ? !(typeof params.cardId === 'string' && params.cardId && typeof params.customerRef === 'string' && params.customerRef)
+        : !(typeof params.sourceId === 'string' && params.sourceId)) throw new Error('A Square payment token or saved card is required.');
       const reply = await this.#call('/v2/payments', 'POST', {
-        idempotency_key: key, source_id: params.sourceId, location_id: this.#locationId, reference_id: params.orderId,
+        idempotency_key: key, location_id: this.#locationId, reference_id: params.orderId,
+        ...(onFile ? { source_id: params.cardId, customer_id: params.customerRef, customer_details: { customer_initiated: false, seller_keyed_in: false } }
+          : { source_id: params.sourceId }),
         amount_money: { amount: params.amount, currency: params.currency }, autocomplete: false, delay_action: 'CANCEL',
         // A bar tab's hold must last until the tab auto-closes; ordinary rounds keep the six-hour safety window.
         delay_duration: Number.isSafeInteger(params.holdMinutes) && params.holdMinutes > 0 ? `PT${params.holdMinutes}M` : holdDuration,
@@ -151,6 +159,56 @@ export class SquarePayments {
       return;
     }
     throw new Error(`Unsupported payment operation: ${kind}`);
+  }
+
+  // Saved cards (Cards API). Square keeps the card; Rounds keeps its id for the tab and removes it when the tab ends.
+  // A card is saved from the tab's own authorized hold (Square allows a card payment authorized in the last 24 hours), under a
+  // Square customer made once per Rounds guest. Each request carries an idempotency key, so a retry after a lost answer
+  // returns the same customer or card instead of making another.
+  async saveCard(key, { paymentId, guestRef, givenName, familyName, tabId }) {
+    if (typeof paymentId !== 'string' || !paymentId || typeof guestRef !== 'string' || !guestRef) throw new Error('Saving a card needs its payment and guest.');
+    const customerId = await this.#customer(guestRef, givenName, familyName);
+    const reply = await this.#call('/v2/cards', 'POST', { idempotency_key: key, source_id: paymentId,
+      card: { customer_id: customerId, cardholder_name: `${givenName ?? ''} ${familyName ?? ''}`.trim() || undefined, reference_id: tabId } });
+    const card = reply.body?.card;
+    if (reply.ok && card?.id) {
+      if (card.customer_id !== customerId) throw new ProviderRetry('square_mismatch');
+      return { state: 'saved', cardId: card.id, customerRef: customerId, last4: card.last_4 ?? null, brand: card.card_brand ?? null };
+    }
+    if (reply.body?.errors?.some((error) => error.code === 'IDEMPOTENCY_KEY_REUSED')) throw new ProviderRetry('square_key_reused');
+    if (reply.status >= 400 && reply.status < 500) return { state: 'refused', reason: (reply.body?.errors?.[0]?.code ?? 'card_not_saved').toLowerCase() };
+    throw new ProviderRetry('square_card_unknown');
+  }
+
+  async #customer(guestRef, givenName, familyName) {
+    const known = this.#db.prepare('SELECT customer_id FROM square_customers WHERE guest_ref = ?').get(guestRef);
+    if (known) return known.customer_id;
+    // One customer per guest at this location; the key is derived, so a lost answer is retried without a duplicate.
+    // The key covers everything sent, so a retry never reuses it with different names (Square refuses that).
+    const names = { given_name: givenName || 'Rounds', family_name: familyName || 'guest' };
+    const key = `cust-${createHash('sha256').update(JSON.stringify([this.#locationId, guestRef, names.given_name, names.family_name])).digest('hex').slice(0, 40)}`;
+    const reply = await this.#call('/v2/customers', 'POST', { idempotency_key: key, reference_id: guestRef, ...names });
+    const id = reply.body?.customer?.id;
+    if (!reply.ok || !id) throw new ProviderRetry(`square_customer_${(reply.body?.errors?.[0]?.code ?? 'unknown').toLowerCase()}`);
+    this.#db.prepare('INSERT INTO square_customers VALUES (?, ?, ?) ON CONFLICT(guest_ref) DO NOTHING').run(guestRef, id, Date.now());
+    return id;
+  }
+
+  // The enabled cards saved for one tab: a save whose answer was lost may have made one. Without a known customer for the
+  // guest no card can exist (a card is created only after its customer).
+  async findCards(key, { guestRef, tabId }) {
+    const known = this.#db.prepare('SELECT customer_id FROM square_customers WHERE guest_ref = ?').get(guestRef);
+    if (!known) return [];
+    const reply = await this.#call(`/v2/cards?customer_id=${encodeURIComponent(known.customer_id)}&reference_id=${encodeURIComponent(tabId)}`);
+    if (!reply.ok) throw new ProviderRetry('square_list_cards_failed');
+    return (reply.body?.cards ?? []).filter((card) => card.enabled !== false && card.reference_id === tabId).map((card) => ({ cardId: card.id }));
+  }
+
+  // Disabling is final at Square and safe to repeat. A card Square no longer has counts as removed.
+  async disableCard(key, { cardId }) {
+    const reply = await this.#call(`/v2/cards/${encodeURIComponent(cardId)}/disable`, 'POST', {});
+    if (reply.ok || reply.status === 404) return { state: 'disabled' };
+    throw new ProviderRetry(`square_disable_${(reply.body?.errors?.[0]?.code ?? 'refused').toLowerCase()}`);
   }
 
   // Square refused the request outright and made no record (for example an invalid token). Held in memory only for the

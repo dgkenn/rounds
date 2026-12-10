@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { connect, transaction } from './db.mjs';
 
 const kinds = ['authorize', 'capture', 'void', 'refund', 'pos_sale', 'pos_refund', 'pos_serve'];
+// Saved cards are not money movements; they can still lose a response or be unreachable.
+const cardKinds = ['save_card', 'disable_card'];
 
 export class SimulatorRetry extends Error {
   constructor(code) {
@@ -59,6 +61,17 @@ export class ProviderSimulator {
         refund_key TEXT PRIMARY KEY REFERENCES effects(key),
         pos_id TEXT NOT NULL REFERENCES pos_orders(id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS cards (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        venue_id TEXT NOT NULL,
+        payment_id TEXT NOT NULL,
+        guest_ref TEXT NOT NULL,
+        tab_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('enabled','disabled')),
+        decline INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS faults (
         sequence INTEGER PRIMARY KEY,
         kind TEXT NOT NULL,
@@ -75,7 +88,7 @@ export class ProviderSimulator {
 
   // Test-only fault injection. A lost response happens after the provider transaction commits.
   armFault(kind, mode) {
-    if (!kinds.includes(kind) || !['lose_response', 'unavailable'].includes(mode)) {
+    if (![...kinds, ...cardKinds].includes(kind) || !['lose_response', 'unavailable'].includes(mode)) {
       throw new RangeError('Unsupported simulator fault');
     }
     this.#db.prepare('INSERT INTO faults(kind, mode) VALUES (?, ?)').run(kind, mode);
@@ -97,6 +110,65 @@ export class ProviderSimulator {
 
   payments(venueId) {
     return this.#db.prepare('SELECT * FROM payments WHERE venue_id = ?').all(venueId);
+  }
+
+  cards(venueId) {
+    return this.#db.prepare('SELECT * FROM cards WHERE venue_id = ? ORDER BY created_at, rowid').all(venueId);
+  }
+
+  // Test-only: every later hold on this saved card is declined, as a card over its limit would be.
+  declineCard(cardId) {
+    this.#db.prepare('UPDATE cards SET decline = 1 WHERE id = ?').run(cardId);
+  }
+
+  #fault(kind) {
+    const fault = this.#db.prepare('SELECT * FROM faults WHERE kind = ? ORDER BY sequence LIMIT 1').get(kind);
+    if (fault) this.#db.prepare('DELETE FROM faults WHERE sequence = ?').run(fault.sequence);
+    return fault?.mode;
+  }
+
+  // Saves the card behind an authorized payment, once per key (the same key returns the same card). Only a payment that is
+  // still an authorized hold can be saved from, as with Square (a card payment authorized in the last 24 hours).
+  saveCard(key, { venueId, paymentId, guestRef, tabId }) {
+    const output = transaction(this.#db, () => {
+      const existing = this.#db.prepare('SELECT * FROM cards WHERE key = ?').get(key);
+      if (existing) {
+        if (existing.venue_id !== venueId || existing.payment_id !== paymentId) throw new Error('Simulator card mismatch');
+        return { result: this.#cardResult(existing) };
+      }
+      const fault = this.#fault('save_card');
+      if (fault === 'unavailable') return { error: 'provider_unavailable' };
+      const payment = this.#db.prepare('SELECT * FROM payments WHERE id = ? AND venue_id = ?').get(paymentId, venueId);
+      if (!['authorized', 'captured'].includes(payment?.state)) return { result: { state: 'refused', reason: 'payment_not_authorized' } };
+      const id = `sim-card-${randomUUID()}`;
+      this.#db.prepare(`INSERT INTO cards(id, key, venue_id, payment_id, guest_ref, tab_id, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'enabled', ?)`)
+        .run(id, key, venueId, paymentId, guestRef, tabId, Date.now());
+      return { result: this.#cardResult(this.#db.prepare('SELECT * FROM cards WHERE id = ?').get(id)), error: fault === 'lose_response' ? 'response_lost' : undefined };
+    });
+    if (output.error) throw new SimulatorRetry(output.error);
+    return output.result;
+  }
+
+  #cardResult(card) {
+    return { state: 'saved', cardId: card.id, customerRef: `sim-customer-${card.guest_ref}`, last4: '4242', brand: 'VISA' };
+  }
+
+  // The enabled cards saved for one tab (Square: ListCards by customer and reference id).
+  findCards({ venueId, tabId }) {
+    if (this.#fault('save_card') === 'unavailable') throw new SimulatorRetry('provider_unavailable');
+    return this.#db.prepare(`SELECT id FROM cards WHERE venue_id = ? AND tab_id = ? AND state = 'enabled'`).all(venueId, tabId).map((card) => ({ cardId: card.id }));
+  }
+
+  // Disabling is idempotent: a card already disabled, or never known here, stays disabled.
+  disableCard({ venueId, cardId }) {
+    const output = transaction(this.#db, () => {
+      const fault = this.#fault('disable_card');
+      if (fault === 'unavailable') return { error: 'provider_unavailable' };
+      this.#db.prepare(`UPDATE cards SET state = 'disabled' WHERE id = ? AND venue_id = ?`).run(cardId, venueId);
+      return { result: { state: 'disabled' }, error: fault === 'lose_response' ? 'response_lost' : undefined };
+    });
+    if (output.error) throw new SimulatorRetry(output.error);
+    return output.result;
   }
 
   posOrders(venueId) {
@@ -132,6 +204,12 @@ export class ProviderSimulator {
     const decline = (reason) => ({ state: 'declined', providerId: providerId ?? null, amount, currency, reason });
     if (kind === 'authorize') {
       if (Date.now() >= params.expiresAt) return decline('authorization_expired');
+      if (params.cardId !== undefined) {
+        // A hold on a saved card, placed without the guest present (a tab adding room).
+        const card = this.#db.prepare('SELECT * FROM cards WHERE id = ? AND venue_id = ?').get(params.cardId, venueId);
+        if (card?.state !== 'enabled') return decline('card_unavailable');
+        if (card.decline) return decline('insufficient_funds');
+      }
       const id = `sim-pay-${randomUUID()}`;
       this.#db.prepare(`INSERT INTO payments(id, order_id, venue_id, amount, currency, expires_at, state)
         VALUES (?, ?, ?, ?, ?, ?, 'authorized')`).run(id, orderId, venueId, amount, currency, params.expiresAt);

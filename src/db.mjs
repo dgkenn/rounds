@@ -345,6 +345,24 @@ export function openRoundsDb(path) {
       UNIQUE(tab_id, kind, client_key)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS due_tab_operations ON tab_operations(next_attempt_at) WHERE state IN ('pending','unknown');
+    -- A card the guest chose to save for one tab, so the tab can add room without them. Saved from the tab's own opening
+    -- hold and removed when the tab ends or the guest asks. Rounds keeps only the provider's ids and the last four digits.
+    CREATE TABLE IF NOT EXISTS tab_cards (
+      tab_id TEXT PRIMARY KEY REFERENCES tabs(id),
+      key TEXT NOT NULL UNIQUE,
+      state TEXT NOT NULL CHECK(state IN ('saving','saved','refused','removing','removed')),
+      source_hold_key TEXT NOT NULL,
+      card_id TEXT,
+      customer_ref TEXT,
+      last4 TEXT,
+      brand TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL,
+      leased_until INTEGER,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       endpoint TEXT PRIMARY KEY,
       venue_id TEXT NOT NULL,

@@ -188,3 +188,46 @@ test('over the hold, the guest is asked on their phone, approves more room in on
   await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toHaveCount(5);
   expect(errors).toEqual([]);
 });
+
+test('a guest who saves their card never has to approve more room: the bartender keeps pouring, and the guest can remove the card', async ({ browser }) => {
+  const errors = [];
+  const phone = async (width) => {
+    const page = await (await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: shots ? 2 : 1 })).newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(address);
+    return page;
+  };
+  const guest = await phone(390);
+  await guest.getByRole('button', { name: 'Tab', exact: true }).click();
+  await guest.getByRole('button', { name: 'Open a tab', exact: true }).click();
+  await guest.getByLabel('First name').fill('Sam');
+  await guest.getByLabel('Last name').fill('Okafor');
+  const consent = guest.getByLabel(/Save this card for this tab/);
+  // The guest chooses; it is never ticked for them.
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await shot(guest, '11-guest-save-card');
+  await guest.getByRole('button', { name: 'Open tab', exact: true }).click();
+  await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible();
+  await expect(guest.getByText(/ending 4242 is saved for this tab/)).toBeVisible();
+  const bar = await phone(1280);
+  await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await bar.getByRole('button', { name: /^Tabs/ }).click();
+  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await expect(bar.getByText('The guest saved their card: the tab adds room by itself.')).toBeVisible();
+  await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
+  // Four $11 drinks fit the first hold; the fifth and sixth go on after the saved card adds room, with no ask.
+  for (let added = 1; added <= 6; added += 1) {
+    await bar.getByLabel('Find a drink to add').fill('vodka soda');
+    await bar.getByRole('button', { name: /^Add Vodka soda to the tab/ }).click();
+    await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toHaveCount(added);
+  }
+  await expect(bar.getByText('Waiting for guest')).toHaveCount(0);
+  await expect(guest.getByText('Vodka soda')).toHaveCount(6, { timeout: 15_000 });
+  await expect(guest.getByText(/needs more room|almost full/)).toHaveCount(0);
+  await shot(guest, '12-guest-saved-card-tab');
+  await guest.getByRole('button', { name: 'Remove saved card' }).click();
+  await expect(guest.getByText('Saved card removed. You’ll approve more room yourself if you need it.')).toBeVisible();
+  await expect(guest.getByText(/is saved for this tab/)).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

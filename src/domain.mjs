@@ -605,7 +605,8 @@ export class RoundsService {
       this.#db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(op.state = 'failed'), 0) AS declined FROM payment_operations AS op
         JOIN orders ON orders.id = op.order_id WHERE op.kind = 'authorize' AND orders.customer_id = ? AND op.created_at > ?`).get(actor.id, since),
       this.#db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(op.state = 'failed'), 0) AS declined FROM tab_operations AS op
-        JOIN tabs ON tabs.id = op.tab_id WHERE op.kind = 'authorize' AND tabs.customer_id = ? AND op.created_at > ?`).get(actor.id, since)];
+        JOIN tabs ON tabs.id = op.tab_id WHERE op.kind = 'authorize' AND tabs.customer_id = ? AND op.created_at > ?
+        AND COALESCE(json_extract(op.params, '$.merchantInitiated'), 0) = 0`).get(actor.id, since)];
     const holds = counts[0].n + counts[1].n, declined = counts[0].declined + counts[1].declined;
     requireCondition(declined < this.#holdLimits.declinesPerHour, 429, 'too_many_declines',
       `${this.#holdLimits.declinesPerHour} payments were declined in the last hour. Wait an hour, or order from the bartender.`);
@@ -911,13 +912,15 @@ export class RoundsService {
 
   // Each hold carries the id the order will have if this is the hold that gets captured, so the provider's record and the
   // order always agree.
-  #newTabHold(tab, amount, payment, clientKey) {
+  // A hold on the guest's saved card (card) is placed without them: it carries the card, never a payment token.
+  #newTabHold(tab, amount, payment, clientKey, card = null) {
     const key = randomUUID();
     const now = Date.now();
     const expiresAt = tab.auto_close_at + tabHoldBuffer;
     const params = { venueId: tab.venue_id, orderId: randomUUID(), tabId: tab.id, currency: 'USD', amount, requestedAt: now, expiresAt,
-      holdMinutes: Math.ceil((expiresAt - now) / 60000), ...(payment ? { method: payment.method } : {}),
-      ...(this.payments.requiresSource ? { sourceId: payment.sourceId } : {}) };
+      holdMinutes: Math.ceil((expiresAt - now) / 60000),
+      ...(card ? { method: 'card_on_file', cardId: card.card_id, customerRef: card.customer_ref, merchantInitiated: true }
+        : { ...(payment ? { method: payment.method } : {}), ...(this.payments.requiresSource ? { sourceId: payment.sourceId } : {}) }) };
     this.#db.prepare(`INSERT INTO tab_operations(key, tab_id, kind, hold_key, client_key, params, next_attempt_at, created_at)
       VALUES (?, ?, 'authorize', ?, ?, ?, ?, ?)`).run(key, tab.id, key, clientKey, JSON.stringify(params), now, now);
     return key;
@@ -946,7 +949,11 @@ export class RoundsService {
     const raise = holds.length > 1 ? holds.at(-1) : null;
     const order = tab.order_id ? this.#order(tab.order_id) : null;
     const live = lines.filter((line) => line.removed_at === null);
-    return { id: tab.id, venueId: tab.venue_id, customerName: tab.customer_name, firstName: tab.customer_first_name,
+    const card = this.#tabCard(tab.id);
+    // The guest sees their own saved card; staff only learn whether the tab can add room by itself.
+    const cardView = staff ? { autoRoom: this.#autoRoom(tab) }
+      : { savedCard: card ? { state: card.state, last4: card.last4, brand: card.brand } : null };
+    return { id: tab.id, venueId: tab.venue_id, ...cardView, customerName: tab.customer_name, firstName: tab.customer_first_name,
       lastName: tab.customer_last_name, state: tab.state, version: tab.version, word: tab.word, number: tab.number,
       color: colors[tab.number % colors.length],
       hold: { amount: tab.hold_amount || JSON.parse(first.params).amount, state: first.state, reason: first.last_error },
@@ -985,6 +992,11 @@ export class RoundsService {
     expectKey(idempotencyKey);
     const { customerName, firstName, lastName } = guestNames(request);
     const payment = paymentChoice(request.payment);
+    // Saving the card is the guest's explicit choice (a box they tick), never the default. Wallet payments can't be saved.
+    const saveCard = request.saveCard ?? false;
+    requireCondition(typeof saveCard === 'boolean', 422, 'invalid_input', 'Choose whether to save your card for this tab.');
+    requireCondition(!saveCard || !payment || ['card', 'simulated'].includes(payment.method), 422, 'card_not_saveable',
+      'Apple Pay and Google Pay can’t be saved. Pay with a card to save it for this tab.');
     const { id, key } = transaction(this.#db, () => {
       const existing = this.#db.prepare('SELECT * FROM tabs WHERE venue_id = ? AND customer_id = ? AND open_key = ?')
         .get(actor.venueId, actor.id, idempotencyKey);
@@ -1011,17 +1023,18 @@ export class RoundsService {
         'Last call has passed, so tabs are closed for tonight. Order rounds in the app instead.');
       const id = randomUUID();
       // The tax rate is fixed when the tab opens, so a later settings change cannot push a tab past its hold.
-      const openRequest = JSON.stringify({ customerName, firstName, lastName, taxBps: config.taxBps, hold: config.tabHold });
+      const openRequest = JSON.stringify({ customerName, firstName, lastName, taxBps: config.taxBps, hold: config.tabHold, ...(saveCard && { saveCard }) });
       this.#db.prepare(`INSERT INTO tabs(id, venue_id, customer_id, customer_name, customer_first_name, customer_last_name, open_key, open_request,
         word, claim_token, state, notice_at, auto_close_at, business_date, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'opening', ?, ?, ?, ?, ?)`).run(id, actor.venueId, actor.id, customerName, firstName, lastName,
         idempotencyKey, openRequest, word, randomBytes(24).toString('base64url'), noticeAt, noticeAt + config.tabGraceMinutes * 60000,
         businessDate(now, config), now, now);
       const key = this.#newTabHold(this.#tab(id), config.tabHold, payment, null);
-      this.#event(actor.venueId, null, 'tab.hold_requested', actor.id, 1, { tabId: id, amount: config.tabHold });
+      this.#event(actor.venueId, null, 'tab.hold_requested', actor.id, 1, { tabId: id, amount: config.tabHold, saveCard });
       return { id, key };
     });
     await this.#processTabOperation(key);
+    await this.#processTabCard(id);
     return this.getTab(actor, id);
   }
 
@@ -1065,14 +1078,167 @@ export class RoundsService {
 
   addTabLine(actor, id, request) {
     try { return this.#addTabLine(actor, id, request); } catch (error) {
-      // Over the hold: ask the guest, once, to approve more room on their phone. The drink itself stays refused.
-      if (error.code === 'tab_limit') {
-        const asked = this.#db.prepare(`UPDATE tabs SET room_requested_at = ? WHERE id = ? AND state = 'open' AND room_requested_at IS NULL`).run(Date.now(), id);
-        const tab = asked.changes ? this.#tab(id) : null;
-        if (tab) this.#notifyLater(tab.venue_id, tab.customer_id, { title: 'Your tab needs more room',
-          body: 'Your bartender can’t add the next drink yet. Open Rounds to approve a bigger hold.', url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab` });
-      }
+      // Over the hold with no saved card to add room: ask the guest, once, on their phone. The drink itself stays refused.
+      if (error.code === 'tab_limit' && !error.topUp) this.#askGuestForRoom(id);
       throw error;
+    }
+  }
+
+  #askGuestForRoom(id) {
+    const asked = this.#db.prepare(`UPDATE tabs SET room_requested_at = ? WHERE id = ? AND state = 'open' AND room_requested_at IS NULL`).run(Date.now(), id);
+    const tab = asked.changes ? this.#tab(id) : null;
+    if (tab) this.#notifyLater(tab.venue_id, tab.customer_id, { title: 'Your tab needs more room',
+      body: 'Your bartender can’t add the next drink yet. Open Rounds to approve a bigger hold.', url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab` });
+  }
+
+  // What the bartender's tap calls. When a drink doesn't fit and the guest saved their card, a bigger hold is placed on that
+  // card first; the drink goes on only once that hold is confirmed (T1 unchanged). A declined top-up falls back to asking the
+  // guest; an unknown one stays blocked and is retried with its own key.
+  async pourTabLine(actor, id, request) {
+    for (let attempt = 0; ; attempt += 1) {
+      try { return this.addTabLine(actor, id, request); } catch (error) {
+        if (error.code !== 'tab_limit' || !error.topUp || attempt >= 2) throw error;
+        const outcome = await this.#topUpTab(id, error.needed);
+        if (outcome === 'raised') continue;
+        requireCondition(outcome !== 'closed', 409, 'tab_not_open', 'This tab is not open. Nothing was added.');
+        requireCondition(outcome !== 'pending', 409, 'room_pending', 'Adding room on the guest’s saved card. Try again in a moment.');
+        this.#askGuestForRoom(id);
+        throw new DomainError(409, 'tab_limit', 'This drink doesn’t fit in the hold on the guest’s card. We’ve asked the guest to approve more room on their phone.');
+      }
+    }
+  }
+
+  async #topUpTab(id, needed) {
+    const work = transaction(this.#db, () => {
+      const tab = this.#tab(id);
+      if (tab.state !== 'open') return { outcome: 'closed' };
+      // One hold change at a time: a pour that finds one in flight waits on it instead of placing another.
+      const pending = this.#db.prepare(`SELECT key FROM tab_operations WHERE tab_id = ? AND kind = 'authorize' AND state IN ('pending','unknown')`).get(id);
+      if (pending) return { key: pending.key, waiting: true };
+      if (!this.#autoRoom(tab)) return { outcome: 'declined' };
+      const card = this.#tabCard(id);
+      const amount = Math.min(maxTabHold, Math.max(needed, tab.hold_amount + Math.max(4000, this.config(tab.venue_id).tabHold)));
+      if (amount < needed || amount <= tab.hold_amount) return { outcome: 'declined' };
+      this.#event(tab.venue_id, null, 'tab.topup_requested', 'tab-worker', tab.version, { tabId: id, from: tab.hold_amount, to: amount });
+      return { key: this.#newTabHold(tab, amount, null, null, card) };
+    });
+    if (!work.key) return work.outcome;
+    // A top-up already waiting out a backoff is not sent again early.
+    await this.#processTabOperation(work.key, Boolean(work.waiting));
+    const op = this.#db.prepare('SELECT state FROM tab_operations WHERE key = ?').get(work.key);
+    if (op.state === 'failed') return 'declined';
+    if (op.state !== 'succeeded') return 'pending';
+    return this.#tab(id).hold_amount >= needed ? 'raised' : 'declined';
+  }
+
+  // The guest removes their saved card. The tab stays open; adding room then needs their approval again.
+  async forgetTabCard(actor, id, request) {
+    requireActor(actor, this.#staff, 'customer');
+    expectInput(request);
+    transaction(this.#db, () => {
+      const tab = this.#scopedTab(actor, id);
+      if (this.#releaseTabCard(tab.id)) this.#event(tab.venue_id, null, 'tab.card_removal_requested', actor.id, tab.version, { tabId: tab.id });
+    });
+    await this.#settleTabCard(id);
+    return this.getTab(actor, id);
+  }
+
+  // Saved cards ------------------------------------------------------------------------------------------------------
+  #tabCard(tabId) { return this.#db.prepare('SELECT * FROM tab_cards WHERE tab_id = ?').get(tabId); }
+
+  // The saved card may add room: it is saved, the guest has not been asked already, and it has not declined on this tab.
+  #autoRoom(tab) {
+    return tab.state === 'open' && tab.room_requested_at === null && this.#tabCard(tab.id)?.state === 'saved'
+      && !this.#db.prepare(`SELECT 1 FROM tab_operations WHERE tab_id = ? AND kind = 'authorize' AND state = 'failed'
+        AND json_extract(params, '$.merchantInitiated') = 1`).get(tab.id);
+  }
+
+  // Inside a transaction: the card is to be removed (tab ended, or the guest asked). True if anything changed.
+  #releaseTabCard(tabId) {
+    const now = Date.now();
+    return this.#db.prepare(`UPDATE tab_cards SET state = 'removing', next_attempt_at = ?, updated_at = ? WHERE tab_id = ? AND state IN ('saving','saved')`)
+      .run(now, now, tabId).changes === 1;
+  }
+
+  // Runs the card's pending step until it settles or waits on a backoff (a removal may be asked while a save is running).
+  async #settleTabCard(tabId) {
+    for (let i = 0; i < 3; i += 1) {
+      await this.#processTabCard(tabId);
+      const card = this.#tabCard(tabId);
+      if (!card || !['saving', 'removing'].includes(card.state) || card.next_attempt_at > Date.now()) return;
+    }
+  }
+
+  #processTabCard(tabId, dueOnly = false) {
+    const flight = `card:${tabId}`;
+    const running = this.#inflight.get(flight);
+    if (running) return running;
+    const attempt = this.#attemptTabCard(tabId, dueOnly).finally(() => this.#inflight.delete(flight));
+    this.#inflight.set(flight, attempt);
+    return attempt;
+  }
+
+  async #attemptTabCard(tabId, dueOnly) {
+    const now = Date.now();
+    const row = transaction(this.#db, () => {
+      const card = this.#tabCard(tabId);
+      if (!card || !['saving', 'removing'].includes(card.state) || (dueOnly && card.next_attempt_at > now) || (card.leased_until ?? 0) > now) return null;
+      this.#db.prepare('UPDATE tab_cards SET attempts = attempts + 1, leased_until = ? WHERE tab_id = ?').run(now + paymentLeaseMs, tabId);
+      return { ...card, lease: now + paymentLeaseMs };
+    });
+    if (!row) return;
+    const tab = this.#tab(tabId);
+    const update = (changes, where = '') => {
+      const keys = Object.keys(changes);
+      this.#db.prepare(`UPDATE tab_cards SET ${keys.map((key) => `${key} = ?`).join(', ')}, updated_at = ? WHERE tab_id = ?${where}`)
+        .run(...Object.values(changes), Date.now(), tabId);
+    };
+    try {
+      let cardId = row.card_id;
+      const hold = this.#db.prepare('SELECT * FROM tab_operations WHERE key = ?').get(row.source_hold_key);
+      // Square saves a card only from a payment authorized in the last 24 hours. A removal never saves a card to remove it.
+      const tooLate = now - (hold.finished_at ?? hold.created_at) > 23 * 3600_000;
+      if (!cardId && (row.state === 'removing' || tooLate)) {
+        // A save that never answered may still have made a card: find any the provider holds for this tab and disable them.
+        const found = await this.payments.findCards(row.key, { venueId: tab.venue_id, tabId, guestRef: tab.customer_id });
+        for (const card of found) await this.payments.disableCard(`${row.key}:remove`, { venueId: tab.venue_id, cardId: card.cardId });
+        transaction(this.#db, () => {
+          update({ state: this.#tabCard(tabId).state === 'removing' ? 'removed' : 'refused', last_error: tooLate ? 'too_late' : null });
+          this.#event(tab.venue_id, null, 'tab.card_removed', 'tab-worker', tab.version, { tabId, found: found.length });
+        });
+        return;
+      }
+      if (!cardId) {
+        // Saving, or finding out what an unfinished save made before removing it: the same key returns the same card.
+        const saved = await this.payments.saveCard(row.key, { venueId: tab.venue_id, tabId, paymentId: hold.provider_id, guestRef: tab.customer_id,
+          givenName: tab.customer_first_name, familyName: tab.customer_last_name });
+        if (saved?.state !== 'saved') {
+          transaction(this.#db, () => {
+            const current = this.#tabCard(tabId);
+            update({ state: current.state === 'removing' ? 'removed' : 'refused', last_error: saved?.reason ?? 'card_not_saved' });
+            this.#event(tab.venue_id, null, 'tab.card_not_saved', 'tab-worker', tab.version, { tabId, reason: saved?.reason ?? null });
+          });
+          return;
+        }
+        cardId = saved.cardId;
+        transaction(this.#db, () => {
+          update({ card_id: saved.cardId, customer_ref: saved.customerRef, last4: saved.last4 ?? null, brand: saved.brand ?? null, last_error: null });
+          // Saved only if nothing asked to remove it meanwhile.
+          update({ state: 'saved' }, ` AND state = 'saving'`);
+          this.#event(tab.venue_id, null, 'tab.card_saved', 'tab-worker', tab.version, { tabId });
+        });
+      }
+      if (this.#tabCard(tabId).state !== 'removing') return;
+      await this.payments.disableCard(`${row.key}:remove`, { venueId: tab.venue_id, cardId });
+      transaction(this.#db, () => {
+        update({ state: 'removed', last_error: null });
+        this.#event(tab.venue_id, null, 'tab.card_removed', 'tab-worker', tab.version, { tabId });
+      });
+    } catch (error) {
+      if (!(error instanceof ProviderRetry)) console.error('Saved card step failed unexpectedly', { tabId, error: error?.message });
+      if (!this.#closed) update({ last_error: error instanceof ProviderRetry ? error.code : 'provider_error', next_attempt_at: Date.now() + backoff(row.attempts + 1) });
+    } finally {
+      if (!this.#closed) this.#db.prepare('UPDATE tab_cards SET leased_until = NULL WHERE tab_id = ? AND leased_until = ?').run(tabId, row.lease);
     }
   }
 
@@ -1105,8 +1271,14 @@ export class RoundsService {
       const { taxBps } = JSON.parse(tab.open_request);
       // The cap (T1): the whole tab after this drink, at the highest tip a tab allows, must fit in the confirmed hold.
       const projected = this.#tabMoney([...lines, { unit_price: item.price, removed_at: null }], tabTipBps, taxBps);
-      requireCondition(projected.total <= tab.hold_amount, 409, 'tab_limit',
-        'This drink doesn’t fit in the hold on the guest’s card. We’ve asked the guest to approve more room on their phone.');
+      if (projected.total > tab.hold_amount) {
+        // With a saved card and room still possible, the caller adds room first (pourTabLine); otherwise the guest is asked.
+        const topUp = this.#autoRoom(tab) && projected.total <= maxTabHold;
+        const error = new DomainError(409, 'tab_limit', topUp ? 'This drink needs more room on the guest’s saved card.'
+          : 'This drink doesn’t fit in the hold on the guest’s card. We’ve asked the guest to approve more room on their phone.');
+        if (topUp) Object.assign(error, { topUp, needed: projected.total });
+        throw error;
+      }
       this.#db.prepare(`INSERT INTO tab_lines(id, tab_id, position, client_key, item_id, name, unit_price, prep_seconds, modifier,
         external_item_id, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), tab.id, lines.length,
         idempotencyKey, item.id, item.name, item.price, item.prepSeconds, modifier, item.externalId ?? null, actor.id, Date.now());
@@ -1165,9 +1337,11 @@ export class RoundsService {
     return this.getTab(actor, id);
   }
 
-  async #runTabWork({ capture, release }) {
+  async #runTabWork({ capture, release, tabId }) {
     if (capture) await this.#processPayment(capture);
     if (release) await this.#processTabOperation(release);
+    // The saved card goes once the tab's money is settled.
+    if (tabId) await this.#settleTabCard(tabId);
   }
 
   // Inside a transaction. The order takes the captured hold's id and provider record, is already served and closed, and
@@ -1179,7 +1353,8 @@ export class RoundsService {
     if (lines.reduce((sum, line) => sum + line.unit_price, 0) === 0) {
       // Nothing to charge (T7): the hold is released and no Rounds fee is taken.
       this.#advanceTab(tab, { state: 'released', ...closing }, 'tab.released', actorId, { reason });
-      return { release: this.#newTabRelease(tab, tab.hold_key) };
+      this.#releaseTabCard(tab.id);
+      return { release: this.#newTabRelease(tab, tab.hold_key), tabId: tab.id };
     }
     const config = this.config(tab.venue_id);
     const money = this.#tabMoney(lines, tipBps, JSON.parse(tab.open_request).taxBps);
@@ -1204,8 +1379,9 @@ export class RoundsService {
       { reason, orderId, total: money.total, hold: tab.hold_amount });
     this.#event(tab.venue_id, orderId, 'capture_requested', actorId, 1, { tabId: tab.id, total: money.total, authorized: tab.hold_amount });
     if (config.captureFailure) this.#db.prepare('UPDATE venue_config SET capture_failure = 0 WHERE venue_id = ?').run(tab.venue_id);
+    this.#releaseTabCard(tab.id);
     return { capture: this.#newPayment(this.#order(orderId), 'capture', { authorizedAmount: tab.hold_amount, tabId: tab.id,
-      simulateDecline: config.captureFailure }) };
+      simulateDecline: config.captureFailure }), tabId: tab.id };
   }
 
   #processTabOperation(key, dueOnly = false) {
@@ -1286,12 +1462,19 @@ export class RoundsService {
     }
     if (tab.state === 'opening' && !tab.hold_key) {
       this.#advanceTab(tab, { state: 'open', hold_key: op.key, hold_amount: amount }, 'tab.opened', 'payment-worker', { amount });
+      if (JSON.parse(tab.open_request).saveCard === true) {
+        const now = Date.now();
+        this.#db.prepare(`INSERT INTO tab_cards(tab_id, key, state, source_hold_key, next_attempt_at, created_at, updated_at)
+          VALUES (?, ?, 'saving', ?, ?, ?, ?) ON CONFLICT(tab_id) DO NOTHING`).run(tab.id, randomUUID(), op.key, now, now, now);
+      }
       return null;
     }
     if (tab.state === 'open' && amount > tab.hold_amount) {
       // The bigger hold replaces the old one, which is released (decision 2).
       const previous = tab.hold_key;
       this.#advanceTab(tab, { hold_key: op.key, hold_amount: amount, room_requested_at: null }, 'tab.hold_raised', 'payment-worker', { from: tab.hold_amount, to: amount });
+      if (JSON.parse(op.params).merchantInitiated && this.#tabCard(tab.id)?.state === 'saved') this.#notifyLater(tab.venue_id, tab.customer_id, { title: 'We added room to your tab',
+        body: 'A bigger hold is on your saved card. You still pay only for what you drink.', url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab` });
       return this.#newTabRelease(tab, previous);
     }
     // Confirmed after the tab closed or was superseded (T9): nothing may ever be captured from it.
@@ -2036,6 +2219,12 @@ export class RoundsService {
       try { await this.#processTabOperation(key, !force); } catch (error) { console.error('Tab worker skipped an operation', { key, error: error?.message }); }
     }
     await this.#tabClock(venueId);
+    const cards = this.#db.prepare(`SELECT tab_cards.tab_id FROM tab_cards JOIN tabs ON tabs.id = tab_cards.tab_id
+      WHERE tab_cards.state IN ('saving','removing') AND (? OR tab_cards.next_attempt_at <= ?) AND (? IS NULL OR tabs.venue_id = ?)`)
+      .all(Number(force), Date.now(), venueId, venueId);
+    for (const { tab_id: tabId } of cards) {
+      try { await this.#processTabCard(tabId, !force); } catch (error) { console.error('Card worker skipped a tab', { tabId, error: error?.message }); }
+    }
   }
 
   #accounting(venueId) {
@@ -2079,6 +2268,16 @@ export class RoundsService {
     const tabHoldOrders = new Set([...tabOpByKey.values()].map((op) => op.order_id));
     const tabById = new Map(tabs.map((tab) => [tab.id, tab]));
     const releaseOf = new Map([...tabOpByKey.values()].filter((op) => op.kind === 'void').map((op) => [op.hold_key, op]));
+    // A saved card is removed when its tab ends or the guest asks. One the provider keeps refusing to remove is an error;
+    // a save still unanswered after an hour is a warning.
+    for (const card of this.#db.prepare(`SELECT tab_cards.* FROM tab_cards JOIN tabs ON tabs.id = tab_cards.tab_id WHERE tabs.venue_id = ?
+      AND tab_cards.state IN ('saving','removing')`).all(venueId)) {
+      if (card.state === 'removing' && (card.last_error !== null || Date.now() - card.updated_at > 15 * 60_000)) {
+        tabFinding('error', 'saved_card_not_removed', 'A guest’s saved card could not be removed yet. Rounds keeps trying; check it with the provider.', card.tab_id);
+      } else if (card.state === 'saving' && Date.now() - card.created_at > 3600_000) {
+        tabFinding('warning', 'saved_card_pending', 'A guest’s card is still being saved for their tab.', card.tab_id);
+      }
+    }
     for (const op of tabOpByKey.values()) {
       const evidence = evidenceByKey.get(op.key)?.result;
       const params = JSON.parse(op.params);

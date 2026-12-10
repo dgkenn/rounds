@@ -291,6 +291,7 @@ dialog::backdrop { background: #070B18d0; }
 .dialog-items { margin: 0; padding-inline-start: 22px; color: var(--muted); }
 .check-field { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 10px; border: 1px solid var(--edge); border-radius: var(--r-control); }
 .check-field input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--amber); flex: none; }
+.check-field[hidden] { display: none; }
 #pickup-camera { width: 100%; border-radius: var(--r-control); background: #070B18; }
 /* A slim full-width strip that never takes taps, so it cannot block what is under it. */
 .toast { position: fixed; z-index: 7; bottom: max(84px, calc(env(safe-area-inset-bottom) + 84px)); left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 24px)); pointer-events: none; padding: 8px 14px; box-shadow: 0 6px 24px #0008; border-left: 4px solid var(--success); border-radius: var(--r-control); background: var(--bartop-raised); color: var(--text); font-size: .92rem; text-align: center; }

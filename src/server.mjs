@@ -37,7 +37,7 @@ const files = new Map([
   ['/fonts/pacifico-latin-400-normal.woff2', ['fonts/pacifico-latin-400-normal.woff2', 'font/woff2']],
 ]);
 // URL action → service method. Only these names reach the order service.
-const tabActions = Object.freeze({ drinks: 'addTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab' });
+const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', card: 'forgetTabCard' });
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
 // URL action → close-out service method.
@@ -96,7 +96,8 @@ async function formOf(req) {
 // and staff join through the owner's invite links. oauth: { google, apple } settings (oauth.mjs), plus fetchImpl for tests.
 // mailer: from createMailer (email.mjs). Left out, a local server keeps a simulated outbox and a hosted one has no email.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
-  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, durableStorage = false, mailer = null } = {}) {
+  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, durableStorage = false, mailer = null,
+  applePayDomainAssociation = null } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   // Live payments (user approval 2026-12-10, docs/superpowers/plans/2026-12-10-production-readiness.md) start only with every
   // safety net in place: the owner sign-in on a public https host, replicated storage, and signed Square webhooks.
@@ -533,7 +534,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/push/subscribe') return json(200, { data: svc.subscribePush(actor, await bodyOf(req)) });
         if (req.method === 'GET' && path === '/api/tabs') return json(200, { data: svc.listTabs(actor) });
         if (req.method === 'POST' && path === '/api/tabs') return json(201, { data: await svc.openTab(actor, await bodyOf(req)) });
-        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|qr))?$/.exec(path);
+        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|card|qr))?$/.exec(path);
         if (tabRoute) {
           const [, id, action] = tabRoute;
           if (req.method === 'GET' && !action) return json(200, { data: svc.getTab(actor, id) });
@@ -600,6 +601,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         }
         throw fail(405, 'METHOD_DENIED', 'This method is not supported.');
       }
+      // Apple Pay on the web: Square's domain verification file, served byte for byte with no extension (from the Square
+      // Developer Console, Apple Pay page, set as APPLE_PAY_DOMAIN_ASSOCIATION). Not a secret.
+      if (req.method === 'GET' && path === '/.well-known/apple-developer-merchantid-domain-association' && applePayDomainAssociation) {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
+        return res.end(applePayDomainAssociation);
+      }
       if (req.method !== 'GET' || !files.has(path)) throw fail(404, 'NOT_FOUND', 'That page does not exist.');
       const [name, type] = files.get(path);
       const content = await readFile(resolve(root, 'public', name));
@@ -648,7 +655,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // ROUNDS_DEMO=on adds the "Try the demo" button: every view, no account, in a separate simulated world.
     demo: process.env.ROUNDS_DEMO === 'on',
     // Replicated storage (Litestream to R2, deploy/start.sh). Required before live payments can start.
-    durableStorage: Boolean(process.env.LITESTREAM_BUCKET) });
+    durableStorage: Boolean(process.env.LITESTREAM_BUCKET),
+    // Apple Pay: the domain verification file Square gives you for this domain (see README).
+    applePayDomainAssociation: process.env.APPLE_PAY_DOMAIN_ASSOCIATION || null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
   console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square?.environment === 'production' ? 'LIVE PAYMENTS — real cards are charged through Square.' : square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
   if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);

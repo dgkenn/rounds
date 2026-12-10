@@ -29,7 +29,7 @@ export function pemKey(value) {
 
 export function appleProblems({ servicesId, teamId, keyId, privateKey }) {
   const problems = [];
-  if (!/^[A-Za-z0-9][A-Za-z0-9.-]{2,200}$/.test(servicesId)) problems.push('APPLE_SERVICES_ID should be the Services ID, like com.example.web');
+  if (!(/^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/.test(servicesId ?? '') && servicesId.length <= 200)) problems.push('APPLE_SERVICES_ID should be the Services ID, like com.example.web');
   if (!/^[A-Z0-9]{10}$/.test(teamId)) problems.push('APPLE_TEAM_ID should be the 10-character Team ID');
   if (!/^[A-Z0-9]{10}$/.test(keyId)) problems.push('APPLE_KEY_ID should be the 10-character Key ID from the .p8 file name');
   try { if (createPrivateKey(privateKey).asymmetricKeyType !== 'ec') problems.push('APPLE_PRIVATE_KEY is not an Apple (EC) key'); }

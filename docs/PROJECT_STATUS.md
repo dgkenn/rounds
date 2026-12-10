@@ -2,6 +2,27 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Saved cards on tabs, Apple Pay domain file, Apple sign-in on (2026-12-10)
+
+- **Saved card adds room by itself** (option A of `docs/superpowers/specs/2026-12-10-tab-strategy-design.md`, approved by the user). The guest can tick "Save this card for this tab" (never pre-ticked; hidden for Apple Pay and Google Pay, which Square can't save). When the bartender's drink doesn't fit, Rounds places a bigger hold on the saved card without the guest and pours once Square confirms it. A decline falls back to asking the guest; an unknown result stays blocked (`room_pending`) and retries with the same key. The card is disabled when the tab ends or the guest taps **Remove saved card**. T1 is unchanged: no drink goes on outside a confirmed hold at a 25% tip.
+  - Tests first: `test/tab-cards.test.mjs` (10: top-up and removal, no consent, wallets refused, declined top-up asks once, unknown top-up blocked then same key, two bartenders one top-up, $500 ceiling, guest removes card and boundaries, lost save answer, card removed when a tab is released or closes before the save finishes). Browser: `tabs.spec.mjs` saved-card flow on two phones.
+  - Mutation checks: an unconfirmed top-up treated as confirmed, no card removal at close, top-ups after a decline, saving without consent. Each turned a test red; all restored.
+  - **Square sandbox, real API (2026-12-10):** hold with a test card → CreateCard from that APPROVED payment → merchant-initiated hold on the saved card → release the first hold → partial capture of the top-up (Square COMPLETED, 8762) → DisableCard twice. All succeeded.
+  - New route `POST /api/tabs/:id/card` (guest removes their card); `drinks` now runs `pourTabLine`.
+  - **Independent review** (a fresh agent, read-only): no path adds a drink outside a confirmed hold, places two top-ups, or captures a replaced hold. Fixed what it found:
+    - a declining saved card could use up the guest's own decline limit and lock them out of approving room. Automatic holds no longer count, and a card that declines is not tried again on that tab;
+    - removing a card whose save never answered made a card just to disable it. Rounds now looks up the tab's cards (Square ListCards by customer and reference) and disables what it finds;
+    - a card stuck in removal is now an error on the reconciliation report;
+    - the Square customer key now covers the names sent with it;
+    - a pour racing a close now answers `tab_not_open`;
+    - no "room added" push after the guest removed the card.
+    Two more tests and two more mutation checks cover these. The ListCards lookup was checked against the sandbox.
+  - Also fixed: a flaky Apple settings test. A random key line could pass as a Services ID; a Services ID must now contain a dot (reverse-DNS), which no key line does.
+  - Test counts: `npm test` 277 pass, 0 fail, 2 todo (known security findings 7 and 8); browser 67 of 67.
+- **Apple Pay domain file.** Set `APPLE_PAY_DOMAIN_ASSOCIATION` to the file from Square's Developer Console; it is served at `/.well-known/apple-developer-merchantid-domain-association`. Test in `test/http.test.mjs`.
+- **Apple sign-in is on** on the hosted app, with a new key set directly from the uploaded `.p8` (never printed). The sign-in button redirects to Apple with the right Services ID and return URL. **Not verified:** a completed Apple sign-in with a real Apple ID.
+- **Not verified:** Apple Pay and saved cards in a real browser against Square (needs the sandbox domain registered), live cards.
+
 ## Demo no longer bounces to sign-in; tabs ask the guest for room (2026-12-10)
 
 - **Demo bounce.** Demo sessions live only in memory and are wiped whenever the server restarts, deploys or wakes from sleep. A phone that still held an old demo token got 401 and was sent to the sign-in screen, so the app flashed and vanished. Now a demo 401 drops the stored demo tokens and starts a fresh demo world (up to three tries, then a message). New browser test in `test/browser/demo-mode.spec.mjs`; it failed before the fix.

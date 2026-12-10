@@ -1,6 +1,6 @@
 # Tab strategy: room on the card, à la carte, and the POS
 
-Status: proposal for the user to decide. Nothing here is built yet beyond the "ask the guest for more room" step that shipped with this note.
+Status: **option A approved by the user on 2026-12-10 and built** ("get all the payments ready to go, only pending bar side APIs"). Options B and C stay proposals; C waits on POS (Toast partner) access.
 
 ## The problem
 
@@ -14,7 +14,7 @@ The user asked whether we can charge à la carte, or open the tab through the PO
 ## What the providers allow (checked 2026-12-10)
 
 - **Raising a hold.** Square's UpdatePayment can raise an authorized amount only a little (it answers `AMOUNT_TOO_HIGH`; the limit is not published). Square's own advice for big tabs is to close and pre-authorize again. Sources: https://developer.squareup.com/docs/payments-api/update-payments, https://developer.squareup.com/forums/t/terminal-api-updatepayment-returns-amount-too-high-when-increasing-1-apple-pay-authorization-to-2-15/28548, https://squareup.com/help/article/8078-bar-tab-and-pre-authorization-troubleshooting
-- **Card on file.** Square can store a card (Cards API) when the guest explicitly agrees, and then we can place new holds on it without the guest. Apple Pay and Google Pay payments cannot be stored as cards. Square's App Marketplace rules require clear consent text and a way to remove the card. Merchant-initiated charges on stored cards may not work in the sandbox, so this needs a real-card check before launch. Sources: https://developer.squareup.com/docs/cards-api/overview, https://developer.squareup.com/docs/web-payments/charge-and-store-cards, https://developer.squareup.com/docs/app-marketplace/requirements/cards-on-file
+- **Card on file.** Square can store a card (Cards API) when the guest explicitly agrees ("Always ask customers for permission before saving their card information ... include a checkbox"), and then we can place new holds on it without the guest. A card can be saved from a payment ID if `card_details.status` is AUTHORIZED or CAPTURED and it was authorized in the last 24 hours; `card.customer_id` is required. Apple Pay and Google Pay payments cannot be stored as cards. Disable with DisableCard. **Checked in the sandbox on 2026-12-10:** hold with a test card, CreateCard from that APPROVED payment, a merchant-initiated hold on the saved card, release of the first hold, a partial capture of the top-up (8762 of 10000, Square COMPLETED 8762), DisableCard twice. Sources: https://developer.squareup.com/docs/cards-api/overview, https://developer.squareup.com/docs/web-payments/charge-and-store-cards, https://developer.squareup.com/docs/cards-api/manage-cards Sources: https://developer.squareup.com/docs/cards-api/overview, https://developer.squareup.com/docs/web-payments/charge-and-store-cards, https://developer.squareup.com/docs/app-marketplace/requirements/cards-on-file
 - **Toast.** Creating orders or checks and posting payments needs Toast partner or custom-integration access. Standard API access is read-only, which we already use to read checks. Toast has no public API to place a card hold through Toast's own processor. Sources: https://doc.toasttab.com/doc/devguide/apiCreatingOrders.html, https://doc.toasttab.com/doc/devguide/portalOrdersApiOverview.html
 - **Square POS.** If a venue runs Square for Restaurants, the Square Orders API is open to us: Rounds could put the tab's drinks onto a Square order the bartender sees on their Square terminal, on the same processor that holds the card.
 
@@ -60,7 +60,16 @@ Build **A**, keep today's "ask the guest" as its fallback, and plan **C** for th
 
 Offer **B** as an "express" mode if venues ask for it.
 
-## Tests A would need first
+## As built (A)
+
+- `tab_cards` holds the card per tab: `saving → saved | refused`, then `removing → removed`. Rounds stores Square's card and customer ids and the last four digits, nothing else.
+- Consent: an unticked box in the open-tab dialog, hidden for Apple Pay and Google Pay; the server refuses `saveCard` with a wallet (`card_not_saveable`). The Square card form tokenizes with `intent: CHARGE_AND_STORE` when saving.
+- The save runs from the tab's opening hold once it is confirmed, with its own key; a lost answer is retried with the same key (same card). A save not finished within 23 hours of the hold is given up.
+- Top-up (`pourTabLine`, the bartender's tap): if the drink doesn't fit and the card is saved and the guest has not already been asked, one new hold is placed on the card for the larger of (old hold + max($40, venue hold)) and what the tab now needs, capped at $500. It replaces the old hold exactly like a guest raise; the drink goes on only after it is confirmed. One hold change at a time per tab. Declined: the guest is asked and no more automatic top-ups until they approve room themselves. Unknown: `room_pending`, the drink stays off, the worker retries the same key.
+- The card is disabled after the tab's capture or release, when the guest removes it, and by the worker if a step failed.
+- Not done: keeping a card after the tab ("save for next time"), Square `card.*` webhooks, an UpdatePayment raise before a new hold.
+
+## Tests (written first)
 
 - A top-up only puts the drink on after its hold is confirmed; a lost answer keeps the drink refused and the top-up unknown, and a retry reuses the same key.
 - A tab never has more than one top-up in flight; two bartenders adding drinks at once produce one top-up.
