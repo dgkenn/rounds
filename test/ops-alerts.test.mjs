@@ -268,6 +268,8 @@ test('venue alerts reach that venue’s managers by Web Push, not guests or form
   svc.subscribePush(manager, { endpoint: 'https://fcm.googleapis.com/fcm/send/manager-phone', keys: keys() });
   svc.subscribePush({ ...manager, id: 'manager-gone' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/old-manager', keys: keys() });
   svc.subscribePush(customer, { endpoint: 'https://fcm.googleapis.com/fcm/send/guest-phone', keys: keys() });
+  // The same manager's account, ordering as a guest from another phone: that phone gets tab notices, never alerts.
+  svc.subscribePush({ ...customer, id: manager.id }, { endpoint: 'https://fcm.googleapis.com/fcm/send/manager-as-guest', keys: keys() });
   assert.throws(() => svc.subscribePush(bartender, { endpoint: 'https://fcm.googleapis.com/fcm/send/bar', keys: keys() }), (error) => error.code === 'forbidden');
   await stuckCapture(svc);
   const { alerts, clock } = alertsFor(svc, { isManager: (venue, id) => venue === venueId && id === manager.id });

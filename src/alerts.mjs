@@ -216,7 +216,7 @@ export function createAlerts({ service, webhookUrl = null, fetchImpl = fetch, cl
       const venueId = change.kind === 'resolved' ? change.before.venue_id : change.check.venueId;
       if (venueId) byVenue.set(venueId, [...(byVenue.get(venueId) ?? []), lines[index]]);
     });
-    const pushes = [...byVenue].map(([venueId, venueLines]) => service.notifyManagers?.(venueId, { title: 'Rounds alert',
+    const pushes = [...byVenue].map(([venueId, venueLines]) => service.notifyManagers?.(venueId, { title: 'Rounds alert', tag: 'rounds-alert',
       body: venueLines.join('\n').slice(0, 400), url: `/?venue=${encodeURIComponent(venueId)}` }, isManager));
     const [delivered] = await Promise.all([postWebhook(text), Promise.allSettled(pushes)]);
 

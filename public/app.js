@@ -335,10 +335,10 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     if (version !== workspaceVersion) return;
     rerender = !state.revalidated || rerender;
     state.revalidated = true;
-    // The push key, once, for the last-call reminder (null when the server sends no notifications).
-    if (actor.role === 'customer' && state.pushKey === null && tabsOn()) {
+    // The push key, once, for a guest's last-call reminder or a manager's alerts (null when the server sends no notifications).
+    if (state.pushKey === null && ((actor.role === 'customer' && tabsOn()) || actor.role === 'manager')) {
       state.pushKey = false;
-      request('/push/key', { token }).then(result => { state.pushKey = result.publicKey ?? false; if (state.customerView === 'tab') render(); }).catch(() => { state.pushKey = null; });
+      request('/push/key', { token }).then(result => { state.pushKey = result.publicKey ?? false; if (state.customerView === 'tab' || actor.role === 'manager') render(); }).catch(() => { state.pushKey = null; });
     }
     if (actor.role === 'manager') loadRefundOrders(version);
     loadExtras();
@@ -1343,6 +1343,7 @@ function integrationPanel(dashboard) {
   const reconciliation = dashboard?.reconciliation ?? [];
   return `<section class="panel">${panelHeading('Integrations & reconciliation')}<div class="panel-body stack">
     ${integrations.length ? integrations.map(item => `<div class="list-row"><div><strong>${escape(item.name)}</strong><p>${escape(item.detail)}</p></div>${chip(human(item.state))}</div>`).join('') : '<p class="fine-print">Integration status is unavailable.</p>'}
+    ${'Notification' in window && 'serviceWorker' in navigator && Notification.permission !== 'granted' && state.pushKey ? `<div class="list-row"><div><strong>Alerts on this phone</strong><p>Stuck payments, failed captures, chargebacks and reconciliation errors, as they happen.</p></div>${option('Turn on', 'manager-notify', '', { className: 'btn btn-small btn-quiet' })}</div>` : ''}
     <div class="reconcile-action"><p>${squareOn() ? 'Compare every recent payment with Square’s own records, and review unresolved operations.' : 'Compare simulator records with the local ledger and review unresolved operations.'}</p>${squareOn() ? option('Check with Square', 'provider-check', '', { className: 'btn btn-primary', disabled: prohibited() }) : option('Run reconciliation', 'reconcile', '', { className: 'btn btn-primary', disabled: prohibited() })}</div>
     ${reconciliation.length ? `<div class="stack issues">${reconciliation.map(issue => `<div class="issue"><div>${chip(human(issue.severity ?? 'Review'), 'warning')}<strong>${escape(human(issue.code))}</strong></div><p>${escape(issue.message)}</p>${issue.orderId ? `<p class="id-text">${escape(issue.orderId)}</p>` : ''}</div>`).join('')}</div>` : '<p class="fine-print">Settlement remains unverified.</p>'}</div></section>`;
 }
@@ -2678,15 +2679,15 @@ function tabHoldDialog({ title, amount, raise }) {
   setupPayPicker(chosen(), payment => send(new FormData($('#checkout-form')), payment), { amount: chosen, label, blocked: prohibited });
 }
 
-// Web Push for the last-call notice. Optional: the in-app banner shows either way.
-async function enableTabAlerts() {
+// Web Push: the last-call notice for a guest, monitoring alerts for a manager. Optional: the app shows both either way.
+async function enableTabAlerts(_value, { done = 'We’ll ping you at last call.', off = 'Notifications are off for this site. You’ll still see last call here.' } = {}) {
   try {
-    if (await Notification.requestPermission() !== 'granted') return toast('Notifications are off for this site. You’ll still see last call here.', 'warning');
+    if (await Notification.requestPermission() !== 'granted') return toast(off, 'warning');
     const registration = await navigator.serviceWorker.ready;
     const key = Uint8Array.from(atob(state.pushKey.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
     const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     await request('/push/subscribe', { method: 'POST', body: subscription.toJSON() });
-    toast('We’ll ping you at last call.');
+    toast(done);
     render();
   } catch {
     toast(/iPhone|iPad/.test(navigator.userAgent) ? 'On iPhone, add Rounds to your Home Screen to get notifications.' : 'This browser couldn’t turn on notifications.', 'warning');
@@ -2854,6 +2855,7 @@ const actionHandlers = {
   'tab-tip': value => { const [id, bps] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/tip`, { tipBps: Number(bps) }, 'Tip saved. Close out with your bartender.'); },
   'tab-qr-full': showTabQr,
   'tab-notify': enableTabAlerts,
+  'manager-notify': () => enableTabAlerts('', { done: 'This phone will get Rounds alerts.', off: 'Notifications are off for this site. Alerts still show in Overview.' }),
   'tab-pick': id => { state.openTab = id; state.tabDrinkSearch = ''; render(); window.scrollTo({ top: 0 }); },
   'tab-back': () => { state.openTab = ''; render(); },
   'tab-add': addTabDrink,
