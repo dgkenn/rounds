@@ -984,13 +984,27 @@ export class RoundsService {
     this.#event(tab.venue_id, null, type, actorId, tab.version + 1, { tabId: tab.id, ...detail });
   }
 
-  // Pickup words in use: open rounds and open tabs share one set, so a word names one guest at the bar.
+  // Pickup codes in use: open rounds and open tabs share one set, so a code names one guest at the bar. One word while any is
+  // free. Once every word is held (security finding 7: a few dozen throwaway accounts could hold them all), two different
+  // words, from a random place among the ~20,000 pairs, so squatting the pool no longer stops the bar taking orders.
   #freeWord(venueId) {
     const occupied = new Set(this.#db.prepare(`SELECT word FROM orders WHERE venue_id = ? AND closed_at IS NULL
       UNION SELECT word FROM tabs WHERE venue_id = ? AND state IN ('opening','open')`).all(venueId, venueId).map((row) => row.word));
     const word = words.find((candidate) => !occupied.has(candidate));
-    requireCondition(word, 503, 'intake_capacity', 'All order identifiers are in use. Try again when another round is complete.');
-    return word;
+    if (word) return word;
+    const others = words.length - 1;
+    const pairs = words.length * others;
+    const pair = (index) => {
+      const first = Math.floor(index / others);
+      const second = index % others;
+      return `${words[first]} ${words[second >= first ? second + 1 : second]}`;
+    };
+    const start = randomBytes(4).readUInt32BE() % pairs;
+    for (let step = 0; step < pairs; step += 1) {
+      const code = pair((start + step) % pairs);
+      if (!occupied.has(code)) return code;
+    }
+    throw new DomainError(503, 'intake_capacity', 'All order identifiers are in use. Try again when another round is complete.');
   }
 
   // Each hold carries the id the order will have if this is the hold that gets captured, so the provider's record and the

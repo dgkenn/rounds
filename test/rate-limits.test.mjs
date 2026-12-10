@@ -8,7 +8,7 @@ import { request as httpRequest } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from '../src/accounts.mjs';
 import { createApplication } from '../src/server.mjs';
-import { RoundsService } from '../src/domain.mjs';
+import { RoundsService, pickupWords } from '../src/domain.mjs';
 
 // Rate limits and abuse budgets (docs/THREAT_MODEL.md). Tests marked { todo: 'security finding N' } record a gap; the number
 // matches the threat model. Hosted requests go through node:http so they can carry the public Host and X-Forwarded-For,
@@ -193,22 +193,43 @@ test('a guest holds at most three waiting rounds and one open tab', async (t) =>
   assert.equal(second.body.error.code, 'tab_already_open');
 });
 
-// Finding 7: pickup words are shared by every open round and tab at a venue (40 of them), and each guest may hold three
-// rounds and a tab. Ten throwaway accounts (sign-up allows thirty an hour per address) take every word, and every other
-// guest is refused with 503 for the 30-minute authorization window, again and again.
-test('a handful of throwaway accounts cannot use up the venue’s pickup words', { todo: 'security finding 7' }, async (t) => {
-  const { call, signUp, session } = await start(t);
+// Finding 7: pickup words are shared by every open round and tab at a venue, and each guest may hold three rounds and a tab.
+// With forty words, ten throwaway accounts took every word and every other guest was refused with 503 for the 30-minute
+// authorization window, again and again. Here enough accounts to hold every single word in the pool (spread over addresses,
+// as a script would) still leave honest guests with a code: two pool words, unique among open codes.
+test('throwaway accounts holding every single pickup word cannot stop the venue taking orders', async (t) => {
+  const { call, signUp, session } = await start(t, { publicHost });
   const ownerCookie = (await call('/api/login', { body: { username: owner.username, password: owner.password } })).headers['set-cookie'][0].split(';')[0];
   const manager = await session(ownerCookie, 'manager');
   assert.equal((await call('/api/config', { ...manager, body: { tabCloseHour: farLastCall() } })).status, 200);
-  for (let account = 0; account < 10; account += 1) {
-    const guest = await session(await signUp(`squatter${account}@example.com`), 'customer');
-    for (let round = 0; round < 3; round += 1) await call('/api/orders', { ...guest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Squatter', tipBps: 0, idempotencyKey: randomUUID() } });
-    await call('/api/tabs', { ...guest, body: { firstName: 'Squat', lastName: 'Ter', idempotencyKey: randomUUID() } });
+  const held = new Set();
+  for (let account = 0; held.size < pickupWords.length; account += 1) {
+    const from = `198.51.100.${10 + Math.floor(account / 20)}`;
+    const guest = await session(await signUp(`squatter${account}@example.com`, from), 'customer', from);
+    for (let round = 0; round < 3 && held.size < pickupWords.length; round += 1) {
+      const placed = await call('/api/orders', { ...guest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Squatter', tipBps: 0, idempotencyKey: randomUUID() } });
+      assert.equal(placed.status, 201, JSON.stringify(placed.body));
+      held.add(placed.body.data.word);
+    }
+    if (held.size < pickupWords.length) {
+      const tab = await call('/api/tabs', { ...guest, body: { firstName: 'Squat', lastName: 'Ter', idempotencyKey: randomUUID() } });
+      assert.equal(tab.status, 201, JSON.stringify(tab.body));
+      held.add(tab.body.data.word);
+    }
   }
-  const honest = await session(await signUp('honest@example.com'), 'customer');
-  const result = await call('/api/orders', { ...honest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Honest', tipBps: 2000, idempotencyKey: randomUUID() } });
-  assert.equal(result.status, 201, `${result.status} ${JSON.stringify(result.body)}`);
+  assert.deepEqual([...held].sort(), [...pickupWords].sort());
+  const codes = new Set(held);
+  for (let guestNumber = 0; guestNumber < 3; guestNumber += 1) {
+    const honest = await session(await signUp(`honest${guestNumber}@example.com`, '203.0.113.50'), 'customer', '203.0.113.50');
+    const result = await call('/api/orders', { ...honest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Honest', tipBps: 2000, idempotencyKey: randomUUID() } });
+    assert.equal(result.status, 201, `${result.status} ${JSON.stringify(result.body)}`);
+    // Still easy to say: two different words from the same pool, and no other open round or tab has this code.
+    const parts = result.body.data.word.split(' ');
+    assert.equal(parts.length, 2, result.body.data.word);
+    assert.ok(parts.every((part) => pickupWords.includes(part)) && parts[0] !== parts[1], result.body.data.word);
+    assert.ok(!codes.has(result.body.data.word), `${result.body.data.word} is already in use`);
+    codes.add(result.body.data.word);
+  }
 });
 
 // Finding 8: every demo visitor shares one demo venue. One visitor's demo bartender can conjure sample patrons until every

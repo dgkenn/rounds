@@ -6,7 +6,8 @@ const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: '
 const money = cents => currency.format((cents ?? 0) / 100);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const human = value => String(value ?? '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
-const say = value => human(String(value ?? '').toLowerCase());
+// Pickup colours and codes, as said out loud: "Tiger", or "Tiger Maple" once every single word is in use (finding 7).
+const say = value => String(value ?? '').toLowerCase().replace(/(^|\s)\S/gu, letter => letter.toUpperCase());
 const clean = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/['’‘`.]/g, '').toLowerCase().trim();
 // Times read in the bar's own time zone, whatever the device is set to.
 const timestamp = value => {

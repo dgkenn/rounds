@@ -15,7 +15,7 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 | 1 | High | Staff role granted to an unverified email | tenant-isolation, **fixed** (email verification, 2026-12-10) |
 | 2 | High (hosted) | One client can spend every user's request budget | rate-limits, **fixed** 2026-12-10 |
 | 6 | Medium now, High once live | No limit on payment authorizations per account or address (card testing) | rate-limits, todo |
-| 7 | Medium | Ten throwaway accounts take all 40 pickup words and stop the venue taking orders | rate-limits, todo |
+| 7 | Medium | Ten throwaway accounts take all 40 pickup words and stop the venue taking orders | rate-limits, **fixed** 2026-12-10 (143 words, then two-word codes) |
 | 4 | Medium | Address sign-in lock is reset by signing in to your own account | rate-limits, **fixed** 2026-12-10 |
 | 5 | Medium | Anyone can keep the owner (or any staff email) locked out of sign-in | rate-limits, **fixed** 2026-12-10 (per account and address, plus 100 per account overall) |
 | 10 | Medium | Rotating the owner password does not end existing owner sign-ins | tenant-isolation, **fixed** 2026-12-10 |
@@ -73,6 +73,11 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
   with Square it costs ten holds on prepaid cards. A manager can cancel each round by hand, but tabs need a bartender to close them.
 - Fix: limit waiting rounds per forwarded address as well as per account; let a manager release all unclaimed rounds of one account
   in one action; size the word pool per venue (or add the colour and number as the identifier so 200 combinations exist).
+- **Fixed 2026-12-10.** The pool is now 143 words (load-fix work), so it takes 36 accounts and 143 card holds to hold every
+  single word; and once every single word is held, `#freeWord` hands out two different pool words ("Tiger Maple") from a random
+  place among the 20,306 pairs instead of answering 503. Exhausting that needs about 5,000 accounts and 20,000 holds, against
+  thirty sign-ups an hour per address and ten holds an hour per account. Normal nights still get one word. Not done: a per-address
+  cap (a bar's Wi-Fi is one address) and a manager action to release one account's unclaimed rounds at once.
 
 ### 4. Medium: the address lock is cleared by any successful sign-in from that address
 
@@ -321,7 +326,8 @@ the real ones (finding 11 makes that worse).
 - Each working session has its own budget (QR codes count); session-less reads are free; demo session creation is counted; sign-in
   has its own bucket.
 - Thirty sign-ups an hour per address (Retry-After 3600).
-- Three waiting rounds and one open tab per guest.
+- Three waiting rounds and one open tab per guest; accounts holding every single pickup word still leave honest guests a unique
+  two-word code (finding 7).
 - Push: five devices per guest; non-push hosts (loopback, metadata, http, look-alike, IPv6 loopback) are refused; staff cannot
   subscribe; nothing is sent on subscribe.
 

@@ -229,10 +229,19 @@ test('pickup words: 120 rounds can be open at once, each with its own word', asy
   }
   assert.equal(words.size, 120);
   for (const word of words) assert.ok(pickupWords.includes(word));
-  // The pool runs out only after every word is held.
+  // Single words are handed out until every one is held.
   const left = pickupWords.length - 120;
   for (let n = 0; n < left; n += 1) words.add((await service.checkout(guest(100 + Math.floor(n / 3)), input())).word);
   assert.equal(words.size, pickupWords.length);
-  await assert.rejects(service.checkout(guest(999), input()), code('intake_capacity'));
+  // Then two different pool words, never one already open, instead of the 503 that let a few dozen accounts stop the bar
+  // taking orders (security finding 7; this used to assert intake_capacity here).
+  for (let n = 0; n < 30; n += 1) {
+    const pickup = (await service.checkout(guest(1000 + Math.floor(n / 3)), input())).word;
+    const parts = pickup.split(' ');
+    assert.equal(parts.length, 2, pickup);
+    assert.ok(parts[0] !== parts[1] && parts.every((part) => pickupWords.includes(part)), pickup);
+    assert.ok(!words.has(pickup), `${pickup} handed out twice`);
+    words.add(pickup);
+  }
   assert.ok(Date.now() - t0 < 60_000);
 });
