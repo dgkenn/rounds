@@ -42,6 +42,11 @@ export class Throttle {
     if (this.#failures.size > 5000) for (const [entry, value] of this.#failures) if (value.until <= now) this.#failures.delete(entry);
   }
   clear(key) { this.#failures.delete(key); }
+  // Take back one counted attempt (it turned out right), without resetting the attempts before it.
+  forgive(key, now = Date.now()) {
+    const count = this.#count(key, now);
+    if (count > 1) this.#failures.get(key).count = count - 1; else this.#failures.delete(key);
+  }
 }
 
 export function readCookie(header, name) {

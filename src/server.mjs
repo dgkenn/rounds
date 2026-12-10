@@ -150,9 +150,14 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     oauth.google && ['google', googleProvider(oauth.google, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
     oauth.apple && ['apple', appleProvider(oauth.apple, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
   ].filter(Boolean)) : {};
-  // Wrong passwords: 20 from one address (a bar shares its Wi-Fi address) or 10 against one account lock that key for 15 minutes.
+  // Wrong passwords, each locking for 15 minutes: twenty from one address (a bar shares its Wi-Fi address), ten against one
+  // account from one address, a hundred against one account from everywhere.
   const addressFailures = new Throttle(20);
+  // A stranger's guesses lock only the stranger's address out of that account, not its owner (security finding 5).
   const accountFailures = new Throttle(10);
+  const accountWide = new Throttle(100);
+  const accountLocked = (account, address) => accountFailures.locked(`${account}\n${address}`) || accountWide.locked(account);
+  const accountFailed = (account, address) => { accountFailures.fail(`${account}\n${address}`); accountWide.fail(account); };
   // New accounts: 30 an hour from one address, so nobody can fill the database or burn the CPU on password hashing.
   const signUps = new Throttle(30, 3600_000);
   const accountCookie = (value, remember) => `rounds_account=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${rememberSeconds}` : ''}`;
@@ -166,9 +171,14 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const limits = new Map();
   let busy = false;
   let activeTick = Promise.resolve();
+  let lastSweep = Date.now();
   const tick = () => {
     if (busy) return activeTick;
     busy = true;
+    if (Date.now() - lastSweep > 10 * 60_000) {
+      lastSweep = Date.now();
+      try { identity?.sweep(); sessions.sweep(); demoWorld?.sessions?.sweep?.(); } catch (error) { console.error('Session sweep skipped', { error: error?.message }); }
+    }
     activeTick = Promise.resolve().then(() => Promise.all([service.tick(), demoWorld?.service.tick()])).catch(() => console.error('Recovery worker failed; persisted work remains queued.')).finally(() => { busy = false; });
     return activeTick;
   };
@@ -197,6 +207,15 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       let url;
       try { url = new URL(req.url, 'http://rounds.local'); } catch { throw fail(400, 'BAD_REQUEST', 'Malformed request path.'); }
       const path = url.pathname;
+      // Behind Render's proxy every socket is the proxy's; the client is the last X-Forwarded-For entry (the one the proxy adds).
+      const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
+      // Per-minute request budgets, by bucket.
+      const spend = (bucket, now = Date.now()) => {
+        let count = limits.get(bucket);
+        if (!count || count.until < now) { count = { hits: 0, until: now + 60_000 }; limits.set(bucket, count); }
+        if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
+        if (limits.size > 1000) for (const [key, value] of limits) if (value.until < now) limits.delete(key);
+      };
       if (!['GET', 'POST'].includes(req.method)) throw fail(405, 'METHOD_DENIED', 'This method is not supported.');
       if (path.startsWith('/api/')) {
         // A real session gets its own bucket; a made-up token falls back to the address. Phones in a bar share one address,
@@ -208,12 +227,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (known || req.method !== 'GET') {
           // Session-less writes are split by purpose, so junk requests with made-up tokens cannot stop people signing on.
           const purpose = path === '/api/session' ? 'session' : path === '/api/login' ? 'login' : 'other';
-          const bucket = known ? `session:${known}` : `address:${req.socket.remoteAddress}:${purpose}`;
-          let count = limits.get(bucket);
-          if (!count || count.until < now) { count = { hits: 0, until: now + 60_000 }; limits.set(bucket, count); }
-          if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
+          spend(known ? `session:${known}` : `address:${address}:${purpose}`, now);
         }
-        if (limits.size > 1000) for (const [key, value] of limits) if (value.until < now) limits.delete(key);
         if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode: live ? 'live' : mode, productionEnabled: live, toastMode: toast.mode } });
         // Square webhooks: only with a signature key and a public https address (the signed URL). Refunds, disputes and payment
         // changes are recorded and re-checked; a webhook never captures, voids or refunds anything.
@@ -231,7 +246,6 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         }
         const accountToken = readCookie(req.headers.cookie, 'rounds_account');
         const signedIn = identity ? identity.sessionUser(accountToken) : null;
-        const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
         const signedInAs = (userId, remember) => {
           res.setHeader('Set-Cookie', accountCookie(identity.createSession(userId, remember), remember));
           return json(200, { data: { ...identity.profile(userId), required: true } });
@@ -246,12 +260,13 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (!identity) throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
           const body = await bodyOf(req);
           const name = typeof body.username === 'string' ? body.username.trim().toLowerCase().slice(0, 254) : '';
-          if (addressFailures.locked(address) || accountFailures.locked(name)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+          if (addressFailures.locked(address) || accountLocked(name, address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
           // Count the attempt before the slow hash check, so a burst of parallel guesses cannot all slip in under the limit.
-          addressFailures.fail(address); accountFailures.fail(name);
+          addressFailures.fail(address); accountFailed(name, address);
           const userId = await identity.signIn(name, body.password);
           if (!userId) throw fail(401, 'SIGN_IN_FAILED', 'That email or username and password do not match.');
-          addressFailures.clear(address); accountFailures.clear(name);
+          // Only the account's own count: a sign-in to an account you own must not reset your address (security finding 4).
+          addressFailures.forgive(address); accountFailures.clear(`${name}\n${address}`); accountWide.clear(name);
           return signedInAs(userId, body.remember === true);
         }
         if (req.method === 'POST' && path === '/api/signup') {
@@ -295,9 +310,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const action = path.slice('/api/account/'.length);
           const profile = () => ({ ...identity.profile(signedIn), required: true });
           const checked = async (work) => {
-            if (addressFailures.locked(address) || accountFailures.locked(signedIn)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+            if (addressFailures.locked(address) || accountLocked(signedIn, address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
             try { return await work(); } catch (error) {
-              if (error.code === 'WRONG_PASSWORD') { addressFailures.fail(address); accountFailures.fail(signedIn); }
+              if (error.code === 'WRONG_PASSWORD') { addressFailures.fail(address); accountFailed(signedIn, address); }
               throw error;
             }
           };
@@ -325,7 +340,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const session = known ? sessions.get(known) : null;
           const venueId = session?.venueId ?? venueOrDefault(url.searchParams.get('venue'));
           const config = service.config(venueId);
-          const staff = session && ['bartender', 'manager'].includes(session.role);
+          // Staff settings only for a session its account may still use (security finding 3): a removed bartender reads the guest view.
+          const staff = session && ['bartender', 'manager'].includes(session.role)
+            && (!identity || (session.userId === signedIn && identity.canAct(signedIn, session.role, session.venueId)));
           return json(200, { data: { items: service.catalog(venueId), config: staff ? config : guestConfig(config), mode } });
         }
         if (req.method === 'POST' && path === '/api/session') {
@@ -484,6 +501,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (!provider) throw fail(404, 'NOT_FOUND', 'That sign-in option is not set up.');
         const redirectUri = `${siteOrigin}/auth/${name}/callback`;
         if (step === 'start' && req.method === 'GET') {
+          // Each start stores a one-time state row, so starts share a per-address budget (security finding 9).
+          spend(`address:${address}:oauth`);
           const { state, binder, verifier, nonce } = identity.createSignInState(name, { remember: url.searchParams.get('remember') === '1' });
           res.setHeader('Set-Cookie', binderCookie(binder));
           return redirect(provider.authorizeUrl({ redirectUri, state, nonce, verifier }));

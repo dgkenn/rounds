@@ -35,5 +35,6 @@ export class SessionStore {
     const row = this.db.prepare('SELECT * FROM sessions WHERE token_hash = ? AND expires_at > ?').get(digest(token), Date.now());
     return row ? { id: row.actor_id, role: row.role, venueId: row.venue_id, userId: row.user_id ?? null } : null;
   }
+  sweep(now = Date.now()) { this.db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now); }
   close() { this.db.close(); }
 }

@@ -90,7 +90,7 @@ test('account-page password checks share the sign-in lockout', async (t) => {
 
 // Finding 4: a successful sign-in clears the address count, so an attacker who owns one account can reset it at will and
 // spray guesses across every account from one address, held back only by the per-account limit.
-test('signing in to an account you own does not reset the lock on your address', { todo: 'security finding 4' }, async (t) => {
+test('signing in to an account you own does not reset the lock on your address', async (t) => {
   const { login, signUp } = await start(t);
   await signUp('attacker@example.com');
   const statuses = [];
@@ -101,9 +101,16 @@ test('signing in to an account you own does not reset the lock on your address',
   assert.ok(statuses.includes(429), `57 wrong passwords from one address were all answered: ${[...new Set(statuses)]}`);
 });
 
+test('a bar full of guests signing in correctly from one Wi-Fi address is never locked out', async (t) => {
+  const { login, signUp } = await start(t);
+  await signUp('regular@example.com');
+  await login('someone@example.com', 'one wrong guess');
+  for (let attempt = 0; attempt < 30; attempt += 1) assert.equal((await login('regular@example.com', guestPassword)).status, 200, `sign-in ${attempt + 1}`);
+});
+
 // Finding 5: the per-account lock counts failures from anywhere, so anyone who knows the owner's username (or a staff
 // member's email) can keep them signed out with ten requests every fifteen minutes.
-test('wrong passwords from a stranger do not lock the owner out of their own device', { todo: 'security finding 5' }, async (t) => {
+test('wrong passwords from a stranger do not lock the owner out of their own device', async (t) => {
   const { login } = await start(t, { publicHost });
   for (let attempt = 0; attempt < 10; attempt += 1) assert.equal((await login(owner.username, 'wrong password', '203.0.113.9')).status, 401);
   assert.equal((await login(owner.username, owner.password, '198.51.100.7')).status, 200);
@@ -145,7 +152,7 @@ test('sign-up: thirty new accounts an hour from one address', async (t) => {
 // Finding 2: on the hosted server every client reaches the app through the proxy, so req.socket.remoteAddress is the proxy's
 // address. Session-less writes (sign-in, sign-up, opening a role session, demo sessions) are bucketed by it, so one client
 // spending the per-minute budget makes everyone else get 429 for the rest of the minute.
-test('hosted: one client cannot spend everyone’s budget for opening a session', { todo: 'security finding 2' }, async (t) => {
+test('hosted: one client cannot spend everyone’s budget for opening a session', async (t) => {
   const { call, signUp } = await start(t, { publicHost, rateLimit: 5 });
   const victim = await signUp('victim@example.com', '198.51.100.7');
   for (let hit = 0; hit < 6; hit += 1) await call('/api/session', { body: { role: 'customer' }, from: '203.0.113.9' });
@@ -217,7 +224,7 @@ test('one demo visitor cannot break the shared demo for everyone else', { todo: 
 
 // Finding 9: /auth/google/start (and /auth/apple/start) is outside /api/, so no request budget applies, and every call stores
 // a sign-in state row that is only swept when the server restarts.
-test('starting a Google sign-in is rate limited', { todo: 'security finding 9' }, async (t) => {
+test('starting a Google sign-in is rate limited', async (t) => {
   const { call } = await start(t, { rateLimit: 5, oauth: { google: { clientId: 'client-123.apps.googleusercontent.com', clientSecret: 'test-secret' }, apple: null,
     fetchImpl: async () => { throw new Error('no network in tests'); } } });
   const statuses = [];

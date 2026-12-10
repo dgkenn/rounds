@@ -59,9 +59,21 @@ export class Identity {
     for (const column of ["settings TEXT NOT NULL DEFAULT '{}'", 'adult_confirmed_at INTEGER']) {
       try { db.exec(`ALTER TABLE users ADD COLUMN ${column}`); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
     }
-    const now = Date.now();
-    db.prepare('DELETE FROM user_sessions WHERE expires_at < ?').run(now);
-    db.prepare('DELETE FROM sign_in_states WHERE expires_at < ?').run(now);
+    this.sweep();
+    // A new owner password in the server settings ends every owner sign-in made with the old one (security finding 10).
+    db.exec('CREATE TABLE IF NOT EXISTS identity_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    const ownerMark = owner ? digest(`${owner.username}\n${owner.passwordHash}`) : 'none';
+    const stored = db.prepare(`SELECT value FROM identity_meta WHERE key = 'owner'`).get()?.value;
+    if (stored !== ownerMark) {
+      if (stored !== undefined || ownerMark === 'none') db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(ownerId);
+      db.prepare(`INSERT INTO identity_meta(key, value) VALUES ('owner', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(ownerMark);
+    }
+  }
+
+  // Expired sign-ins and unfinished Google/Apple sign-in starts (security finding 11). Called at start-up and by the worker.
+  sweep(now = Date.now()) {
+    this.#db.prepare('DELETE FROM user_sessions WHERE expires_at < ?').run(now);
+    this.#db.prepare('DELETE FROM sign_in_states WHERE expires_at < ?').run(now);
   }
 
   #tx(work) {

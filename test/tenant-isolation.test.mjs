@@ -27,7 +27,7 @@ const ROUTES = [
   ['GET', '/api/staff/directory'], ['GET', '/api/staff'], ['POST', '/api/staff/invites'], ['POST', '/api/staff/grant'],
   ['POST', '/api/staff/invites/revoke'], ['POST', '/api/staff/remove'], ['GET', '/api/venue-qr'],
   ['GET', '/api/orders'], ['GET', '/api/dashboard'], ['POST', '/api/orders'], ['POST', '/api/menu/availability'], ['POST', '/api/config'],
-  ['POST', '/api/reconcile'], ['POST', '/api/sync'], ['GET', '/api/bridge/status'], ['GET', '/api/menu/source'], ['POST', '/api/menu/import'],
+  ['POST', '/api/reconcile'], ['POST', '/api/sync'], ['POST', '/api/provider/check'], ['POST', '/api/webhooks/square'], ['GET', '/api/bridge/status'], ['GET', '/api/menu/source'], ['POST', '/api/menu/import'],
   ['POST', '/api/menu/enabled'], ['POST', '/api/menu/prep'], ['POST', '/api/menu/imports/:id/publish'],
   ['GET', '/api/closeouts'], ['GET', '/api/closeouts/draft/:date'], ['POST', '/api/closeouts/:date/issue'],
   ['POST', '/api/closeouts/:id/entered'], ['POST', '/api/closeouts/:id/verify'], ['POST', '/api/closeouts/:id/waive'],
@@ -236,7 +236,7 @@ test('role matrix: guests do no staff work, bartenders no manager work, staff no
   const before = await snapshot(call, here.manager, f);
   const routes = recordRoutes(f);
   const pick = (suffix) => routes.find(([, path]) => path.endsWith(suffix));
-  const managerOnly = [['GET', '/api/dashboard'], ['POST', '/api/config', { paused: true }], ['POST', '/api/reconcile', {}], ['POST', '/api/sync', {}],
+  const managerOnly = [['GET', '/api/dashboard'], ['POST', '/api/config', { paused: true }], ['POST', '/api/reconcile', {}], ['POST', '/api/sync', {}], ['POST', '/api/provider/check', {}],
     ['POST', '/api/menu/availability', { itemId: 'm0', available: false }], ['GET', '/api/bridge/status'], ['GET', '/api/menu/source'],
     ['POST', '/api/menu/import', {}], ['POST', '/api/menu/enabled', { itemId: 'm0', enabled: false }], ['POST', '/api/menu/prep', { itemId: 'm0', seconds: 600 }],
     ['GET', '/api/closeouts'], ['GET', `/api/closeouts/draft/${f.today}`], ['GET', '/api/venue-qr'],
@@ -409,7 +409,7 @@ test('a demo session reaches none of the real world’s orders, tabs, close-outs
 // Finding 3 (docs/THREAT_MODEL.md): GET /api/menu trusts the role on the session token without checking that the session
 // belongs to the signed-in account or that the account is still staff, so a removed bartender keeps reading staff-only
 // venue settings (posRoute, captureFailure, roundsPaymentGuid, capacitySeconds).
-test('a removed bartender’s old session token no longer reads staff-only venue settings', { todo: 'security finding 3' }, async (t) => {
+test('a removed bartender’s old session token no longer reads staff-only venue settings', async (t) => {
   const { call, hire, as, ownerManager } = await hosted(t);
   const cookie = await hire('gone@example.com', 'bartender', 'Gone Soon');
   const bartender = await as(cookie, 'bartender');
@@ -434,7 +434,7 @@ test('adding staff by email does not hand the role to an account that never prov
 
 // Finding 10 (docs/THREAT_MODEL.md): owner sign-ins are stored as 'owner' with no link to the configured password hash, so
 // rotating ROUNDS_OWNER_PASSWORD_HASH after a leak leaves every existing owner cookie working for up to 30 days.
-test('changing the owner password in the server settings ends existing owner sign-ins', { todo: 'security finding 10' }, async (t) => {
+test('changing the owner password in the server settings ends existing owner sign-ins', async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), 'rounds-isolation-owner-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const open = async (password) => {
