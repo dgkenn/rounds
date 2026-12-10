@@ -184,7 +184,7 @@ await dev.getByRole('img', { name: 'Pickup QR for the bartender' }).waitFor(); a
 
 // ===== A10: the bar's list after Dev's round lands =====
 for (let i = 0; i < 40 && await rows().count() < 3; i++) await bar.waitForTimeout(300);
-await toList(); await bar.waitForTimeout(500);
+await bar.evaluate(y => scrollTo(0, y), R.assets.listBefore.scrollY); await bar.waitForTimeout(500);
 await still(bar, 'listAfter', { rows: await listBoxes(), chip: await box(bar.locator('.chip-big-tip').first()) });
 // Dev's pickup code with marquee lights: the chase is one 0.8 s loop, captured at 30 fps by stepping its animation.
 {

@@ -21,7 +21,7 @@ const app = await createApplication({ dataDir: await mkdtemp(join(tmpdir(), 'rou
 const url = await app.listen(0);
 // The bar phone's camera is Chromium's fake capture device. It plays <dir>/cam.y4m, a clip of the guest's phone held up
 // to it, made from a screenshot of their real pickup ticket. Chromium opens the file each time the camera starts, so the
-// clip is rewritten for each guest. The app's own scanner decodes it, exactly as it would a real camera.
+// clip is rewritten for each scan. The app's own scanner decodes it, exactly as it would a real camera.
 const camClip = dir + '/cam.y4m';
 await rm(camClip, { force: true });
 const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium',
@@ -50,56 +50,63 @@ async function phone(role, dsf = DSF) {
 
 // ---- The edit list ----
 // g is Maya's phone, d is Dev's phone (both guests), b is the bar's phone (Sam, bartender), m is Jordan's phone (manager).
-const E = { screens: { g: [], d: [], b: [], m: [] }, taps: [], focus: [], layouts: [], texts: [], cards: [], steps: [], scans: [], fps: 30, dsf: DSF };
+// The film is a run of shots. Each shot is READ (the headline is the subject, the phones are blurred and still), then a
+// rack focus, then WATCH (the acting phone is pushed in, the headline is gone). Every action is recorded inside WATCH.
+// Spotlights mark the one control or row each beat is about; compose3 keeps it bright and dims the rest of the screen.
+const E = { screens: { g: [], d: [], b: [], m: [] }, taps: [], spots: [], shots: [], scans: [], fps: 30, dsf: DSF };
 let T = 0, n = 0;
+const READ = 2.7, RACK = .6;
 const hold = s => { T += s; };
 async function capture(page, wait = 120) { await page.waitForTimeout(wait); const path = `${dir}/rec/${String(n++).padStart(4, '0')}.jpg`; await page.screenshot({ path, type: 'jpeg', quality: 90 }); return path; }
 const show = (side, src, fade = .4) => E.screens[side].push({ t: T, src, fade });
 async function still(page, side, fade = .4) { show(side, await capture(page), fade); }
 const ease = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
-// Scroll smoothly, capturing every frame.
+const boxOf = async locator => { const b = await locator.boundingBox(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
+// Scroll smoothly, capturing every frame. The spotlight is off while the screen moves.
 async function scrollTo(page, side, y, secs) {
   const from = await page.evaluate(() => scrollY);
   const to = await page.evaluate(y => Math.max(0, Math.min(y, document.documentElement.scrollHeight - innerHeight)), y);
   if (Math.abs(to - from) < 2) return;
+  if (secs < .05) { await page.evaluate(y => scrollTo(0, y), to); return; }
+  E.spots.push({ t: T, side, box: null });
   const frames = Math.round(secs * E.fps), srcs = [];
   for (let i = 1; i <= frames; i++) { await page.evaluate(y => scrollTo(0, y), from + (to - from) * ease(i / frames)); srcs.push(await capture(page, 30)); }
   E.screens[side].push({ t: T, srcs, dur: secs }); T += secs;
 }
-// Bring an element to a comfortable spot on screen (fraction of the viewport height).
 async function bring(page, side, locator, at = .55, secs = 1.1) {
   const top = await locator.evaluate(el => el.getBoundingClientRect().top + scrollY + el.getBoundingClientRect().height / 2);
   await scrollTo(page, side, top - 844 * at, secs);
 }
-// The finger travels to the element, presses it, then the real click happens. compose3 pushes the camera in on every tap.
-async function tap(page, side, locator, { approach = .9, settle = .25, s } = {}) {
-  const box = await locator.boundingBox();
-  const entry = { t: T + approach, side, x: box.x + box.width / 2, y: box.y + box.height / 2, ...(s && { s }) };
+// The spotlight moves to the control, the finger travels to it and presses, then the real click happens.
+async function tap(page, side, locator, { approach = .9, settle = .25, spot = null } = {}) {
+  const box = await boxOf(locator);
+  E.spots.push({ t: T, side, box: spot ? await boxOf(spot) : box });
+  const entry = { t: T + approach, side, x: box.x + box.w / 2, y: box.y + box.h / 2 };
   E.taps.push(entry);
   T += approach;
   await locator.click();
   T += settle;
   return entry;
 }
-// Push the camera in on part of a screen without a tap. s is the zoom (2 = twice the phone's normal size).
-async function focus(page, side, locator, dur, s, dy = 0) {
-  const box = await locator.boundingBox();
-  const entry = { t: T, side, y: box.y + box.height / 2 + dy, dur, s };
-  E.focus.push(entry); return entry;
+// Put the spotlight on part of a screen without a tap. s: optional zoom for the rest of the shot.
+async function spot(page, side, locator, { pad = 0 } = {}) {
+  const box = await boxOf(locator);
+  E.spots.push({ t: T, side, box: { x: box.x - pad, y: box.y - pad, w: box.w + 2 * pad, h: box.h + 2 * pad } });
 }
+const unspot = side => E.spots.push({ t: T, side, box: null });
 async function type(page, side, locator, text) {
-  const entry = await tap(page, side, locator, { approach: .8, settle: .15 });
-  const from = T;
-  await still(page, side, .2); hold(.25);
-  for (const ch of text) { await page.keyboard.type(ch); await still(page, side, 0); hold(.11); }
-  entry.stay = T - from;
+  await tap(page, side, locator, { approach: .8, settle: .15 });
+  await still(page, side, .2); hold(.2);
+  for (const ch of text) { await page.keyboard.type(ch); await still(page, side, 0); hold(.1); }
 }
-// A headline with either one supporting line (sub) or one value callout (call: [role, label, line]).
-const text = (role, title, { sub = '', call = null } = {}) => E.texts.push({ t: T, role, title, sub, call });
-const layout = (name, dur = 1.1, zoom = null) => E.layouts.push({ t: T, dur, name, zoom });
-const step = i => E.steps.push({ t: T, i });
-// A full-screen chapter card: the phones leave, the numbered card plays, the next device comes in.
-function chapter(away, n, role, title, sub, dur = 3.0) { layout(away, 1.0); hold(.75); E.cards.push({ t: T, dur, n, role, title, sub }); step(n - 1); T += dur; }
+// One shot: READ for the headline, the rack focus, then WATCH. side is the acting phone; other is a second phone in frame.
+// Headline lines are separated by "|". zoom is how far WATCH pushes in (2 = twice the phone's size on the frame).
+function shot(role, title, side, { other = null, zoom = 2.05, fy = null, read = READ } = {}) {
+  E.shots.push({ kind: 'shot', t: T, watch: T + read + RACK, role, title, side, other, zoom, fy });
+  T += read + RACK;
+}
+// A full-screen chapter card with its numeral (READ only).
+function chapter(n, role, title, dur = 2.8) { E.shots.push({ kind: 'card', t: T, n, role, title }); T += dur; }
 
 // The camera clip: the guest's phone, held up to the bar phone's camera, sharp within half a second.
 async function camFor(page, qrBox) {
@@ -139,13 +146,13 @@ async function scan(guestSide) {
   await bring(bar, 'b', scanButton, .35, .9); hold(.3);
   await tap(bar, 'b', scanButton);
   await bar.locator('#pickup-camera').waitFor();
-  await focus(bar, 'b', bar.locator('#pickup-camera'), 3.2, 1.9);
-  const entry = { t: T, side: guestSide }; E.scans.push(entry); layout(guestSide === 'g' ? 'scanClose' : 'devScanClose', 1.0);
+  await spot(bar, 'b', bar.locator('.demo-viewfinder'));
+  const entry = { t: T, side: guestSide }; E.scans.push(entry);
   const srcs = [];
   const matched = bar.getByText('QR matched this order', { exact: false });
   for (let i = 0; i < 60 && !(await matched.isVisible()); i++) srcs.push(await capture(bar, 0));
   if (await matched.isVisible()) srcs.pop();
-  const dur = 3.0;
+  const dur = 2.3;
   E.screens.b.push({ t: T, srcs, dur }); T += dur;
   entry.match = T;
   await matched.waitFor({ timeout: 5000 });
@@ -177,95 +184,89 @@ await guest.getByRole('heading', { name: 'What are we drinking?' }).waitFor();
 await still(guest, 'g', 0);
 
 // ================= 1 Order =================
-// Intro is 0 to 5 s (compose). Then chapter 1's card, then Maya's phone rises in.
-T = 5.0;
-E.cards.push({ t: T, dur: 3.0, n: 1, role: 'guest', title: 'Order', sub: 'Maya orders from her spot at the bar.' }); step(0); T += 3.0;
-layout('guest', 1.3); hold(.3);
-text('guest', 'Scan. Order. Pay.', { sub: 'Maya scans the QR on the bar. The menu opens in her browser.' });
-hold(3.2);
-const margarita = guest.getByRole('button', { name: 'Add Margarita', exact: true });
-await bring(guest, 'g', margarita, .45, 1.5); hold(.3);
-text('guest', 'No app. No waving.', { call: ['guest', 'Guests', 'No waiting to order'] });
-await tap(guest, 'g', margarita); await still(guest, 'g', .25); hold(1.1);
-const espresso = guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true });
-await bring(guest, 'g', espresso, .45, 1.2); hold(.3);
-await tap(guest, 'g', espresso); await still(guest, 'g', .25); hold(1.4);
+// The intro (the logo writing on) is 0 to 4.8 s in compose3.
+T = 4.8;
+chapter(1, 'guest', 'Order');
+shot('guest', 'Scan the QR.|No app.', 'g', { zoom: 1.7 });
+E.disclosure = T;
+await spot(guest, 'g', guest.getByRole('heading', { name: 'What are we drinking?' }), { pad: 8 }); hold(2.4);
 
-text('guest', 'Build the round.', { sub: 'She picks a 20% tip and adds a name for pickup.' });
+shot('guest', 'Build the round.', 'g');
+const margarita = guest.getByRole('button', { name: 'Add Margarita', exact: true });
+await bring(guest, 'g', margarita, .45, 1.3); hold(.2);
+await tap(guest, 'g', margarita, { spot: margarita.locator('xpath=ancestor::article[1]') }); await still(guest, 'g', .25); hold(1.0);
+const espresso = guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true });
+await bring(guest, 'g', espresso, .45, 1.0); hold(.2);
+await tap(guest, 'g', espresso, { spot: espresso.locator('xpath=ancestor::article[1]') }); await still(guest, 'g', .25); hold(1.0);
+
 const tip = guest.getByRole('button', { name: '20%', exact: true }).first();
-await bring(guest, 'g', tip, .35, 1.5); hold(.6);
-await tap(guest, 'g', tip); await still(guest, 'g', .25); hold(.6);
-await type(guest, 'g', guest.getByLabel('First name', { exact: true }), 'Maya'); hold(.3);
-await type(guest, 'g', guest.getByLabel('Last name', { exact: true }), 'Chen'); hold(.6);
+await bring(guest, 'g', tip, .4, .01); await still(guest, 'g', 0);
+shot('guest', 'Tip up front.', 'g');
+await tap(guest, 'g', tip, { spot: guest.locator('.tip-grid').first() }); await still(guest, 'g', .25); hold(1.4);
+await type(guest, 'g', guest.getByLabel('First name', { exact: true }), 'Maya'); hold(.2);
+await type(guest, 'g', guest.getByLabel('Last name', { exact: true }), 'Chen'); hold(.5);
 await guest.getByLabel('Last name', { exact: true }).evaluate(el => el.blur());
+
 const checkout = guest.getByRole('button', { name: 'Check out your round' });
-await bring(guest, 'g', checkout, .55, 1.0); hold(.3);
+await bring(guest, 'g', checkout, .55, .01); await still(guest, 'g', 0);
+shot('guest', 'One tap to pay.', 'g');
 await tap(guest, 'g', checkout);
 await guest.getByRole('region', { name: 'Checkout' }).waitFor(); await guest.evaluate(() => scrollTo(0, 0));
-await still(guest, 'g', .45);
-text('guest', 'Clear prices.', { sub: 'Tax, tip and the Rounds fee, all shown before paying.' });
-hold(.6);
-{ const totals = guest.locator('.price-lines').first(); await bring(guest, 'g', totals, .5, 1.0); await focus(guest, 'g', totals, 2.6, 2.0); hold(3.4); }
+await still(guest, 'g', .45); unspot('g'); hold(.9);
 const pay = guest.getByRole('button', { name: 'Authorize demo order', exact: true });
-text('guest', 'One tap to pay.', { sub: 'Her card is only held for now. Nothing is charged yet.' });
-await bring(guest, 'g', pay, .55, 1.3); hold(.8);
+await bring(guest, 'g', pay, .55, 1.3); hold(.3);
 await tap(guest, 'g', pay);
 const qr = guest.getByRole('img', { name: 'Pickup QR for the bartender' });
 await qr.waitFor(); await guest.evaluate(() => scrollTo(0, 0)); await guest.waitForTimeout(300);
-await still(guest, 'g', .45);
-const qrBox = await qr.boundingBox(); E.qr = { g: qrBox };
-text('guest', 'Her pickup ticket.', { sub: 'A colour, a number and a word, plus a QR for the bar.' });
-hold(.5); await focus(guest, 'g', qr, 3.2, 1.5, 60); hold(4.2);
+await still(guest, 'g', .45); unspot('g'); hold(1.0);
+const qrBox = await qr.boundingBox();
+
+shot('guest', 'Her pickup code.', 'g', { zoom: 1.45 });
+await spot(guest, 'g', guest.locator('.pickup-hero')); hold(2.8);
 await camFor(guest, qrBox);
 
 // ================= 2 Claim =================
-chapter('away1', 2, 'bartender', 'Claim', 'Sam runs Rounds on the bar’s own phone.');
+chapter(2, 'bartender', 'Claim');
 await bar.locator('.claim-row').first().waitFor();
 await bar.waitForTimeout(400);
 await still(bar, 'b', 0);
-layout('bar', 1.3);
-text('bartender', 'The order lands.', { sub: 'Maya’s round is on the bar phone the moment she pays.' });
-hold(1.2);
-await focus(bar, 'b', bar.locator('.claim-row').first(), 2.6, 2.0); hold(3.6);
+shot('bartender', 'The order lands|at the bar.', 'b');
+await spot(bar, 'b', bar.locator('.claim-row').first(), { pad: 6 }); hold(2.6);
 
-layout('scan', 1.4);
-text('bartender', 'Sam scans her QR.', { sub: 'One scan matches Maya to her round.' });
-hold(2.2);
+shot('bartender', 'One scan finds it.', 'b', { other: 'g' });
 await scan('g');
-layout('scan', 1.2);
 await still(bar, 'b', .3);
-hold(.4);
-text('bartender', 'ID check built in.', { sub: 'Sam checks her name and that she can be served.' });
-await focus(bar, 'b', bar.getByRole('dialog').getByText('Chen', { exact: true }).first(), 2.2, 2.0); hold(2.8);
-await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox')); await still(bar, 'b', .2); hold(.8);
-text('bartender', 'Charged only when claimed.', { call: ['manager', 'Bars', 'Card charged only when a bartender claims the round'] });
-hold(2.0);
+await spot(bar, 'b', bar.getByText('QR matched this order', { exact: false }), { pad: 6 }); hold(2.0);
+
+shot('bartender', 'ID check built in.', 'b');
+await spot(bar, 'b', bar.getByRole('dialog').locator('.dialog-order'), { pad: 10 }); hold(1.8);
+await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox'), { spot: bar.getByRole('dialog').locator('.check-field') }); await still(bar, 'b', .2); hold(1.0);
+
+shot('bartender', 'Charged only|when claimed.', 'b');
 await tap(bar, 'b', bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }));
 await bar.getByRole('button', { name: /^Mark prepared/ }).first().waitFor(); await bar.evaluate(() => scrollTo(0, 0));
-await still(bar, 'b', .4); hold(2.4);
+await bar.waitForTimeout(200);
+await still(bar, 'b', .4);
+await spot(bar, 'b', bar.locator('.ticket').first(), { pad: 4 }); hold(2.0);
 
 // ================= 3 Pick up =================
 await guest.getByRole('region', { name: 'Show this screen to collect your drinks' }).waitFor({ timeout: 15000 });
-chapter('away2', 3, 'guest', 'Pick up', 'Maya’s phone shows her code. Sam makes the round.');
+chapter(3, 'guest', 'Pick up');
 await still(guest, 'g', 0);
-layout('split', 1.4); hold(.4);
-text('guest', 'Easy to spot.', { sub: 'Maya’s screen turns her pickup colour.' });
-hold(3.4);
-layout('barFocus', 1.2);
-text('bartender', 'Made and handed over.', { call: ['bartender', 'Bartenders', 'No shouting names'] });
-hold(1.2);
+shot('guest', 'Easy to spot.', 'g', { zoom: 1.08 });
+hold(2.4);
+
+shot('bartender', 'Made and|handed over.', 'b');
 const prep = () => bar.getByRole('button', { name: /^Mark prepared/ }).first();
-await bring(bar, 'b', prep(), .5, .9); hold(.3);
+await bring(bar, 'b', prep(), .5, .01); await still(bar, 'b', 0);
 await tap(bar, 'b', prep()); await bar.waitForTimeout(400); await still(bar, 'b', .25); hold(.6);
 await tap(bar, 'b', prep(), { approach: .8 }); await bar.waitForTimeout(400); await still(bar, 'b', .25); hold(.8);
-await guest.waitForTimeout(1200); await still(guest, 'g', .5); hold(1.0);
 const handoff = bar.getByRole('button', { name: 'Hand off' }).first();
 await tap(bar, 'b', handoff);
-await bar.getByRole('dialog').waitFor(); await still(bar, 'b', .35); hold(.9);
-await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox'), { approach: .9 }); await still(bar, 'b', .2); hold(.6);
-await tap(bar, 'b', bar.getByRole('button', { name: 'Mark handed off', exact: true }), { approach: .9 });
-await bar.waitForTimeout(500); await bar.evaluate(() => scrollTo(0, 0)); await still(bar, 'b', .35); hold(.8);
-await guest.waitForTimeout(1500); await still(guest, 'g', .5); hold(2.0);
+await bar.getByRole('dialog').waitFor(); await still(bar, 'b', .35); hold(.6);
+await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox'), { approach: .8, spot: bar.getByRole('dialog').locator('.check-field') }); await still(bar, 'b', .2); hold(.5);
+await tap(bar, 'b', bar.getByRole('button', { name: 'Mark handed off', exact: true }), { approach: .8 });
+await bar.waitForTimeout(500); await bar.evaluate(() => scrollTo(0, 0)); await still(bar, 'b', .35); unspot('b'); hold(.6);
 
 // ================= 4 Big tips =================
 // Two more guests order from their own phones (real demo orders, not filmed): ordinary tips, so they wait in order.
@@ -273,31 +274,27 @@ await sideOrder('Priya', 'Nair', ['Paloma', 'Moscow mule'], '18%');
 await sideOrder('Theo', 'Walsh', ['Old Fashioned'], '20%');
 const dev = await phone('d');
 await dev.getByRole('heading', { name: 'What are we drinking?' }).waitFor();
-await still(dev, 'd', 0);
 await bar.waitForFunction(() => document.querySelectorAll('.claim-row').length === 2, null, { timeout: 15000 });
-chapter('away3', 4, 'bartender', 'Big tips', 'It’s busy. Two rounds are waiting. Then Dev orders.');
-layout('dev', 1.3); hold(.3);
-text('guest', 'Tip big, get served first.', { sub: 'A tip of 25% or more goes to the top of the list.' });
+chapter(4, 'bartender', 'Big tips');
 const mule = dev.getByRole('button', { name: 'Add Moscow mule', exact: true });
-await bring(dev, 'd', mule, .45, 1.2); hold(.2);
-await tap(dev, 'd', mule); await still(dev, 'd', .25); hold(.5);
+await bring(dev, 'd', mule, .45, .01);
+await still(dev, 'd', 0);
+shot('guest', 'Tip big,|get served first.', 'd');
+await tap(dev, 'd', mule, { spot: mule.locator('xpath=ancestor::article[1]') }); await still(dev, 'd', .25); hold(.5);
 const marg2 = dev.getByRole('button', { name: 'Add Margarita', exact: true });
-await tap(dev, 'd', marg2, { approach: .7 }); await still(dev, 'd', .25); hold(.6);
+await tap(dev, 'd', marg2, { approach: .7, spot: marg2.locator('xpath=ancestor::article[1]') }); await still(dev, 'd', .25); hold(.6);
 const big = dev.getByRole('button', { name: '30%', exact: true }).first();
-await bring(dev, 'd', big, .3, 1.4); hold(.3);
-await tap(dev, 'd', big); await dev.locator('.big-tip-note.is-on').waitFor(); await still(dev, 'd', .35);
-hold(.4);
-await focus(dev, 'd', dev.locator('.big-tip-note'), 3.6, 2.1); hold(4.6);
-// Dev's name and checkout happen off camera while the bar phone is on screen.
+await bring(dev, 'd', big, .3, 1.3); hold(.2);
+await tap(dev, 'd', big, { spot: dev.locator('.tip-grid').first() });
+await dev.locator('.big-tip-note.is-on').waitFor(); await still(dev, 'd', .35); hold(.9);
+await spot(dev, 'd', dev.locator('.big-tip-note'), { pad: 6 }); hold(2.8);
 
-// The bar phone, before Dev pays: two ordinary rounds, oldest first.
+// The bar phone, before Dev pays: two ordinary rounds, oldest first. Then Dev's round lands on top.
 const waitList = bar.locator('#waiting-orders');
-await bring(bar, 'b', waitList, .42, .01);
+await bring(bar, 'b', waitList, .5, .01);
 await still(bar, 'b', 0);
-layout('bar', 1.3);
-text('bartender', 'Sam sees the tip before he pours.', { call: ['bartender', 'Bartenders', 'Bigger tips, shown up front'] });
-const listFocus = await focus(bar, 'b', waitList, 0, 2.3, 60);
-hold(3.4);
+shot('bartender', 'Sam sees|the tip first.', 'b', { zoom: 2.3 });
+await spot(bar, 'b', waitList, { pad: 6 }); hold(2.6);
 await dev.getByLabel('First name', { exact: true }).fill('Dev');
 await dev.getByLabel('Last name', { exact: true }).fill('Patel');
 await dev.getByRole('button', { name: 'Check out your round' }).click();
@@ -306,13 +303,11 @@ const devQr = dev.getByRole('img', { name: 'Pickup QR for the bartender' });
 await devQr.waitFor();
 await bar.waitForFunction(() => document.querySelectorAll('.claim-row').length === 3, null, { timeout: 15000 });
 await bar.waitForTimeout(300);
-await still(bar, 'b', .7);
-hold(4.6);
-listFocus.dur = T - listFocus.t - 1.0;
+await still(bar, 'b', .4); hold(.5);
+await spot(bar, 'b', bar.locator('.claim-row').first(), { pad: 6 }); hold(3.0);
 
-// Dev's pickup ticket with marquee lights: one seamless 0.8 s cycle of the app's own chase, captured frame by frame.
+// Dev's pickup code with marquee lights: one seamless 0.8 s cycle of the app's own chase, captured frame by frame.
 await dev.evaluate(() => scrollTo(0, 0)); await dev.waitForTimeout(400);
-const devQrBox = await devQr.boundingBox(); E.qr.d = devQrBox;
 {
   const srcs = [], LOOP = 24;
   for (let i = 0; i < LOOP; i++) {
@@ -321,52 +316,19 @@ const devQrBox = await devQr.boundingBox(); E.qr.d = devQrBox;
   }
   E.screens.d.push({ t: T, srcs, loop: .8, fade: .4 });
 }
-layout('dev', 1.3);
-text('guest', 'Marquee lights at pickup.', { call: ['guest', 'Guests', 'Faster service when it’s busy'] });
-hold(.6); await focus(dev, 'd', dev.locator('.pickup-hero'), 3.0, 1.3, -40); hold(4.0);
-await dev.evaluate(() => document.getAnimations().filter(a => a.animationName === 'marquee-chase').forEach(a => a.play()));
-await camFor(dev, devQrBox);
-await bar.evaluate(() => scrollTo(0, 0));
-await still(bar, 'b', 0);
-layout('devScan', 1.4); hold(1.4);
-text('bartender', 'Dev’s round is claimed first.', { sub: 'Two rounds are still waiting.' });
-await scan('d');
-layout('devScan', 1.2);
-await still(bar, 'b', .3); hold(.6);
-await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox')); await still(bar, 'b', .2); hold(.5);
-await tap(bar, 'b', bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }));
-await bar.getByRole('button', { name: /^Mark prepared/ }).first().waitFor(); await bar.evaluate(() => scrollTo(0, 0));
-await bar.waitForTimeout(300);
-await still(bar, 'b', .4); hold(.6);
-{ const waiting = bar.locator('.claim-row').first(); await bring(bar, 'b', waiting, .5, 1.0); await focus(bar, 'b', bar.locator('#waiting-orders'), 2.4, 2.0, 30); hold(3.2); }
-
+shot('guest', 'Marquee lights|at pickup.', 'd', { zoom: 1.45 });
+await spot(dev, 'd', dev.locator('.pickup-hero')); hold(2.8);
 // ================= 5 The books =================
-chapter('away4', 5, 'manager', 'The books', 'Jordan, the manager, checks the night on another device.');
-await pick(office, 'Manager');
-await office.getByText('Books', { exact: true }).waitFor(); await office.waitForTimeout(1200);
+chapter(5, 'manager', 'The books');
+await office.waitForTimeout(2500); await office.reload(); await office.evaluate(() => document.fonts.ready); await pick(office, 'Manager');
+await office.getByText('Books', { exact: true }).waitFor(); await office.waitForTimeout(1500);
+E.charged = await office.locator('.metric', { hasText: 'Charged' }).innerText();
 await still(office, 'm', 0);
-layout('manager', 1.3);
-text('manager', 'Books that balance.', { call: ['manager', 'Bars', 'Every dollar reconciled'] });
-hold(1.2);
-await focus(office, 'm', office.getByText('Books', { exact: true }), 3.2, 2.0, -40); hold(4.4);
-// The close-out sheet: tonight's tips, from both rounds.
-{
-  const closeTab = office.getByRole('tab', { name: 'Close out' }).or(office.getByRole('button', { name: 'Close out', exact: true })).first();
-  const tipsRow = office.locator('.receipt-line', { hasText: 'Tips' }).first();
-  try {
-    await tap(office, 'm', closeTab);
-    await tipsRow.waitFor({ timeout: 6000 });
-    await office.waitForTimeout(400);
-    await still(office, 'm', .4); hold(.4);
-    await bring(office, 'm', tipsRow, .5, 1.2);
-    E.tipsLine = await tipsRow.innerText();
-    text('manager', 'Every tip, on the sheet.', { sub: 'Both rounds’ tips, ready for close-out.' });
-    await focus(office, 'm', tipsRow, 3.4, 2.1); hold(4.4);
-  } catch (error) { console.log('close-out tips not shown:', error.message.split('\n')[0]); await office.screenshot({ path: dir + '/closeout-miss.png' }); }
-}
+shot('manager', 'Books that balance.', 'm');
+await spot(office, 'm', office.locator('.manager-metrics'), { pad: 8 }); hold(3.0);
 
 E.outro = T;
-E.duration = T + 19;
+E.duration = T + 14.5;
 await writeFile(dir + '/edit.json', JSON.stringify(E));
-console.log('captured', n, 'outro at', T.toFixed(1), 'total', E.duration.toFixed(1), 's', 'tips line', E.tipsLine);
+console.log('captured', n, 'outro at', T.toFixed(1), E.charged, 'total', E.duration.toFixed(1), 's');
 await browser.close(); await app.close(); process.exit(0);
