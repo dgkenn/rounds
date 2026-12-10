@@ -439,6 +439,23 @@ export function openRoundsDb(path) {
   `);
   // A drink was refused for want of room: the guest has been asked to approve a bigger hold. Cleared when one is confirmed.
   addColumn('tabs', 'room_requested_at', 'INTEGER');
+  // Monitoring (src/alerts.mjs). A manager's phone can subscribe to alerts; guests' subscriptions stay 'customer'.
+  addColumn('push_subscriptions', 'role', "TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','manager'))");
+  // One row per alert condition, so a restart neither re-sends open alerts nor forgets to say when they clear.
+  // members: short hashes of what the condition covers (never ids in clear), so a new item can be spotted.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ops_alerts (
+      key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      venue_id TEXT,
+      state TEXT NOT NULL CHECK(state IN ('open','resolved')),
+      opened_at INTEGER NOT NULL,
+      next_at INTEGER,
+      resolved_at INTEGER,
+      members TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(members)),
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+  `);
   // Snapshot triggers are rebuilt so they always cover columns added by migrations.
   transaction(db, () => db.exec(`
     DROP TRIGGER IF EXISTS immutable_line_snapshot;

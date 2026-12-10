@@ -1612,27 +1612,28 @@ export class RoundsService {
 
   pushKey() { return this.#push ? this.#vapidKeys().publicKey : null; }
 
+  // A guest subscribes for tab notices; a manager subscribes a phone for monitoring alerts (src/alerts.mjs).
   subscribePush(actor, request) {
-    requireActor(actor, this.#staff, 'customer');
+    requireActor(actor, this.#staff, 'customer', 'manager');
     expectInput(request);
     requireCondition(this.#push, 404, 'push_unavailable', 'Notifications are not set up on this server.');
     const { endpoint, keys } = request;
     requireCondition(isPushEndpoint(endpoint) && isPushKeys(keys), 422, 'invalid_subscription', 'This browser’s notification subscription is not supported.');
     transaction(this.#db, () => {
-      this.#db.prepare(`INSERT INTO push_subscriptions(endpoint, venue_id, customer_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(endpoint) DO UPDATE SET venue_id = excluded.venue_id, customer_id = excluded.customer_id, p256dh = excluded.p256dh, auth = excluded.auth`)
-        .run(endpoint, actor.venueId, actor.id, keys.p256dh, keys.auth, Date.now());
-      // A guest keeps their five newest devices.
-      this.#db.prepare(`DELETE FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? AND endpoint NOT IN
-        (SELECT endpoint FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? ORDER BY created_at DESC LIMIT 5)`)
-        .run(actor.venueId, actor.id, actor.venueId, actor.id);
+      this.#db.prepare(`INSERT INTO push_subscriptions(endpoint, venue_id, customer_id, role, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(endpoint) DO UPDATE SET venue_id = excluded.venue_id, customer_id = excluded.customer_id, role = excluded.role, p256dh = excluded.p256dh, auth = excluded.auth`)
+        .run(endpoint, actor.venueId, actor.id, actor.role, keys.p256dh, keys.auth, Date.now());
+      // Each person keeps their five newest devices.
+      this.#db.prepare(`DELETE FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? AND role = ? AND endpoint NOT IN
+        (SELECT endpoint FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? AND role = ? ORDER BY created_at DESC LIMIT 5)`)
+        .run(actor.venueId, actor.id, actor.role, actor.venueId, actor.id, actor.role);
     });
     return { subscribed: true };
   }
 
   async #notifyGuest(venueId, customerId, payload) {
     if (!this.#push) return;
-    const subscriptions = this.#db.prepare('SELECT * FROM push_subscriptions WHERE venue_id = ? AND customer_id = ?').all(venueId, customerId);
+    const subscriptions = this.#db.prepare(`SELECT * FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? AND role = 'customer'`).all(venueId, customerId);
     const keys = this.#vapidKeys();
     await Promise.all(subscriptions.map(async (subscription) => {
       const status = await sendWebPush(subscription, payload, { keys, subject: this.#push.subject, fetchImpl: this.#push.fetchImpl });
@@ -2598,5 +2599,83 @@ export class RoundsService {
     requireActor(actor, this.#staff, 'manager');
     await this.#runWork(true, actor.venueId);
     return this.dashboard(actor);
+  }
+
+  // ---- Monitoring (src/alerts.mjs) --------------------------------------------------------------------------------------
+  // Read-only facts for the ops status and the alert loop, across every venue. Nothing personal: no guest names or ids,
+  // claim tokens or card data. Orders are named by their number and money is in cents. `ref` values are internal keys used
+  // only to tell items apart; alerts.mjs hashes them and never prints them.
+  opsSnapshot({ now = Date.now() } = {}) {
+    const amountOf = (params) => { try { const { amount } = JSON.parse(params); return Number.isSafeInteger(amount) ? amount : null; } catch { return null; } };
+    const venueIds = [...new Set([...Object.keys(venues),
+      ...this.#db.prepare('SELECT venue_id FROM orders UNION SELECT venue_id FROM tabs').all().map((row) => row.venue_id)])];
+    const payments = this.#db.prepare(`SELECT orders.venue_id, orders.number, op.key, op.kind, op.state, op.params, op.created_at
+      FROM payment_operations AS op JOIN orders ON orders.id = op.order_id WHERE op.state IN ('pending','unknown')`).all()
+      .map((row) => ({ venueId: row.venue_id, orderNumber: row.number, kind: row.kind, state: row.state, amount: amountOf(row.params),
+        since: row.created_at, ref: row.key }));
+    const tabOperations = this.#db.prepare(`SELECT tabs.venue_id, op.key, op.kind, op.state, op.params, op.created_at
+      FROM tab_operations AS op JOIN tabs ON tabs.id = op.tab_id WHERE op.state IN ('pending','unknown')`).all()
+      .map((row) => ({ venueId: row.venue_id, kind: row.kind, state: row.state, amount: amountOf(row.params), since: row.created_at, ref: row.key }));
+    const captureFailures = this.#db.prepare(`SELECT orders.venue_id, orders.number, orders.tab_id, op.key, op.params, op.finished_at
+      FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
+      WHERE op.kind = 'capture' AND op.state = 'failed' AND op.finished_at >= ?`).all(now - 24 * 3600_000)
+      .map((row) => ({ venueId: row.venue_id, orderNumber: row.number, tab: row.tab_id !== null, amount: amountOf(row.params),
+        since: row.finished_at, ref: row.key }));
+    const pos = this.#db.prepare(`SELECT orders.venue_id, orders.number, outbox.id, outbox.type, outbox.state, outbox.last_error, outbox.created_at
+      FROM outbox JOIN orders ON orders.id = outbox.order_id WHERE outbox.state != 'synced'`).all()
+      .map((row) => ({ venueId: row.venue_id, orderNumber: row.number, type: row.type,
+        blocked: row.state === 'blocked' || Boolean(row.last_error?.startsWith('permanent:')), since: row.created_at, ref: String(row.id) }));
+    // Each night's latest revision only: a discrepancy, or a Toast read that failed.
+    const closeouts = this.#db.prepare(`SELECT c.id, c.venue_id, c.business_date, c.state, c.last_error, c.last_error_at, c.last_checked_at, c.created_at
+      FROM closeouts AS c WHERE (c.state = 'discrepancy' OR (c.last_error IS NOT NULL AND c.state IN ('entered','discrepancy','verified')))
+        AND c.revision = (SELECT MAX(revision) FROM closeouts AS latest WHERE latest.venue_id = c.venue_id AND latest.business_date = c.business_date)`).all()
+      .map((row) => ({ venueId: row.venue_id, businessDate: row.business_date, state: row.state, failed: row.last_error !== null,
+        since: row.last_error_at ?? row.last_checked_at ?? row.created_at, ref: row.id }));
+    // Open chargebacks, and any that changed in the last week (so a lost one is reported, then clears).
+    const disputes = this.#db.prepare(`SELECT disputes.id, disputes.venue_id, disputes.state, disputes.amount, disputes.due_at, disputes.updated_at, orders.number
+      FROM disputes LEFT JOIN orders ON orders.id = disputes.order_id
+      WHERE disputes.state NOT IN ('WON','LOST','ACCEPTED','INQUIRY_CLOSED') OR disputes.updated_at >= ?`).all(now - 7 * 24 * 3600_000)
+      .map((row) => ({ venueId: row.venue_id, orderNumber: row.number ?? null, state: row.state, amount: row.amount, dueAt: row.due_at,
+        since: row.updated_at, ref: row.id }));
+    // The reconciliation report's errors, from the same code as the manager's dashboard.
+    const numbers = new Map(this.#db.prepare('SELECT id, number FROM orders').all().map((row) => [row.id, row.number]));
+    const reconciliation = venueIds.map((venueId) => {
+      try {
+        const errors = this.#compareSimulator(venueId, this.#accounting(venueId)).filter((finding) => finding.severity === 'error')
+          .map((finding) => ({ code: finding.code, orderNumber: numbers.get(finding.orderId) ?? null,
+            ref: `${finding.code}:${finding.orderId ?? finding.tabId ?? ''}` }));
+        return { venueId, failed: false, errors };
+      } catch (error) {
+        console.error('Ops snapshot could not reconcile a venue', { venueId, error: error?.message });
+        return { venueId, failed: true, errors: [] };
+      }
+    });
+    return { now, venues: venueIds, payments, tabOperations, captureFailures, pos, closeouts, disputes, reconciliation };
+  }
+
+  alertStates() {
+    return this.#db.prepare('SELECT * FROM ops_alerts').all().map((row) => ({ ...row, members: JSON.parse(row.members) }));
+  }
+
+  saveAlertState({ key, name, venueId = null, state, openedAt, nextAt = null, resolvedAt = null, members = [], now = Date.now() }) {
+    this.#db.prepare(`INSERT INTO ops_alerts(key, name, venue_id, state, opened_at, next_at, resolved_at, members, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET name = excluded.name, venue_id = excluded.venue_id, state = excluded.state, opened_at = excluded.opened_at,
+        next_at = excluded.next_at, resolved_at = excluded.resolved_at, members = excluded.members, updated_at = excluded.updated_at`)
+      .run(key, name, venueId, state, openedAt, nextAt, resolvedAt, JSON.stringify(members), now);
+  }
+
+  // Web Push to a venue's managers. isManager(venueId, id) drops phones of people who are no longer managers there.
+  async notifyManagers(venueId, payload, isManager = () => true) {
+    if (!this.#push || this.#closed) return 0;
+    const subscriptions = this.#db.prepare(`SELECT * FROM push_subscriptions WHERE venue_id = ? AND role = 'manager'`).all(venueId)
+      .filter((subscription) => isManager(venueId, subscription.customer_id));
+    if (!subscriptions.length) return 0;
+    const keys = this.#vapidKeys();
+    const statuses = await Promise.all(subscriptions.map(async (subscription) => {
+      const status = await sendWebPush(subscription, payload, { keys, subject: this.#push.subject, fetchImpl: this.#push.fetchImpl });
+      if ([404, 410].includes(status) && !this.#closed) this.#db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(subscription.endpoint);
+      return status;
+    }));
+    return statuses.filter((status) => status >= 200 && status < 300).length;
   }
 }

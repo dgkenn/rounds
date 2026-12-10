@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { demoPatron } from './demo-patron.mjs';
 import { rawBody, verifySquareSignature } from './square-webhooks.mjs';
 import { RoundsService, guestConfig, venues } from './domain.mjs';
+import { createAlerts } from './alerts.mjs';
 import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
 import { Identity, normalEmail, ownerId, rememberSeconds } from './identity.mjs';
@@ -45,6 +46,9 @@ const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 
 // URL action → close-out service method.
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
+// The ops status token: an exact "Bearer <token>" match, compared in constant time (both sides hashed to equal length).
+const bearerMatches = (header, token) => typeof header === 'string' && header.startsWith('Bearer ') &&
+  timingSafeEqual(createHash('sha256').update(header.slice(7)).digest(), createHash('sha256').update(token).digest());
 
 // Live Toast reads are opt-in: all three credentials AND ROUNDS_TOAST_LIVE_READ=1. Otherwise the labelled simulator is used.
 export function toastSettings(env = process.env) {
@@ -105,7 +109,11 @@ function etagMatches(header, tag) {
 // mailer: from createMailer (email.mjs). Left out, a local server keeps a simulated outbox and a hosted one has no email.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
   owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, durableStorage = false, mailer = null,
-  applePayDomainAssociation = null } = {}) {
+  applePayDomainAssociation = null,
+  // Monitoring (src/alerts.mjs): opsToken turns on GET /api/ops/status; alertWebhookUrl gets alerts as Slack/Discord JSON.
+  // extraChecks add checks to both; clock is for tests.
+  opsToken = null, alertWebhookUrl = null, alertFetch = fetch, alertLog = undefined, extraChecks = [], clock = Date.now } = {}) {
+  if (opsToken !== null && (typeof opsToken !== 'string' || opsToken.length < 32)) throw new Error('ROUNDS_OPS_TOKEN must be at least 32 characters.');
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   // Live payments (user approval 2026-12-10, docs/superpowers/plans/2026-12-10-production-readiness.md) start only with every
   // safety net in place: the owner sign-in on a public https host, replicated storage, and signed Square webhooks.
@@ -204,6 +212,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   let busy = false;
   let activeTick = Promise.resolve();
   let lastSweep = Date.now();
+  // The worker's last completed pass, for the stalled-worker check. A pass that throws does not count.
+  const worker = { startedAt: clock(), lastTickAt: null };
+  // Alerts watch the real service only; the demo world is simulated and wiped at every start.
+  const alerts = createAlerts({ service, webhookUrl: alertWebhookUrl, fetchImpl: alertFetch, clock, worker: () => worker, extraChecks,
+    isManager: (venueId, id) => (identity ? identity.canAct(id, 'manager', venueId) : true), ...(alertLog && { log: alertLog }) });
+  const runAlerts = () => alerts.run().catch((error) => console.error('Alert loop failed', { error: error?.message }));
   const tick = () => {
     if (busy) return activeTick;
     busy = true;
@@ -211,7 +225,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       lastSweep = Date.now();
       try { identity?.sweep(); sessions.sweep(); demoWorld?.sessions?.sweep?.(); } catch (error) { console.error('Session sweep skipped', { error: error?.message }); }
     }
-    activeTick = Promise.resolve().then(() => Promise.all([service.tick(), demoWorld?.service.tick()])).catch(() => console.error('Recovery worker failed; persisted work remains queued.')).finally(() => { busy = false; });
+    activeTick = Promise.resolve().then(() => Promise.all([service.tick(), demoWorld?.service.tick()])).then(() => { worker.lastTickAt = clock(); })
+      .catch(() => console.error('Recovery worker failed; persisted work remains queued.')).finally(() => { busy = false; }).then(runAlerts);
     return activeTick;
   };
   const timer = workerInterval > 0 ? setInterval(tick, workerInterval) : null;
@@ -221,6 +236,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   squareTimer?.unref?.();
   if (connections && workerInterval > 0) setTimeout(renewSquare, 30_000).unref?.();
   timer?.unref();
+  // A watchdog runs the alert loop on its own, so a worker stuck mid-pass is still reported.
+  const watchdog = workerInterval > 0 ? setInterval(runAlerts, 60_000) : null;
+  watchdog?.unref();
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -279,6 +297,17 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           spend(known ? `session:${known}` : `address:${address}:${purpose}`, now);
         }
         if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode: live ? 'live' : mode, productionEnabled: live, toastMode: toast.mode } });
+        // Uptime monitors: only with ROUNDS_OPS_TOKEN. 200 while nothing fails, 503 when something does. Names, states,
+        // counts and ages only.
+        if (req.method === 'GET' && path === '/api/ops/status') {
+          if (!opsToken) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          if (!bearerMatches(req.headers.authorization, opsToken)) {
+            spend(`address:${address}:ops`, now);
+            throw fail(403, 'FORBIDDEN', 'A valid ops token is required.');
+          }
+          const status = await alerts.status();
+          return json(status.ok ? 200 : 503, { data: status });
+        }
         // Square webhooks: only with a signature key and a public https address (the signed URL). Refunds, disputes and payment
         // changes are recorded and re-checked; a webhook never captures, voids or refunds anything.
         if (req.method === 'POST' && path === '/api/webhooks/square') {
@@ -704,15 +733,15 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   return {
-    server, service, sessions, mailer,
+    server, service, sessions, mailer, alerts,
     async listen(port = 4317) { await new Promise((accept, reject) => { server.once('error', reject); server.listen(port, host, accept); }); await tick(); return `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`; },
     toastMode: toast.mode,
-    async close() { if (timer) clearInterval(timer); if (squareTimer) clearInterval(squareTimer); if (server.listening) await new Promise(resolve => {
+    async close() { if (timer) clearInterval(timer); if (squareTimer) clearInterval(squareTimer); if (watchdog) clearInterval(watchdog); if (server.listening) await new Promise(resolve => {
       server.close(resolve);
       // A browser may hold spare connections that never carry a request; give in-flight requests a second, then drop the rest.
       server.closeIdleConnections();
       setTimeout(() => server.closeAllConnections(), 1000).unref();
-    }); await activeTick; sessions.close(); service.close(); connections?.close(); toast.simulator?.close();
+    }); await activeTick; await alerts.idle(); sessions.close(); service.close(); connections?.close(); toast.simulator?.close();
       if (demoWorld) { demoWorld.sessions.close(); demoWorld.service.close(); demoWorld.toast.simulator?.close(); } },
   };
 }
@@ -739,7 +768,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // Replicated storage (Litestream to R2, deploy/start.sh). Required before live payments can start.
     durableStorage: Boolean(process.env.LITESTREAM_BUCKET),
     // Apple Pay: the domain verification file Square gives you for this domain (see README).
-    applePayDomainAssociation: process.env.APPLE_PAY_DOMAIN_ASSOCIATION || null });
+    applePayDomainAssociation: process.env.APPLE_PAY_DOMAIN_ASSOCIATION || null,
+    // Monitoring: ROUNDS_OPS_TOKEN (32+ characters) turns on /api/ops/status; ROUNDS_ALERT_WEBHOOK_URL (https) receives alerts.
+    opsToken: process.env.ROUNDS_OPS_TOKEN || null, alertWebhookUrl: process.env.ROUNDS_ALERT_WEBHOOK_URL || null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
   console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square?.environment === 'production' ? 'LIVE PAYMENTS — real cards are charged through Square.' : square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
   if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);
