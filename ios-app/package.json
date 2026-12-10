@@ -1,0 +1,21 @@
+{
+  "name": "rounds-ios",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Native iPhone shell for Rounds. It loads the live site and adds Sign in with Apple, haptics and the status bar.",
+  "scripts": {
+    "sync": "cap sync ios"
+  },
+  "dependencies": {
+    "@capacitor/app": "9.0.2",
+    "@capacitor/browser": "9.0.2",
+    "@capacitor/core": "9.1.1",
+    "@capacitor/haptics": "9.0.0",
+    "@capacitor/ios": "9.1.1",
+    "@capacitor/splash-screen": "9.0.2",
+    "@capacitor/status-bar": "9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.1.1"
+  }
+}

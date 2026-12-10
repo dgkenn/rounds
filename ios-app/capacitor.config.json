@@ -1,0 +1,20 @@
+{
+  "appId": "com.roundsdrinks.app",
+  "appName": "Rounds",
+  "webDir": "www",
+  "server": {
+    "url": "https://roundsdrinks.onrender.com",
+    "allowNavigation": ["roundsdrinks.onrender.com"],
+    "errorPath": "index.html"
+  },
+  "ios": {
+    "contentInset": "never",
+    "appendUserAgent": "RoundsApp-iOS",
+    "backgroundColor": "#0b1026",
+    "scheme": "Rounds"
+  },
+  "plugins": {
+    "SplashScreen": { "launchShowDuration": 600, "backgroundColor": "#0b1026", "showSpinner": false },
+    "StatusBar": { "style": "DARK", "overlaysWebView": true }
+  }
+}

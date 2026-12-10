@@ -1,0 +1,113 @@
+# The Rounds iPhone app (ios-app/), built on a GitHub-hosted Mac.
+# Every run compiles the app. With the App Store Connect key in the repository's Actions secrets (ASC_KEY_ID,
+# ASC_ISSUER_ID, ASC_KEY_P8), it also signs the app and uploads it to TestFlight. Build errors are reported as
+# annotations on the commit, so they can be read without the logs.
+name: iPhone app
+
+on:
+  push:
+    branches: [main, main-h84f36]
+    paths: ['ios-app/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      BUNDLE_ID: com.roundsdrinks.app
+      PROJECT: ios-app/ios/App/App.xcodeproj
+      HAS_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Capacitor and copy the app's settings into the Xcode project
+        working-directory: ios-app
+        run: |
+          npm ci --no-audit --no-fund
+          npx cap sync ios
+          xcodebuild -version
+
+      - name: Compile for the simulator (no signing)
+        run: |
+          set -o pipefail
+          xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/compile.log" | grep -E '(error|warning):|BUILD (SUCCEEDED|FAILED)' || true
+          grep -q 'BUILD SUCCEEDED' "$RUNNER_TEMP/compile.log"
+
+      - name: Put the App Store Connect key on disk
+        if: env.HAS_KEY == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
+
+      - name: Check the App Store Connect setup
+        if: env.HAS_KEY == 'true'
+        working-directory: ios-app
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          echo "TEAM_ID=$(node scripts/asc.mjs team "$BUNDLE_ID")" >> "$GITHUB_ENV"
+          node scripts/asc.mjs app "$BUNDLE_ID"
+
+      - name: Archive, sign and upload to TestFlight
+        if: env.HAS_KEY == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          BUILD="${{ github.run_number }}.${{ github.run_attempt }}"
+          xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Rounds.xcarchive" archive "${AUTH[@]}" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD" 2>&1 | tee "$RUNNER_TEMP/archive.log" | grep -E '(error|warning):|ARCHIVE (SUCCEEDED|FAILED)' || true
+          grep -q 'ARCHIVE SUCCEEDED' "$RUNNER_TEMP/archive.log"
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Rounds.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}" 2>&1 | tee "$RUNNER_TEMP/export.log" | grep -E '(error|warning):|EXPORT (SUCCEEDED|FAILED)|Upload' || true
+          grep -q 'EXPORT SUCCEEDED' "$RUNNER_TEMP/export.log"
+          echo "::notice title=TestFlight::Build $BUILD uploaded. Apple processes it for about 10 to 30 minutes, then it appears in TestFlight."
+
+      - name: Report errors on the commit
+        if: failure()
+        run: |
+          for log in compile archive export; do
+            file="$RUNNER_TEMP/$log.log"
+            [ -f "$file" ] || continue
+            grep -E 'error:|error -|Error Domain|\*\* .* FAILED \*\*|No profiles|No Account|requires a provisioning profile|Code Signing' "$file" \
+              | grep -v 'warning:' | awk '!seen[$0]++' | tail -n 9 \
+              | while IFS= read -r line; do echo "::error title=$log::$(printf '%s' "$line" | cut -c1-900)"; done
+          done
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
