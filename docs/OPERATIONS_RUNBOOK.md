@@ -14,6 +14,22 @@ Use manager panel to pause new orders, mark drinks unavailable (Menu availabilit
 
 Check `/api/health` reports simulation and `productionEnabled:false`. Inspect manager dashboard: uncertain payments, pending/blocked POS outbox, reconciliation findings, and ledger balance. A balanced ledger is not settlement proof. Review logs for sanitized error codes only; preserve DB files before experiments. Restart triggers recovery tick; confirm operation states and simulator effects before resuming. If credentials are ever added to Square read-only probe, keep them in local secret environment, never log/share them, and do not mistake location verification for payment/POS certification.
 
+## Restore drill (backups you have actually restored)
+
+The hosted app streams its five SQLite files to R2 with Litestream (`deploy/litestream.yml`). A backup counts only once it has been restored and checked. Run the drill monthly, before a pilot night, and after any change to `deploy/litestream.yml`.
+
+1. On your own computer (Node 24, and Litestream 0.5.19, the version in the `Dockerfile`), set `LITESTREAM_BUCKET`, `LITESTREAM_ENDPOINT`, `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY`. Use an R2 token with **Object Read** only: the drill never writes to the bucket.
+2. `scripts/restore-drill.sh --out ~/rounds-drill-$(date +%F)` (a new, empty folder).
+3. For every database in the config it restores the latest copy into `restored/`, runs `PRAGMA integrity_check`, prints the row count of every table, and a money summary from `rounds.sqlite` alone: ledger balance (must be 0, and 0 per operation), provider clearing = captured − refunded, every captured order has ledger entries, no round released to the bar without a confirmed capture, and how many payments are still pending or unknown and how many POS entries are unsynced. **Latest write in this copy** is how far the backup reaches.
+4. It then starts Rounds on a second copy (`run/`) at `http://127.0.0.1:4399` in a clean environment: simulated payments and Toast, no Square, Toast, email or push settings, loopback only. It prints `/api/health` (must say `simulation` and `productionEnabled:false`), the manager dashboard metrics and the reconciliation findings, then stops the app.
+5. The last line says `RESTORE DRILL PASSED` or `FAILED` (exit 0 or 1). Record the date, the latest-write time and the order count next to the live dashboard's. Then delete the folder: it holds guest names and account emails.
+
+The drill refuses (exit 2, nothing written) a folder that is not empty, the live data folder or anything around it (every folder in the config, `/app/data`, `ROUNDS_DATA_DIR`), and it always restores with `-o` into its own folder. With Square payments the app's dashboard compares against the local simulator and will list the Square payments as findings; trust the database summary and run **Check with Square** on the real server instead. Without Litestream, `--from-dir DIR` makes the same checks on a copy of a data folder taken with SQLite's backup API.
+
+**Real recovery.** A fresh Render instance restores from R2 by itself (`deploy/start.sh`, only when no database is on disk). Do not restore over a running server's files or edit rows by hand. A point-in-time restore (`litestream restore -timestamp`) is not scripted: stop and ask first. After any restore, open the manager dashboard and resolve every pending or unknown payment before the bar opens: a payment made in the last second before a host was lost may be at Square but not in the restored copy (see PROJECT_STATUS, "not verified").
+
+**Disk full.** Writes then fail with a JSON 500 ("Rounds could not complete that request. Existing records are preserved"), and the log shows `database or disk is full`. Every failed request leaves nothing half-written; a capture that reached the provider stays held as `capture_requested` and is recorded by the worker, once, as soon as there is space. Free space (or move to a bigger disk); do not delete `-wal` files or rows.
+
 ## Nightly Toast close-out (venues on the `toast_closeout` route)
 
 Simulated unless `ROUNDS_TOAST_LIVE_READ=1` and the three `TOAST_*` variables are set; the Close out tab shows **Simulated Toast** or **Live Toast read**. Rounds never writes to Toast.
