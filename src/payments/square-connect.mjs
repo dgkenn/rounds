@@ -29,6 +29,8 @@ export function tokenKey(value) {
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 
+const withLocation = (list, locationId) => (locationId && !list.includes(locationId) ? [...list, locationId] : list);
+
 export class SquareConnections {
   #db;
   #host;
@@ -63,6 +65,11 @@ export class SquareConnections {
         apple_pay TEXT, connected_at INTEGER NOT NULL, refreshed_at INTEGER NOT NULL, last_error TEXT, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS square_oauth_states (
         state_hash TEXT PRIMARY KEY, venue_id TEXT NOT NULL, user_id TEXT NOT NULL, created_at INTEGER NOT NULL, used_at INTEGER);`);
+    // Added after the first version: the browser that started connecting (review finding 6) and every location a venue has
+    // taken payments at, so its earlier payments, refunds and webhooks still match after a location change (findings 3, 4).
+    const has = (table, column) => this.#db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column);
+    if (!has('square_oauth_states', 'browser_hash')) this.#db.exec('ALTER TABLE square_oauth_states ADD COLUMN browser_hash TEXT');
+    if (!has('square_connections', 'past_locations')) this.#db.exec(`ALTER TABLE square_connections ADD COLUMN past_locations TEXT NOT NULL DEFAULT '[]'`);
   }
 
   close() { this.#db.close(); }
@@ -99,21 +106,27 @@ export class SquareConnections {
     return { ok: response.ok, status: response.status, body: json };
   }
 
-  // Square's authorization page for this venue. The state is random, single use, short-lived and tied to the manager.
-  startUrl({ venueId, userId }) {
+  // Square's authorization page for this venue. The state is random, single use, short-lived and tied to the manager and to this
+  // browser: browserKey goes into a short-lived cookie only the callback path receives, and the callback must bring it back.
+  start({ venueId, userId }) {
     if (!venueId || !userId) throw new SquareConnectError(403, 'forbidden', 'Manager access is required.');
     const now = this.#now();
     this.#db.prepare('DELETE FROM square_oauth_states WHERE created_at < ?').run(now - 86400_000);
     const state = randomBytes(32).toString('base64url');
-    this.#db.prepare('INSERT INTO square_oauth_states(state_hash, venue_id, user_id, created_at) VALUES (?, ?, ?, ?)').run(hash(state), venueId, userId, now);
+    const browserKey = randomBytes(32).toString('base64url');
+    this.#db.prepare('INSERT INTO square_oauth_states(state_hash, venue_id, user_id, created_at, browser_hash) VALUES (?, ?, ?, ?, ?)')
+      .run(hash(state), venueId, userId, now, hash(browserKey));
     const query = new URLSearchParams({ client_id: this.#applicationId, scope: squareScopes.join(' '), state });
     if (this.environment === 'production') query.set('session', 'false');
-    return `${this.#host}/oauth2/authorize?${query}`;
+    return { url: `${this.#host}/oauth2/authorize?${query}`, browserKey };
   }
 
-  // The state is spent before anything else, so a replayed callback can never connect an account. userId, when known (the
-  // browser still has the manager's account cookie), must be the manager who started it.
-  async complete({ state, code, userId = null, outstanding = () => false }) {
+  startUrl(input) { return this.start(input).url; }
+
+  // The state is spent before anything else, so a replayed callback can never connect an account. It must come back to the
+  // browser that started it (browserKey), so a link sent to someone else connects nothing. userId, when known (the browser
+  // still sends the manager's account cookie), must be the manager who started it.
+  async complete({ state, code, browserKey = null, userId = null, outstanding = () => false }) {
     if (typeof state !== 'string' || state.length > 200 || typeof code !== 'string' || !code || code.length > 500) {
       throw new SquareConnectError(400, 'invalid_callback', 'Square sent an incomplete answer.');
     }
@@ -123,6 +136,9 @@ export class SquareConnections {
       throw new SquareConnectError(400, 'invalid_state', 'This Square link has expired. Start again from Rounds.');
     }
     this.#db.prepare('UPDATE square_oauth_states SET used_at = ? WHERE state_hash = ? AND used_at IS NULL').run(now, row.state_hash);
+    if (!row.browser_hash || typeof browserKey !== 'string' || hash(browserKey) !== row.browser_hash) {
+      throw new SquareConnectError(403, 'wrong_browser', 'Finish connecting Square in the browser where you started. Start again from Rounds.');
+    }
     if (userId && userId !== row.user_id) throw new SquareConnectError(403, 'wrong_manager', 'Sign in as the manager who started connecting Square.');
     const token = await this.#call('/oauth2/token', { method: 'POST', body: { client_id: this.#applicationId, client_secret: this.#secret,
       code, grant_type: 'authorization_code', redirect_uri: this.#redirectUrl } });
@@ -133,19 +149,22 @@ export class SquareConnections {
     const { businessName, locations } = await this.#profile(access);
     const existing = this.#row(row.venue_id);
     // A different Square account takes over only when nothing is in flight on the old one.
-    if (existing && existing.merchant_id !== merchantId && existing.state === 'connected' && outstanding(row.venue_id)) {
+    // Also after the bar revoked Rounds in Square: the money in flight is the old account's (review finding 2).
+    if (existing && existing.merchant_id !== merchantId && outstanding(row.venue_id)) {
       throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before switching Square accounts.');
     }
     const keep = existing?.merchant_id === merchantId && locations.some((location) => location.id === existing.location_id) ? existing.location_id : null;
     const locationId = keep ?? (locations.length === 1 ? locations[0].id : null);
     const expiresAt = Date.parse(token.body.expires_at ?? '') || null;
+    const past = existing?.merchant_id === merchantId ? JSON.parse(existing.past_locations ?? '[]') : [];
     this.#db.prepare(`INSERT INTO square_connections(venue_id, merchant_id, business_name, location_id, locations, access_token, refresh_token,
-      expires_at, state, apple_pay, connected_at, refreshed_at, last_error, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?, NULL, ?)
+      expires_at, state, apple_pay, connected_at, refreshed_at, last_error, updated_at, past_locations) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?, NULL, ?, ?)
       ON CONFLICT(venue_id) DO UPDATE SET merchant_id = excluded.merchant_id, business_name = excluded.business_name, location_id = excluded.location_id,
       locations = excluded.locations, access_token = excluded.access_token, refresh_token = excluded.refresh_token, expires_at = excluded.expires_at,
       state = 'connected', apple_pay = NULL, connected_at = excluded.connected_at, refreshed_at = excluded.refreshed_at, last_error = NULL,
-      updated_at = excluded.updated_at`).run(row.venue_id, merchantId, businessName, locationId, JSON.stringify(locations),
-      this.#seal(row.venue_id, 'access', access), this.#seal(row.venue_id, 'refresh', refresh), expiresAt, now, now, now);
+      updated_at = excluded.updated_at, past_locations = excluded.past_locations`).run(row.venue_id, merchantId, businessName, locationId,
+      JSON.stringify(locations), this.#seal(row.venue_id, 'access', access), this.#seal(row.venue_id, 'refresh', refresh), expiresAt, now, now, now,
+      JSON.stringify(withLocation(past, locationId)));
     await this.#registerApplePay(row.venue_id);
     return { venueId: row.venue_id, ...this.status(row.venue_id) };
   }
@@ -175,7 +194,8 @@ export class SquareConnections {
   account(venueId, { anyLocation = false } = {}) {
     const row = this.#row(venueId);
     if (!row || row.state !== 'connected' || (!row.location_id && !anyLocation)) return null;
-    return { accessToken: this.#open(venueId, 'access', row.access_token), locationId: row.location_id, merchantId: row.merchant_id };
+    return { accessToken: this.#open(venueId, 'access', row.access_token), locationId: row.location_id, merchantId: row.merchant_id,
+      knownLocations: withLocation(JSON.parse(row.past_locations ?? '[]'), row.location_id) };
   }
 
   ready(venueId) {
@@ -199,7 +219,8 @@ export class SquareConnections {
     if (!JSON.parse(row.locations).some((location) => location.id === locationId)) throw new SquareConnectError(422, 'invalid_location', 'Choose one of the bar’s Square locations.');
     if (row.location_id === locationId) return this.status(venueId);
     if (row.location_id && outstanding(venueId)) throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before changing location.');
-    this.#db.prepare('UPDATE square_connections SET location_id = ?, updated_at = ? WHERE venue_id = ?').run(locationId, this.#now(), venueId);
+    this.#db.prepare('UPDATE square_connections SET location_id = ?, past_locations = ?, updated_at = ? WHERE venue_id = ?')
+      .run(locationId, JSON.stringify(withLocation(JSON.parse(row.past_locations ?? '[]'), locationId)), this.#now(), venueId);
     return this.status(venueId);
   }
 
@@ -207,11 +228,20 @@ export class SquareConnections {
   async disconnect(venueId, { outstanding = () => false } = {}) {
     const row = this.#row(venueId);
     if (!row) return this.status(venueId);
-    if (row.state === 'connected' && outstanding(venueId)) throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before disconnecting Square.');
+    // Also when revoked in Square: the money in flight needs this account back to finish (review finding 2).
+    if (outstanding(venueId)) throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before disconnecting Square.');
     const shared = this.#db.prepare(`SELECT 1 FROM square_connections WHERE merchant_id = ? AND venue_id != ? AND state = 'connected'`).get(row.merchant_id, venueId);
-    if (!shared && row.state === 'connected') {
-      await this.#call('/oauth2/revoke', { method: 'POST', client: true, body: { client_id: this.#applicationId,
+    const revokeAtSquare = row.state === 'connected' || String(row.last_error ?? '').startsWith('revoke_failed');
+    if (!shared && revokeAtSquare) {
+      const reply = await this.#call('/oauth2/revoke', { method: 'POST', client: true, body: { client_id: this.#applicationId,
         access_token: this.#open(venueId, 'access', row.access_token) } });
+      // Square didn't confirm: stop using the account here, keep the record so the operator sees it and a retry revokes again.
+      if (!reply.ok || reply.body?.success !== true) {
+        const code = reply.body?.errors?.[0]?.code ?? reply.body?.type ?? (reply.status ? `http_${reply.status}` : 'unreachable');
+        this.#db.prepare(`UPDATE square_connections SET state = 'revoked', last_error = ?, updated_at = ? WHERE venue_id = ?`)
+          .run(`revoke_failed:${String(code).slice(0, 60)}`, this.#now(), venueId);
+        throw new SquareConnectError(502, 'revoke_failed', 'Rounds stopped using this Square account, but Square didn’t confirm the disconnect. Try again, or remove Rounds under Apps in your Square dashboard.');
+      }
     }
     this.#db.prepare('DELETE FROM square_connections WHERE venue_id = ?').run(venueId);
     return this.status(venueId);
@@ -225,7 +255,8 @@ export class SquareConnections {
   }
 
   venueForLocation(locationId) {
-    return this.#db.prepare(`SELECT venue_id FROM square_connections WHERE location_id = ?`).get(locationId)?.venue_id ?? null;
+    return this.#db.prepare(`SELECT venue_id FROM square_connections WHERE location_id = ?
+      OR EXISTS (SELECT 1 FROM json_each(past_locations) WHERE value = ?)`).get(locationId, locationId)?.venue_id ?? null;
   }
 
   knowsMerchant(merchantId) {
@@ -241,14 +272,16 @@ export class SquareConnections {
         grant_type: 'refresh_token', redirect_uri: this.#redirectUrl, refresh_token: this.#open(row.venue_id, 'refresh', row.refresh_token) } });
       const access = reply.body?.access_token;
       if (reply.ok && access && reply.body?.merchant_id === row.merchant_id) {
-        this.#db.prepare(`UPDATE square_connections SET access_token = ?, refresh_token = ?, expires_at = ?, refreshed_at = ?, last_error = NULL,
-          updated_at = ? WHERE venue_id = ?`).run(this.#seal(row.venue_id, 'access', access),
+        // Fenced: a reconnect, disconnect or revocation while Square answered wins, and this token is dropped (review finding 5).
+        const changed = this.#db.prepare(`UPDATE square_connections SET access_token = ?, refresh_token = ?, expires_at = ?, refreshed_at = ?, last_error = NULL,
+          updated_at = ? WHERE venue_id = ? AND merchant_id = ? AND updated_at = ? AND state = 'connected'`).run(this.#seal(row.venue_id, 'access', access),
           reply.body.refresh_token ? this.#seal(row.venue_id, 'refresh', reply.body.refresh_token) : row.refresh_token,
-          Date.parse(reply.body.expires_at ?? '') || row.expires_at, now, now, row.venue_id);
-        refreshed += 1;
+          Date.parse(reply.body.expires_at ?? '') || row.expires_at, now, now, row.venue_id, row.merchant_id, row.updated_at).changes;
+        refreshed += changed;
       } else {
         const code = reply.body?.errors?.[0]?.code ?? reply.body?.type ?? (reply.status ? `http_${reply.status}` : 'unreachable');
-        this.#db.prepare('UPDATE square_connections SET last_error = ?, updated_at = ? WHERE venue_id = ?').run(`refresh_failed:${String(code).slice(0, 60)}`, now, row.venue_id);
+        this.#db.prepare('UPDATE square_connections SET last_error = ? WHERE venue_id = ? AND merchant_id = ? AND updated_at = ?')
+          .run(`refresh_failed:${String(code).slice(0, 60)}`, row.venue_id, row.merchant_id, row.updated_at);
       }
     }
     return refreshed;

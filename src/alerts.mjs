@@ -85,7 +85,9 @@ export function coreChecks(snapshot, { now, worker }) {
     const disputes = mine(snapshot.disputes);
     add({ key: `disputes:${venueId}`, name: 'disputes', venueId, state: disputes.length ? 'warn' : 'ok', count: disputes.length,
       oldestMinutes: oldest(now, disputes), members: disputes.map((row) => `${row.ref}:${row.state}`),
-      text: `${at}: ${count(disputes.length, 'chargeback')} (dispute) open or changed this week: ${listed(disputes, describeDispute)}. Respond in Square's Disputes page before the deadline.` });
+      text: `${at}: ${count(disputes.length, 'chargeback')} (dispute) open or changed this week: ${listed(disputes, describeDispute)}. Respond in Square's Disputes page before the deadline.`,
+      // For the operator's webhook only, never a manager's phone: Rounds' fee is not shown to bars (review finding 7).
+      ...(lostFees(disputes) && { operatorNote: lostFees(disputes) }) });
 
     const reconciliation = snapshot.reconciliation.find((row) => row.venueId === venueId) ?? { failed: false, errors: [] };
     // Lost chargebacks and failing POS rows are reported by their own checks above.
@@ -107,6 +109,13 @@ export function coreChecks(snapshot, { now, worker }) {
       text: `${count(strays.length, 'chargeback')} for a payment Rounds could not match: ${listed(strays, describeDispute)}. Look it up in Square's Disputes page.` });
   }
   return checks;
+}
+
+// Lost chargebacks on payments Rounds took its fee from: Square left the fee with Rounds, so the owner pays it back to the bar.
+function lostFees(rows) {
+  const lost = rows.filter((row) => ['LOST', 'ACCEPTED'].includes(row.state) && row.roundsFee > 0);
+  if (!lost.length) return null;
+  return `Owner: Square kept Rounds' fee on ${listed(lost, (row) => `${dollars(row.roundsFee)} on ${order(row.orderNumber)}`)}. Pay it back to the bar (OPERATIONS_RUNBOOK.md, Lost chargebacks).`;
 }
 
 function describeDispute(row) {
@@ -206,7 +215,8 @@ export function createAlerts({ service, webhookUrl = null, fetchImpl = fetch, cl
       return `${label} [${check.state.toUpperCase()}] ${titles[check.name] ?? check.name}. ${check.text}`;
     };
     const lines = changes.map(line);
-    let text = `Rounds monitoring:\n${lines.join('\n')}`;
+    const operatorLines = changes.map((change, index) => (change.kind !== 'resolved' && change.check.operatorNote ? `${lines[index]} ${change.check.operatorNote}` : lines[index]));
+    let text = `Rounds monitoring:\n${operatorLines.join('\n')}`;
     if (text.length > 1900) text = `${text.slice(0, 1860)}\n…more in the manager dashboard.`;
     for (const change of changes) log(`Rounds alert ${change.kind}: ${change.kind === 'resolved' ? change.before.key : change.check.key}`);
 

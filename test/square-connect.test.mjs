@@ -23,6 +23,11 @@ const key = randomBytes(32);
 const platform = (square, extra = {}) => ({ environment: 'sandbox', platform: true, applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret',
   tokenKey: key, webhookSignatureKey: 'k1', redirectUrl: 'https://rounds.example/api/square/oauth/callback', fetchImpl: square.fetchImpl, ...extra });
 const card = { method: 'card', sourceId: 'cnon:card-nonce-ok' };
+// Starts connecting directly on SquareConnections: the state from Square's URL and the browser key the callback must bring back.
+const begin = (connections, venueId, userId) => {
+  const { url, browserKey } = connections.start({ venueId, userId });
+  return { state: new URL(url).searchParams.get('state'), browserKey };
+};
 const orderInput = (changes = {}) => ({ items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Test Guest', tipBps: 2000, idempotencyKey: randomUUID(), payment: card, ...changes });
 
 async function start(t, square, options = {}) {
@@ -35,7 +40,7 @@ async function start(t, square, options = {}) {
       headers: { ...(token ? { 'X-Rounds-Session': token } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra },
       body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await response.text();
-    return { status: response.status, location: response.headers.get('location'), body: text ? JSON.parse(text) : null };
+    return { status: response.status, location: response.headers.get('location'), cookies: response.headers.getSetCookie(), body: text ? JSON.parse(text) : null };
   }
   const session = async (role, staffId) => (await request('/api/session', null, { role, staffId })).body.data;
   return { url, request, session, dataDir };
@@ -46,7 +51,11 @@ async function connect(request, manager, code = 'code-bar') {
   const started = await request('/api/square/connect', manager.token, {});
   assert.equal(started.status, 200);
   const state = new URL(started.body.data.url).searchParams.get('state');
-  return { state, answer: await request(`/api/square/oauth/callback?code=${code}&state=${encodeURIComponent(state)}&response_type=code`) };
+  // The browser that started connecting carries this cookie back to the callback (and only there).
+  const browser = started.cookies.find((value) => value.startsWith('rounds_square='));
+  assert.match(browser, /Path=\/api\/square\/oauth\/callback; HttpOnly; SameSite=Lax; Max-Age=600/);
+  return { state, browser: browser.split(';')[0],
+    answer: await request(`/api/square/oauth/callback?code=${code}&state=${encodeURIComponent(state)}&response_type=code`, null, undefined, { Cookie: browser.split(';')[0] }) };
 }
 
 test('Rounds keeps 94¢ of the 99¢ fee, leaving 5¢ with the bar for Square’s processing; never more than Square allows', () => {
@@ -107,11 +116,14 @@ test('a bar connects its own Square account; guests pay the bar with Rounds’ f
   // A forged or unknown state never connects anything; nor does a denial.
   assert.equal((await request('/api/square/oauth/callback?code=code-bar&state=forged')).location, '/#square=invalid_state');
   assert.equal((await request(`/api/square/oauth/callback?error=access_denied&state=${authorize.searchParams.get('state')}`)).location, '/#square=denied');
-  const answer = await request(`/api/square/oauth/callback?code=code-bar&state=${encodeURIComponent(authorize.searchParams.get('state'))}`);
+  // Without the browser cookie (the link opened elsewhere) it connects nothing, and spends the state.
+  assert.equal((await request(`/api/square/oauth/callback?code=code-bar&state=${encodeURIComponent(authorize.searchParams.get('state'))}`)).location, '/#square=wrong_browser');
+  const { state: fresh, browser, answer } = await connect(request, manager);
   assert.equal(answer.status, 303);
+  assert.ok(answer.cookies.some((value) => value.startsWith('rounds_square=;') && value.includes('Max-Age=0')), 'the browser cookie is cleared');
   assert.equal(answer.location, '/#square=connected');
   // The state is single use.
-  assert.equal((await request(`/api/square/oauth/callback?code=code-bar&state=${encodeURIComponent(authorize.searchParams.get('state'))}`)).location, '/#square=invalid_state');
+  assert.equal((await request(`/api/square/oauth/callback?code=code-bar&state=${encodeURIComponent(fresh)}`, null, undefined, { Cookie: browser })).location, '/#square=invalid_state');
 
   const status = (await request('/api/square/connection', manager.token)).body.data;
   assert.deepEqual([status.connected, status.businessName, status.locationId], [true, 'Small Victories', 'LOC-BAR']);
@@ -222,8 +234,7 @@ test('revocation over a signed webhook, on the public host', async (t) => {
   const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
     redirectUrl: 'https://rounds.example/api/square/oauth/callback', dbPath: join(dataDir, 'square-journal.sqlite'), fetchImpl: square.fetchImpl });
   t.after(() => connections.close());
-  const state = new URL(connections.startUrl({ venueId: 'small-victories', userId: 'manager-x' })).searchParams.get('state');
-  await connections.complete({ state, code: 'code-bar' });
+  await connections.complete({ ...begin(connections, 'small-victories', 'manager-x'), code: 'code-bar' });
   const send = (body, key = 'k1') => hostedFetch(`${url}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json',
     'x-square-hmacsha256-signature': createHmac('sha256', key).update(`https://rounds.example/api/webhooks/square${body}`).digest('base64') }, body });
   const forged = JSON.stringify({ merchant_id: 'MERCHANT-BAR', type: 'oauth.authorization.revoked', event_id: randomUUID() });
@@ -248,23 +259,25 @@ test('connection state: expires, is single use, belongs to the manager who start
   const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
     redirectUrl: 'https://rounds.example/api/square/oauth/callback', domain: 'rounds.example', dbPath: join(folder, 'square.sqlite'), fetchImpl: square.fetchImpl, now: () => now });
   t.after(() => { connections.close(); rmSync(folder, { recursive: true, force: true }); });
-  const stateOf = (url) => new URL(url).searchParams.get('state');
-
-  const late = stateOf(connections.startUrl({ venueId: 'bar-a', userId: 'manager-a' }));
+  const late = begin(connections, 'bar-a', 'manager-a');
   now += 11 * 60_000;
-  await assert.rejects(connections.complete({ state: late, code: 'code-bar' }), { code: 'invalid_state' });
+  await assert.rejects(connections.complete({ ...late, code: 'code-bar' }), { code: 'invalid_state' });
 
-  const theirs = stateOf(connections.startUrl({ venueId: 'bar-a', userId: 'manager-a' }));
-  await assert.rejects(connections.complete({ state: theirs, code: 'code-bar', userId: 'someone-else' }), { code: 'wrong_manager' });
-  await assert.rejects(connections.complete({ state: theirs, code: 'code-bar', userId: 'manager-a' }), { code: 'invalid_state' }, 'spent even when refused');
+  const theirs = begin(connections, 'bar-a', 'manager-a');
+  await assert.rejects(connections.complete({ ...theirs, code: 'code-bar', userId: 'someone-else' }), { code: 'wrong_manager' });
+  await assert.rejects(connections.complete({ ...theirs, code: 'code-bar', userId: 'manager-a' }), { code: 'invalid_state' }, 'spent even when refused');
+  // A link opened in another browser (sent to someone else) has no browser key, or the wrong one: nothing connects (finding 6).
+  const sent = begin(connections, 'bar-a', 'manager-a');
+  await assert.rejects(connections.complete({ state: sent.state, code: 'code-other' }), { code: 'wrong_browser' });
+  const forged = begin(connections, 'bar-a', 'manager-a');
+  await assert.rejects(connections.complete({ state: forged.state, browserKey: begin(connections, 'bar-a', 'manager-a').browserKey, code: 'code-other' }), { code: 'wrong_browser' });
+  await assert.rejects(connections.complete({ ...forged, code: 'code-other' }), { code: 'invalid_state' }, 'spent by the wrong browser');
   assert.equal(square.oauth.filter((entry) => entry.path === '/oauth2/token').length, 0, 'no code was exchanged for a refused state');
 
-  const a = stateOf(connections.startUrl({ venueId: 'bar-a', userId: 'manager-a' }));
-  await connections.complete({ state: a, code: 'code-bar', userId: 'manager-a' });
+  await connections.complete({ ...begin(connections, 'bar-a', 'manager-a'), code: 'code-bar', userId: 'manager-a' });
   assert.equal(connections.status('bar-a').applePay, 'verified', 'Apple Pay registered for Rounds’ domain with the bar’s token');
   assert.deepEqual(square.requests.find((entry) => entry.path === '/v2/apple-pay/domains').body, { domain_name: 'rounds.example' });
-  const b = stateOf(connections.startUrl({ venueId: 'bar-b', userId: 'manager-b' }));
-  await connections.complete({ state: b, code: 'code-other' });
+  await connections.complete({ ...begin(connections, 'bar-b', 'manager-b'), code: 'code-other' });
   assert.match(connections.account('bar-a').accessToken, /^EAAA-MERCHANT-BAR-/);
   assert.match(connections.account('bar-b').accessToken, /^EAAA-MERCHANT-OTHER-/);
 
@@ -284,7 +297,7 @@ test('tokens renew every 7 days; a failed renewal keeps the working token and is
   const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
     redirectUrl: 'https://rounds.example/api/square/oauth/callback', dbPath: join(folder, 'square.sqlite'), fetchImpl: square.fetchImpl, now: () => now });
   t.after(() => { connections.close(); rmSync(folder, { recursive: true, force: true }); });
-  await connections.complete({ state: new URL(connections.startUrl({ venueId: 'bar-a', userId: 'm' })).searchParams.get('state'), code: 'code-bar' });
+  await connections.complete({ ...begin(connections, 'bar-a', 'm'), code: 'code-bar' });
   const first = connections.account('bar-a').accessToken;
   assert.equal(await connections.refreshDue(), 0, 'nothing due yet');
   now += refreshEvery + 1;
@@ -308,7 +321,7 @@ test('each venue’s payments use only its own Square account and location', asy
   const payments = new SquarePayments({ connections, journalPath: join(folder, 'square.sqlite'), fetchImpl: square.fetchImpl });
   t.after(() => { payments.close(); connections.close(); rmSync(folder, { recursive: true, force: true }); });
   for (const [venueId, code] of [['bar-a', 'code-bar'], ['bar-b', 'code-other']]) {
-    await connections.complete({ state: new URL(connections.startUrl({ venueId, userId: 'm' })).searchParams.get('state'), code });
+    await connections.complete({ ...begin(connections, venueId, 'm'), code });
   }
   const params = (venueId) => ({ venueId, orderId: randomUUID(), currency: 'USD', amount: 2500, appFee: roundsShare(2500), sourceId: 'cnon:card-nonce-ok' });
   const a = params('bar-a');
@@ -331,4 +344,160 @@ test('each venue’s payments use only its own Square account and location', asy
   // The fee never exceeds the payment, and a single-account server never sends one.
   await assert.rejects(payments.execute('key-d', 'authorize', { ...params('bar-a'), appFee: 2600 }), /Invalid Rounds fee/);
   assert.equal(tokenKey(randomBytes(32).toString('hex')).length, 32);
+});
+
+// ---- Independent review findings (2026-12-10) ------------------------------------------------------------------------------
+
+const twoRooms = () => ({ 'MERCHANT-ROOMS': { businessName: 'Two Rooms', code: 'code-rooms', locations: [location('LOC-1'), location('LOC-2')] } });
+
+test('review 1: a full refund in any number of steps returns all of Rounds’ share, and the bar never refunds more than it got', async (t) => {
+  const square = fakeSquare({ sellers: sellers(), refundStatus: 'COMPLETED' });
+  const { request, session } = await start(t, square);
+  const guest = await session('customer');
+  const bartender = await session('bartender', 'bartender-a');
+  const manager = await session('manager');
+  await connect(request, manager);
+  // Each order is refunded in the steps given; the last step of each completes it.
+  for (const steps of [[-10, 10], [100, -100], [-94, 50, 44], [1, 1, -2]]) {
+    const placed = (await request('/api/orders', guest.token, orderInput())).body.data;
+    let order = (await request(`/api/orders/${placed.id}/claim`, bartender.token, { version: placed.version, eligible: true })).body.data;
+    const total = order.money.total;
+    const amounts = steps.map((step) => (step < 0 ? total + step : step));
+    assert.equal(amounts.reduce((sum, amount) => sum + amount, 0), total);
+    const before = square.requests.filter((entry) => entry.path === '/v2/refunds').length;
+    for (const amount of amounts) {
+      const refunded = await request(`/api/orders/${order.id}/refund`, manager.token, { version: order.version, amount, idempotencyKey: randomUUID() });
+      assert.equal(refunded.status, 200, JSON.stringify(refunded.body));
+      order = refunded.body.data;
+    }
+    assert.equal(order.payment.state, 'fully_refunded');
+    const sent = square.requests.filter((entry) => entry.path === '/v2/refunds').slice(before).map((entry) => [entry.body.amount_money.amount, entry.body.app_fee_money?.amount ?? 0]);
+    const payment = [...square.payments.values()].find((entry) => entry.reference_id === order.id);
+    const share = payment.app_fee_money.amount;
+    assert.equal(share, roundsShare(total));
+    assert.equal(sent.reduce((sum, [, fee]) => sum + fee, 0), share, `Rounds returns all of its share (${JSON.stringify(sent)})`);
+    let barOut = 0;
+    for (const [amount, fee] of sent) {
+      assert.ok(fee >= 0 && fee <= amount, 'Square allows a refund’s fee up to its amount');
+      barOut += amount - fee;
+      assert.ok(barOut <= total - share, 'at no step has the bar refunded more than it was paid');
+    }
+  }
+});
+
+test('review 2: once Square revoked Rounds, a different account can’t take over and the bar can’t disconnect while money is in flight', async (t) => {
+  const square = fakeSquare({ sellers: sellers() });
+  const { request, session, dataDir } = await start(t, square);
+  const guest = await session('customer');
+  const bartender = await session('bartender', 'bartender-a');
+  const manager = await session('manager');
+  await connect(request, manager);
+  const order = (await request('/api/orders', guest.token, orderInput())).body.data;
+  assert.equal(order.payment.state, 'authorization_confirmed');
+  const side = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
+    redirectUrl: 'https://rounds.example/api/square/oauth/callback', dbPath: join(dataDir, 'square-journal.sqlite'), fetchImpl: square.fetchImpl });
+  t.after(() => side.close());
+  assert.equal(side.revokedByMerchant('MERCHANT-BAR'), 1);
+  assert.equal((await connect(request, manager, 'code-other')).answer.location, '/#square=money_in_flight');
+  assert.equal((await request('/api/square/disconnect', manager.token, {})).status, 409);
+  // The bar's own account back (Square codes are single use: a new approval): the hold it holds can be captured.
+  square.sellers['MERCHANT-BAR'].codeUsed = false;
+  assert.equal((await connect(request, manager, 'code-bar')).answer.location, '/#square=connected');
+  const claimed = await request(`/api/orders/${order.id}/claim`, bartender.token, { version: order.version, eligible: true });
+  assert.equal(claimed.body.data.payment.state, 'capture_confirmed');
+});
+
+test('review 3: a refund on a payment taken before a location change settles', async (t) => {
+  const square = fakeSquare({ sellers: twoRooms(), refundStatus: 'COMPLETED' });
+  const { request, session } = await start(t, square);
+  const guest = await session('customer');
+  const bartender = await session('bartender', 'bartender-a');
+  const manager = await session('manager');
+  await connect(request, manager, 'code-rooms');
+  assert.equal((await request('/api/square/location', manager.token, { locationId: 'LOC-1' })).status, 200);
+  const placed = (await request('/api/orders', guest.token, orderInput())).body.data;
+  const claimed = (await request(`/api/orders/${placed.id}/claim`, bartender.token, { version: placed.version, eligible: true })).body.data;
+  assert.equal(claimed.payment.state, 'capture_confirmed');
+  assert.equal((await request('/api/square/location', manager.token, { locationId: 'LOC-2' })).body.data.locationId, 'LOC-2');
+  const refunded = await request(`/api/orders/${placed.id}/refund`, manager.token, { version: claimed.version, amount: 500, idempotencyKey: randomUUID() });
+  assert.equal(refunded.status, 200);
+  assert.deepEqual([refunded.body.data.payment.state, refunded.body.data.payment.refunded], ['partially_refunded', 500]);
+  assert.equal([...square.refunds.values()][0].location_id, 'LOC-1');
+  // New payments go to the new location.
+  const next = (await request('/api/orders', guest.token, orderInput())).body.data;
+  assert.equal(next.payment.state, 'authorization_confirmed');
+  assert.equal(square.requests.filter((entry) => entry.path === '/v2/payments').at(-1).body.location_id, 'LOC-2');
+});
+
+test('review 4: webhooks for a bar’s earlier location still arrive after it changes location; unknown accounts stay ignored', async (t) => {
+  const square = fakeSquare({ sellers: twoRooms() });
+  const { hashPassword } = await import('../src/accounts.mjs');
+  const owner = { username: 'owner-test', passwordHash: await hashPassword('correct horse 42') };
+  const dataDir = mkdtempSync(join(tmpdir(), 'rounds-connect-hook-'));
+  const app = await createApplication({ dataDir, workerInterval: 0, owner, alertLog: () => {}, publicHost: 'rounds.example', square: platform(square, { redirectUrl: undefined }) });
+  const url = await app.listen(0);
+  t.after(async () => { await app.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
+    redirectUrl: 'https://rounds.example/api/square/oauth/callback', dbPath: join(dataDir, 'square-journal.sqlite'), fetchImpl: square.fetchImpl });
+  t.after(() => connections.close());
+  await connections.complete({ ...begin(connections, 'small-victories', 'manager-x'), code: 'code-rooms' });
+  connections.chooseLocation('small-victories', 'LOC-1');
+  connections.chooseLocation('small-victories', 'LOC-2');
+  const send = async (location) => {
+    const body = JSON.stringify({ event_id: randomUUID(), type: 'dispute.created', merchant_id: 'MERCHANT-ROOMS', data: { object: { dispute: {
+      id: `dp-${randomUUID()}`, state: 'EVIDENCE_REQUIRED', location_id: location, amount_money: { amount: 1000, currency: 'USD' }, disputed_payment: { payment_id: 'sq-earlier' } } } } });
+    return (await (await hostedFetch(`${url}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json',
+      'x-square-hmacsha256-signature': createHmac('sha256', 'k1').update(`https://rounds.example/api/webhooks/square${body}`).digest('base64') }, body })).json()).data;
+  };
+  assert.notDeepEqual(await send('LOC-1'), { ignored: true }, 'the earlier location is still the bar’s');
+  assert.notDeepEqual(await send('LOC-2'), { ignored: true });
+  assert.deepEqual(await send('LOC-SOMEONE-ELSE'), { ignored: true }, 'a payment Rounds never made, at a location no bar uses');
+});
+
+test('review 5: a token renewal that races a reconnect never writes the old account’s token over the new one', async (t) => {
+  const square = fakeSquare({ sellers: sellers() });
+  let gate = null;
+  const fetchImpl = async (target, init) => {
+    if (gate && JSON.parse(init.body ?? '{}').grant_type === 'refresh_token') { const wait = gate; gate = null; await wait; }
+    return square.fetchImpl(target, init);
+  };
+  const folder = mkdtempSync(join(tmpdir(), 'rounds-renew-race-'));
+  let now = Date.now();
+  const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
+    redirectUrl: 'https://rounds.example/api/square/oauth/callback', dbPath: join(folder, 'square.sqlite'), fetchImpl, now: () => now });
+  t.after(() => { connections.close(); rmSync(folder, { recursive: true, force: true }); });
+  await connections.complete({ ...begin(connections, 'bar', 'm'), code: 'code-bar' });
+  now += refreshEvery + 1;
+  let release;
+  gate = new Promise((resolve) => { release = resolve; });
+  const renewing = connections.refreshDue();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await connections.complete({ ...begin(connections, 'bar', 'm'), code: 'code-other' });
+  release();
+  assert.equal(await renewing, 0, 'the stale renewal is dropped');
+  const account = connections.account('bar');
+  assert.equal(account.merchantId, 'MERCHANT-OTHER');
+  assert.match(account.accessToken, /^EAAA-MERCHANT-OTHER-/);
+});
+
+test('review 9: when Square doesn’t confirm a disconnect, Rounds stops using the account, says so, and a retry revokes again', async (t) => {
+  const square = fakeSquare({ sellers: sellers() });
+  let failRevoke = true;
+  const fetchImpl = async (target, init) => (failRevoke && String(target).endsWith('/oauth2/revoke')
+    ? new Response(JSON.stringify({ errors: [{ code: 'INTERNAL_SERVER_ERROR' }] }), { status: 500 }) : square.fetchImpl(target, init));
+  const folder = mkdtempSync(join(tmpdir(), 'rounds-revoke-'));
+  const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
+    redirectUrl: 'https://rounds.example/api/square/oauth/callback', dbPath: join(folder, 'square.sqlite'), fetchImpl });
+  t.after(() => { connections.close(); rmSync(folder, { recursive: true, force: true }); });
+  await connections.complete({ ...begin(connections, 'bar', 'm'), code: 'code-bar' });
+  await assert.rejects(connections.disconnect('bar'), { code: 'revoke_failed' });
+  assert.equal(connections.ready('bar'), false, 'not used any more');
+  assert.equal(connections.status('bar').state, 'revoked');
+  assert.deepEqual(connections.problems().map((row) => [row.venueId, row.problem]), [['bar', 'revoke_failed:INTERNAL_SERVER_ERROR']]);
+  assert.equal(square.revoked.size, 0);
+  failRevoke = false;
+  await connections.disconnect('bar');
+  assert.equal(square.revoked.size, 1, 'revoked at Square on the retry');
+  assert.equal(connections.status('bar').connected, false);
+  assert.deepEqual(connections.problems(), []);
 });

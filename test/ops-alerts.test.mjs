@@ -343,3 +343,29 @@ test('a payment stuck in unknown for over 10 minutes makes the ops status 503, w
   assertClean(late.text, order);
   assert.ok(!late.text.includes(String(order.money.total)), 'no amounts in the status either');
 });
+
+test('a lost chargeback on a payment Rounds took its fee from tells the owner to repay the fee, in the webhook only', async (t) => {
+  const { service } = setup(t);
+  const pushed = [];
+  service.notifyManagers = async (venue, payload) => { pushed.push(payload); };
+  const { alerts, clock, hook } = alertsFor(service);
+  const order = await service.checkout(customer, input());
+  const sold = await service.claim(bartender, order.id, { version: order.version, eligible: true });
+  const paymentId = service.getOrder(manager, sold.id).payment.providerId;
+  const dispute = (state) => ({ event_id: randomUUID(), type: 'dispute.state.updated',
+    data: { object: { dispute: { id: 'dp-fee', state, reason: 'NOT_AS_DESCRIBED', amount_money: { amount: sold.money.total, currency: 'USD' }, disputed_payment: { payment_id: paymentId } } } } });
+  // Only bars connected with their own Square account pay Rounds a fee through Square (the simulator stands in for one here).
+  service.payments.platform = true;
+  t.after(() => { delete service.payments.platform; });
+  service.recordProviderEvent(dispute('EVIDENCE_REQUIRED'));
+  await alerts.run();
+  assert.doesNotMatch(hook.sent.at(-1).body.text, /fee/i, 'an open dispute says nothing about the fee');
+  service.recordProviderEvent(dispute('LOST'));
+  clock.now += minute;
+  await alerts.run();
+  const text = hook.sent.at(-1).body.text;
+  assert.match(text, /lost/i);
+  assert.match(text, new RegExp(`Square kept Rounds' fee on \\$0\\.94 on order ${sold.number}\\b`));
+  assert.ok(pushed.length >= 2, 'managers were pushed the dispute');
+  for (const payload of pushed) assert.doesNotMatch(payload.body, /fee|0\.94/i, 'managers never see Rounds’ fee');
+});

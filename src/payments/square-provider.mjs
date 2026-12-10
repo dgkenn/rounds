@@ -58,6 +58,10 @@ export function squareSettings(env = process.env) {
     : null;
 }
 
+// A payment or refund is this venue's if it is at a location the venue has taken payments at: the current one, or an earlier one
+// for payments made before a location change (review finding 3).
+const atLocation = (record, account) => (account.knownLocations ?? [account.locationId]).includes(record?.location_id);
+
 export class SquarePayments {
   kind;
   label;
@@ -125,7 +129,7 @@ export class SquarePayments {
 
   // Square's record must be this order's, at this location, for exactly this amount, or nothing is concluded from it.
   #checkPayment(payment, params, account) {
-    if (!payment?.id || payment.location_id !== account.locationId || payment.reference_id !== params.orderId
+    if (!payment?.id || !atLocation(payment, account) || payment.reference_id !== params.orderId
       || payment.total_money?.currency !== params.currency || payment.total_money?.amount !== params.amount) {
       throw new ProviderRetry('square_mismatch');
     }
@@ -182,7 +186,7 @@ export class SquarePayments {
       if (lowered && !(params.amount < params.authorizedAmount)) throw new Error('A tab capture cannot exceed its hold.');
       const current = await this.#call(`/v2/payments/${encodeURIComponent(params.providerId)}`, 'GET', undefined, account);
       const payment = current.body?.payment;
-      if (!current.ok || !payment?.id || payment.location_id !== account.locationId || payment.reference_id !== params.orderId) throw new ProviderRetry('square_mismatch');
+      if (!current.ok || !payment?.id || !atLocation(payment, account) || payment.reference_id !== params.orderId) throw new ProviderRetry('square_mismatch');
       const fee = this.#fee(params);
       const amountDue = lowered && payment.total_money?.amount === params.authorizedAmount;
       const feeDue = fee.app_fee_money && payment.app_fee_money?.amount !== params.appFee;
@@ -296,7 +300,7 @@ export class SquarePayments {
       if (!entry) return null;
       const reply = await this.#call(`/v2/refunds/${encodeURIComponent(entry.square_id)}`, 'GET', undefined, account);
       const refund = reply.body?.refund;
-      if (!reply.ok || !refund || refund.payment_id !== params.providerId || refund.location_id !== account.locationId || refund.amount_money?.amount !== params.amount
+      if (!reply.ok || !refund || refund.payment_id !== params.providerId || !atLocation(refund, account) || refund.amount_money?.amount !== params.amount
         || refund.amount_money?.currency !== params.currency) throw new ProviderRetry('square_mismatch');
       if (refund.status === 'COMPLETED') return this.#evidence('refund', params, 'confirmed', params.providerId, params.amount);
       if (['REJECTED', 'FAILED'].includes(refund.status)) return this.#evidence('refund', params, 'declined', params.providerId, params.amount, 'refund_rejected');
@@ -309,11 +313,11 @@ export class SquarePayments {
     // A tab capture whose amount has not been lowered yet is simply not captured yet.
     const raw = reply.body?.payment;
     if (kind === 'capture' && params.authorizedAmount !== undefined && raw?.status === 'APPROVED' && raw.total_money?.amount === params.authorizedAmount
-      && raw.id === params.providerId && raw.location_id === account.locationId && raw.reference_id === params.orderId) return null;
+      && raw.id === params.providerId && atLocation(raw, account) && raw.reference_id === params.orderId) return null;
     // The same hold, never lowered, that then lapsed or failed: nothing was charged, so the capture is declined (not unknown).
     if (kind === 'capture' && params.authorizedAmount !== undefined && ['CANCELED', 'FAILED'].includes(raw?.status)
       && raw.total_money?.amount === params.authorizedAmount && raw.total_money?.currency === params.currency
-      && raw.id === params.providerId && raw.location_id === account.locationId && raw.reference_id === params.orderId) {
+      && raw.id === params.providerId && atLocation(raw, account) && raw.reference_id === params.orderId) {
       return this.#evidence('capture', params, 'declined', raw.id, params.amount, raw.status === 'CANCELED' ? 'authorization_expired' : 'capture_failed');
     }
     const payment = this.#checkPayment(raw, params, account);

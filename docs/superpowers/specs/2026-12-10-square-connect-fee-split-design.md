@@ -20,9 +20,8 @@ isn't getting charged"; "no need to show the rounds fee to the manager"; "we can
 |---|---|
 | Round or tab hold authorized | `appFee = min(99 - 5, floor(total × 60%))` (Square's limit below $5 is 60%) |
 | Tab closed below its hold | the hold's amount is lowered and the fee recomputed for the captured total, in one UpdatePayment, before CompletePayment |
-| Refund that leaves the order fully refunded | Rounds returns its fee: `min(appFee, refund)` comes from the Rounds account |
-| Partial refund (a drink) | the bar refunds it; Rounds keeps the fee |
-| Chargeback lost | Square lets Rounds keep its fee; the owner repays the bar by hand (the alert says so). Never shown to managers |
+| Refund | refunds come out of the bar's part (`total - appFee`) first; only money past it comes back out of Rounds' share: `appFee_refund = max(0, refunded + amount - barPart) - max(0, refunded - barPart)`. A drink refunded is the bar's alone; a full refund, in any number of steps, returns all of Rounds' share; the bar never refunds more than it was paid (review finding 1) |
+| Chargeback lost | Square lets Rounds keep its fee; the owner repays the bar by hand. The dispute alert's webhook message says how much and for which order; managers' phones get the dispute without it |
 
 The fee is decided by the server and stored in the operation's parameters, so a retry sends exactly the same fee.
 
@@ -32,12 +31,21 @@ The fee is decided by the server and stored in the operation's parameters, so a 
   locations offered, access and refresh tokens **encrypted with AES-256-GCM** (key `ROUNDS_TOKEN_KEY`; the venue and field name
   are bound as associated data, so a token cannot be moved to another venue), expiry, state (`connected`/`revoked`), times, last error.
 - Start (`POST /api/square/connect`, managers of that venue only): a random 32-byte state, stored hashed, single use, 10 minutes,
-  bound to the venue and the signed-in manager. Scopes: `PAYMENTS_WRITE PAYMENTS_READ PAYMENTS_WRITE_ADDITIONAL_RECIPIENTS
+  bound to the venue, the signed-in manager and this browser: a random key in a ten-minute `SameSite=Lax` cookie sent only to
+  the callback path (`__Secure-rounds_square` on the hosted app), stored hashed with the state. A link opened in any other
+  browser connects nothing (review finding 6; the account cookie is `SameSite=Strict`, so it never arrives on Square's redirect). Scopes: `PAYMENTS_WRITE PAYMENTS_READ PAYMENTS_WRITE_ADDITIONAL_RECIPIENTS
   CUSTOMERS_WRITE CUSTOMERS_READ MERCHANT_PROFILE_READ`; `session=false` in production.
 - Callback (`GET /api/square/oauth/callback`): state checked and spent before the code is exchanged; tokens stored; locations
   read (active, USD, card processing); Apple Pay registered for the domain with the bar's token (best effort, status shown).
 - Changing to a different Square account or location, or disconnecting, is refused while the bar has money in flight (holds,
-  open tabs, unknown or pending operations, unsettled refunds): those must finish on the account that started them.
+  open tabs, unknown or pending operations, unsettled refunds): those must finish on the account that started them. This holds
+  after the bar revoked Rounds in Square too; reconnecting the same account is always allowed (review finding 2).
+- Every location a venue has used is kept (`past_locations`): Square records at any of them still match its payments and
+  refunds, and webhooks for them still arrive after a location change. A webhook also arrives for any payment Rounds made,
+  even after a disconnect (review findings 3 and 4).
+- Token renewal is fenced on the merchant and the row's `updated_at`: a reconnect while Square answers wins (finding 5).
+- Disconnect revokes at Square; if Square doesn't confirm, the account is marked revoked (never used again), the manager is
+  told, the operator's `square_connection` check fails, and a retry revokes again (finding 9).
 - Tokens refresh every 7 days (Square's advice); a failed refresh keeps the old token (valid 30 days) and is reported.
 - `oauth.authorization.revoked` webhook: the bar's connection is marked revoked at once; new payments are refused; anything in
   flight stays unknown and blocked (visible) until the bar reconnects.

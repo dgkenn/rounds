@@ -36,6 +36,21 @@ From [THREAT_MODEL.md](THREAT_MODEL.md); each fix had a failing test first, then
 - **Not verified:** anything on Render (cookie move-over in a real browser on the hosted site, Render's `X-Forwarded-For`, Render
   health checks with a path set), Safari/Firefox handling of the policy header.
 
+## Independent review of the Square connect and fee split, and fixes (2026-12-10)
+
+A fresh reviewer agent (no part in writing the code) tried to break the Square connect and fee-split code and found 6 important and 3 minor problems. Fixed, each with a test in `test/square-connect.test.mjs` or `test/ops-alerts.test.mjs` that failed when its fix was undone (mutation-checked, all 8 red):
+1. **A full refund made in steps made the bar pay Rounds' fee** (e.g. $21.09 then 10¢ returned only 10¢ of the 94¢). Refunds now come out of the bar's part first; only money past it comes out of Rounds' share. Any split returns all 94¢, and the bar never refunds more than it got. Test: four step patterns.
+2. **After the bar revoked Rounds in Square, a different account could take over (or the bar disconnect) with money in flight**, leaving captures stuck. The money-in-flight guard now applies whatever the state; reconnecting the same account is allowed and captures the hold.
+3. **A refund after a location change stayed unknown forever.** Square records now match at any location the venue has used (`past_locations`).
+4. **Webhooks for earlier locations were dropped after a location change.** The filter accepts any location a venue has used, or a payment Rounds made.
+5. **A token renewal racing a reconnect could save the old account's token on the new account.** The renewal write is fenced on merchant and `updated_at`.
+6. **The "manager who started it" check never ran on Square's redirect** (the account cookie is SameSite=Strict), so a connect link sent to another merchant would link their account. The state is now bound to a random key in a 10-minute `SameSite=Lax` cookie sent only to the callback path; another browser connects nothing.
+7. **A lost chargeback left the bar paying Rounds' fee silently.** The dispute alert's webhook message (operator only) now says "Square kept Rounds' fee on $0.94 on order N"; managers' phones get the dispute without it. Runbook: **Lost chargebacks**.
+9. **Disconnect ignored a failed revoke at Square.** Now the account is marked revoked (never used), the manager is told, the operator's `square_connection` check fails, and a retry revokes again.
+- **Not changed (finding 8, a product call):** staff and managers still see the guest's "Rounds service fee 99¢" line on a tab or order (what the guest pays). The 94/5 split is never shown. `excludedCustomerFees` in the close-out draft API is not displayed anywhere.
+- Also added at merge: the `square_connection` alert check (revoked, revoke failed, or not renewed for 8 days).
+- **Live sandbox run (2026-12-10, the hosted site, single sandbox account, real Square sandbox API):** owner sign-in; order with `cnon:card-nonce-ok` held at Square for the exact total (APPROVED, no app fee in single-account mode); bartender claim captured first (COMPLETED); prepared, served; partial refund went unknown, then settled through Square's webhook and lookup; bartender refund refused (403); rest refunded; refund past the total refused (422); Square shows the full total refunded; tab opened on a hold, drink poured, tip, closed: Square captured 1,488¢ from the lowered hold; ledger balance 0; reconciliation clean; Square webhooks recorded (`payment.updated`, `refund.created`, `refund.updated`); no fee field in the manager dashboard. Connected-bar mode (OAuth, app fee) is not live yet: it needs `SQUARE_SANDBOX_APPLICATION_SECRET` and `ROUNDS_TOKEN_KEY` on Render and a second sandbox seller.
+
 ## Each bar's own Square account; Rounds' fee split off (2026-12-10)
 
 User decisions: the fee goes to the user's Square account and the rest to the bar; the bar must not pay anything because of Rounds' fee; managers are not shown the fee; the bar keeps Square's normal online card rate on its own share. Design: `docs/superpowers/specs/2026-12-10-square-connect-fee-split-design.md`.

@@ -214,6 +214,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   // servers cannot use the prefix and keep rounds_account. Browsers signed in before the rename still send rounds_account:
   // it is read when the new cookie is missing, moved over, and cleared with every account cookie the hosted app sets.
   const accountName = publicHost ? '__Host-rounds_account' : 'rounds_account';
+  // Ties a Square connection to the browser that started it (review finding 6). Lax, so it comes back on Square's redirect, and
+  // only to the callback path, for ten minutes.
+  const squareName = publicHost ? '__Secure-rounds_square' : 'rounds_square';
+  const squareCookie = (value) => `${squareName}=${value}; Path=/api/square/oauth/callback; HttpOnly; SameSite=Lax${publicHost ? '; Secure' : ''}; Max-Age=${value ? 600 : 0}`;
   const clearLegacyCookie = 'rounds_account=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0';
   const accountCookie = (value, remember, seconds = rememberSeconds) => [
     `${accountName}=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${seconds}` : ''}`,
@@ -357,17 +361,23 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           }
           // Another Square account's events are not ours to record.
           const location = event?.data?.object?.payment?.location_id ?? event?.data?.object?.refund?.location_id ?? event?.data?.object?.dispute?.location_id;
-          if (location && (connections ? !connections.venueForLocation(location) : location !== square.locationId)) return json(200, { data: { ignored: true } });
+          // In connected-bar mode: a location some venue takes or took payments at, or a payment Rounds made (so a bar's disputes and
+          // refunds on earlier payments still arrive after it changes location or disconnects; review finding 4).
+          const object = event?.data?.object ?? {};
+          const paymentId = object.payment?.id ?? object.refund?.payment_id ?? object.dispute?.disputed_payment?.payment_id ?? object.dispute?.payment_id;
+          if (location && (connections ? !connections.venueForLocation(location) && !service.knowsPayment(paymentId) : location !== square.locationId)) {
+            return json(200, { data: { ignored: true } });
+          }
           return json(200, { data: service.recordProviderEvent(event) });
         }
         if (req.method === 'GET' && path === '/api/square/oauth/callback') {
           if (!connections) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
           const query = new URL(req.url, 'http://local').searchParams;
-          const back = (result) => { res.writeHead(303, { Location: `/#square=${result}`, 'Cache-Control': 'no-store' }); res.end(); };
+          const back = (result) => { res.writeHead(303, { Location: `/#square=${result}`, 'Cache-Control': 'no-store', 'Set-Cookie': squareCookie('') }); res.end(); };
           if (query.get('error')) return back(query.get('error') === 'access_denied' ? 'denied' : 'failed');
           const cookieUser = identity ? identity.sessionUser(readCookie(req.headers.cookie, accountName) ?? readCookie(req.headers.cookie, 'rounds_account')) : null;
           try {
-            await connections.complete({ state: query.get('state'), code: query.get('code'), userId: cookieUser,
+            await connections.complete({ state: query.get('state'), code: query.get('code'), userId: cookieUser, browserKey: readCookie(req.headers.cookie, squareName),
               outstanding: (venueId) => service.moneyInFlight(venueId) });
             return back('connected');
           } catch (error) {
@@ -572,7 +582,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             if (req.method === 'GET' && path === '/api/square/connection') return json(200, { data: { ...connections.status(actor.venueId), environment: connections.environment } });
             if (req.method === 'POST' && path === '/api/square/connect') {
               await bodyOf(req);
-              return json(200, { data: { url: connections.startUrl({ venueId: actor.venueId, userId: signedIn ?? actor.id }) } });
+              const started = connections.start({ venueId: actor.venueId, userId: signedIn ?? actor.id });
+              res.appendHeader('Set-Cookie', squareCookie(started.browserKey));
+              return json(200, { data: { url: started.url } });
             }
             if (req.method === 'POST' && path === '/api/square/location') {
               const body = await bodyOf(req);

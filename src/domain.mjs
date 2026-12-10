@@ -937,10 +937,13 @@ export class RoundsService {
       requireCondition(reservation === 0, 409, 'refund_pending', 'Resolve the current refund before starting another.');
       this.#advance(order, { payment_state: 'refund_requested', fulfillment: order.fulfillment === 'served' ? 'served' : 'held' },
         'refund_requested', actor.id, { amount });
-      // A full refund gives the guest everything back, so Rounds returns its share with the refund that completes it; a partial
-      // refund (a drink) is the bar's alone.
+      // Refunds come out of the bar's part first; only money past it comes back out of Rounds' share. So a drink refunded is
+      // the bar's alone, a full refund returns all of Rounds' share however it is split into steps, and the bar never pays out
+      // more than it was paid (review finding 1). Earlier refunds followed the same rule, so what Rounds already returned
+      // follows from order.refunded; a retry reuses these stored parameters.
       const total = JSON.parse(order.money).total;
-      const appFee = order.refunded + amount === total ? Math.min(roundsShare(total), amount) : 0;
+      const barPart = total - roundsShare(total);
+      const appFee = Math.max(0, order.refunded + amount - barPart) - Math.max(0, order.refunded - barPart);
       return this.#newPayment(order, 'refund', { amount, appFee }, idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
     });
     await this.#processPayment(key);
@@ -1907,6 +1910,9 @@ export class RoundsService {
   // Neither ever moves money or changes an order's payment state. A webhook records refunds and disputes made outside
   // Rounds and asks the worker to read Square again; the audit compares each payment with Square's record and reports.
 
+  // For the Square webhook filter: is this a payment Rounds made (an order or a tab hold)?
+  knowsPayment(providerId) { return this.#paymentOwner(providerId) !== null; }
+
   #paymentOwner(providerId) {
     if (typeof providerId !== 'string' || !providerId) return null;
     const order = this.#db.prepare('SELECT id, venue_id FROM orders WHERE provider_id = ?').get(providerId);
@@ -2646,11 +2652,13 @@ export class RoundsService {
       .map((row) => ({ venueId: row.venue_id, businessDate: row.business_date, state: row.state, failed: row.last_error !== null,
         since: row.last_error_at ?? row.last_checked_at ?? row.created_at, ref: row.id }));
     // Open chargebacks, and any that changed in the last week (so a lost one is reported, then clears).
-    const disputes = this.#db.prepare(`SELECT disputes.id, disputes.venue_id, disputes.state, disputes.amount, disputes.due_at, disputes.updated_at, orders.number
-      FROM disputes LEFT JOIN orders ON orders.id = disputes.order_id
+    const disputes = this.#db.prepare(`SELECT disputes.id, disputes.venue_id, disputes.state, disputes.amount, disputes.due_at, disputes.updated_at, orders.number,
+      orders.money FROM disputes LEFT JOIN orders ON orders.id = disputes.order_id
       WHERE disputes.state NOT IN ('WON','LOST','ACCEPTED','INQUIRY_CLOSED') OR disputes.updated_at >= ?`).all(now - 7 * 24 * 3600_000)
       .map((row) => ({ venueId: row.venue_id, orderNumber: row.number ?? null, state: row.state, amount: row.amount, dueAt: row.due_at,
-        since: row.updated_at, ref: row.id }));
+        since: row.updated_at, ref: row.id,
+        // With bars' own Square accounts, Square keeps Rounds' share with Rounds when a chargeback is lost: the owner repays it.
+        roundsFee: this.payments.platform && row.money ? roundsShare(JSON.parse(row.money).total) : 0 }));
     // The reconciliation report's errors, from the same code as the manager's dashboard.
     const numbers = new Map(this.#db.prepare('SELECT id, number FROM orders').all().map((row) => [row.id, row.number]));
     const reconciliation = venueIds.map((venueId) => {

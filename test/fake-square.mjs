@@ -126,7 +126,7 @@ export function fakeSquare({ refundStatus = 'PENDING', amountChange = true, host
     return mode === 'lose' ? reply(500, { errors: [{ code: 'INTERNAL_SERVER_ERROR' }] }) : answer;
   }
   function visible(payment, merchantId) { return payment && (!sellers || payment.merchant_id === merchantId) ? payment : null; }
-  return { fetchImpl, payments, refunds, faults, requests, oauth, tokens, revoked, setTamper: (fn) => { tamper = fn; },
+  return { fetchImpl, sellers, payments, refunds, faults, requests, oauth, tokens, revoked, setTamper: (fn) => { tamper = fn; },
     failRefresh: (value) => { refreshFails = value; } };
 }
 
