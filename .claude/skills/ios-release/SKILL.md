@@ -1,0 +1,74 @@
+---
+name: ios-release
+description: Build, sign and ship the Rounds iPhone app (Capacitor 9 shell in ios-app/) to TestFlight and the App Store without a Mac, using the GitHub-hosted macOS runner in .github/workflows/ios.yml and an App Store Connect API key. Use for any change under ios-app/, native plugins (Sign in with Apple, haptics), app icons and splash, Info.plist or entitlements, build-number or version bumps, a TestFlight or App Store release, reading why the iPhone build failed, or setting up the same no-Mac pipeline in another Capacitor project.
+---
+
+# Shipping the iPhone app without a Mac
+
+AGENTS.md and the rounds-dev skill still apply: the app is a shell around the hosted site, so money, auth and venue rules live on the server and are tested there. This skill covers only the native part and the release pipeline.
+
+## 0. How the pieces fit
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Shell config | `ios-app/capacitor.config.json` | `server.url` loads the live site; `appendUserAgent` "RoundsApp-iOS"; `errorPath` shows `www/index.html` when offline |
+| Xcode project | `ios-app/ios/App/` | Swift Package Manager (no CocoaPods). Shared scheme `App`. iPhone only, portrait, dark |
+| Native code | `ios-app/ios/App/App/CapacitorView.swift` | `RoundsBridgeViewController.capacitorDidLoad` registers local plugins with `bridge?.registerPluginInstance` |
+| Web side of native calls | `public/app.js` | `nativeApp`, `native(plugin, method, args)` → `window.Capacitor.nativePromise`. The app hides Google sign-in and Apple Pay / Google Pay |
+| Native Sign in with Apple | `src/oauth.mjs` `finishNative`, `src/server.mjs` `/auth/apple/native/start` and `/finish` | client_id and token `aud` are the bundle ID (`APPLE_BUNDLE_ID`, default `com.roundsdrinks.app`); nonce and binder cookie checked |
+| Icons and splash | `ios-app/scripts/make-icons.mjs` | Renders from `public/icon.svg`; icon must have no alpha |
+| App Store Connect checks | `ios-app/scripts/asc.mjs` | `team <bundleId>` prints the Team ID; `app <bundleId>` checks the app record. Errors become `::error` annotations |
+| Cloud Mac build | `.github/workflows/ios.yml` | `macos-26`. Always compiles for the simulator unsigned; with secrets it archives, signs automatically and uploads |
+| Store pages | `public/privacy.html`, `public/support.html` | Required by App Review; `{{SUPPORT_CONTACT}}` filled from `ROUNDS_SUPPORT_EMAIL` |
+
+Signing is Xcode automatic signing with the App Store Connect API key (`-allowProvisioningUpdates -authenticationKey*` on both archive and `-exportArchive`, export `destination upload`). There are no .p12 files, provisioning profiles or fastlane match to manage. Build number = `run_number.run_attempt`.
+
+## 1. Keys and secrets (hard rules)
+
+- The App Store Connect key lives only in GitHub Actions secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`. The user adds them; you never see, print, commit or upload a .p8.
+- The Sign in with Apple key (`APPLE_PRIVATE_KEY` on Render) is a different key. Never print it or the Services ID.
+- In the workflow: key written with `umask 077` under `$RUNNER_TEMP/keys`, removed in an `always()` step; `npm ci --ignore-scripts` so no npm code runs beside the key; secrets reach steps through `env:`, never on a command line or in `echo`.
+- Live payments stay off. The app points at the labelled simulation unless the user changes `server.url` and the server's own gates.
+
+## 2. Change the app
+
+1. Web-side behaviour (screens, flows, what the app hides): edit `public/`, test with `test/browser/ios-app.spec.mjs`, which fakes `window.Capacitor` with `addInitScript` and logs native calls in `sessionStorage`. Deploy the site as usual; the app picks it up with no new build.
+2. Server routes for the app: test first in `node:test` (see the native Apple tests in `test/accounts.test.mjs`), including refusals (wrong audience, wrong nonce, unbound state, web state replayed).
+3. Native Swift, plist, entitlements, Capacitor plugins or `capacitor.config.json`: this needs a new binary. Keep plugin methods small and resolve or reject every call exactly once. A second call while one is in flight is refused ("busy").
+   - Adding a Capacitor plugin: `cd ios-app && npm install @capacitor/<name>@<major matching core>`, then `npx cap sync ios` and commit `package-lock.json` and the SPM changes in `ios/App/CapApp-SPM/Package.swift`.
+   - New permission (camera, location, ...): add its usage string to `Info.plist`, or the upload is rejected.
+   - New capability (push, associated domains): add it to `App.entitlements` and enable it on the App ID in the developer portal. Automatic signing then regenerates the profile.
+4. Icons: `node ios-app/scripts/make-icons.mjs`, then Read the PNG and look at it.
+5. You cannot run Xcode here. The simulator compile in CI is the check for Swift. Read Swift diffs carefully (optionals, main-thread UI, `@objc` names that JS calls).
+
+## 3. Build and release
+
+```bash
+git push -u origin <branch>                     # the workflow runs on pushes touching ios-app/** or the workflow
+bash .claude/skills/ios-release/scripts/ios-build-status.sh HEAD 1800   # wait up to 30 min; prints result and annotations
+```
+
+Exit codes: 0 success, 1 failed, 2 still running, 3 no build for that commit (the push didn't touch `ios-app/`; ask the user to press "Run workflow" in the Actions tab, since dispatch is blocked from here). A macOS runner can queue for many minutes.
+
+- Without secrets a green run only means it compiles.
+- With secrets, a green run ends with the notice "Build N uploaded". Apple then processes it for 10–30 minutes. After that it appears in TestFlight for internal testers, with no review.
+- Marketing version is `MARKETING_VERSION` in `project.pbxproj` (Xcode's "Version"). Raise it for each App Store release; build numbers rise on their own.
+- External TestFlight testers and App Store release need Apple's review. The user submits those in App Store Connect. They need screenshots (6.9" iPhone), the privacy and support URLs (`https://roundsdrinks.onrender.com/privacy`, `/support`), age rating 17+ (alcohol), a demo login for the reviewer, and an export-compliance answer (`ITSAppUsesNonExemptEncryption` is already false).
+
+## 4. When the build fails
+
+Logs can't be read from this session. Annotations can. The workflow posts up to 9 error lines per stage (compile / archive / export). Match the stage first, then the message: [reference/troubleshooting.md](reference/troubleshooting.md).
+
+If the annotations aren't enough, add a narrower `grep` to the "Report errors on the commit" step. Never dump whole logs into annotations, since they can contain paths and team details. Or ask the user to paste the failing step's log from the Actions page.
+
+## 5. Same setup in a new Capacitor project (no Mac)
+
+1. `npm i @capacitor/core @capacitor/ios @capacitor/cli` (same major), `npx cap init <name> <bundle.id>`, `npx cap add ios`. SPM is the default from Capacitor 8.
+2. Share the scheme: commit `ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme`. Without it `xcodebuild -scheme App` fails on a clean runner.
+3. Copy `.github/workflows/ios.yml` and `ios-app/scripts/asc.mjs`; change `BUNDLE_ID`, `PROJECT`, paths.
+4. The repo being public makes the macOS minutes free. A private repo uses paid macOS minutes (10× multiplier). There, consider Codemagic's free tier instead.
+5. The user, in a browser: register the App ID with its capabilities; create the App Store Connect app record; create a Team API key with App Manager access; add the three secrets. Optionally, put the secrets in a GitHub Environment with required reviewers.
+
+## 6. Record
+
+Note native changes, what was verified (CI compile, TestFlight upload, on-device check by the user) and what wasn't, in `docs/PROJECT_STATUS.md` under the iPhone app section. Things only a real device proves: Sign in with Apple's id_token nonce for native codes, camera QR scanning, haptics, safe-area layout, and offline fallback.
