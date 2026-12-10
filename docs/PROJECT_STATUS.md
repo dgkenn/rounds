@@ -2,6 +2,39 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Remaining low/medium security findings (2026-12-10)
+
+From [THREAT_MODEL.md](THREAT_MODEL.md); each fix had a failing test first, then a mutation check (guard broken, test red, restored).
+
+- **7, pickup words (fixed).** Once all 143 single words are held, the next guest gets two different pool words ("Tiger Maple")
+  from a random place among ~20,300 pairs instead of a 503. The app says codes in title case. Test: `rate-limits` (the `todo` test,
+  now strengthened: enough throwaway accounts on several addresses to hold every single word, then three honest guests each get a
+  unique two-word code). **Rule change:** `load-fixes` asserted a 503 after the pool; it now asserts two-word codes there.
+  Mutation: no occupied check with a fixed start → red. Screenshot of a two-word pickup at 390 and 1280 px: no overflow.
+- **13, headers (fixed).** Hosted cookie is `__Host-rounds_account`; a browser still sending `rounds_account` stays signed in, is
+  moved to the new name for the time its sign-in has left, and the old cookie is cleared (remove the fallback 30 days after deploy).
+  `Permissions-Policy`: camera for this site only, microphone, location and other devices off (no Chromium console warning). Local
+  http keeps `rounds_account`. Mutations: legacy cookie preferred over the new one; no fallback → red.
+- **14, storage after sign-out (fixed).** Sign-out, account deletion, a signed-out page load and a sign-in ending mid-use empty the
+  IndexedDB workspace; sign-out and deletion also clear `rounds:*` storage keys except the bar. A checkout or refund with an unknown
+  outcome keeps only its pending request and key, so its retry reuses the original operation. Browser tests in `sign-in.spec.mjs`.
+  Mutations: keep the whole basket; skip the signed-out wipe → red. Service worker cache `rounds-shell-v26`.
+- **15, loopback Host (fixed).** With a public host, only that name is answered, except `GET /api/health` with a loopback name
+  from inside the container. Four tests that set `Host` through `fetch()` (which drops it) had been relying on the loophole; they
+  now use `test/hosted-fetch.mjs`. Mutation: no container-health exception → red.
+- **16, forwarded address (configurable, still unverified).** `ROUNDS_PROXY_HOPS` / `ROUNDS_CLIENT_IP_HEADER`, validated at start
+  (README). Render's docs were not reachable from here; the threat model has a two-network check for the owner. Mutation: ignore
+  the hop count → red.
+- **8, shared demo (partly).** At most twelve waiting sample patrons in the demo world. A demo manager can still pause ordering or
+  change settings for everyone until a restart.
+- **17, sign-up enumeration (open, product decision).** While new password accounts work at once, a sign-up then sign-in probe
+  reveals existing emails whatever sign-up answers, so a uniform answer plus a "you already have an account" email would not close
+  it. Closing it means holding new password accounts until their email link is clicked. Left as is.
+- **Tests (Linux cloud container, Node 24.23.0, container Chromium):** `npm test` 291 tests, 291 pass, 0 fail, 0 todo. Browser suite
+  72 of 72 pass.
+- **Not verified:** anything on Render (cookie move-over in a real browser on the hosted site, Render's `X-Forwarded-For`, Render
+  health checks with a path set), Safari/Firefox handling of the policy header.
+
 ## Each bar's own Square account; Rounds' fee split off (2026-12-10)
 
 User decisions: the fee goes to the user's Square account and the rest to the bar; the bar must not pay anything because of Rounds' fee; managers are not shown the fee; the bar keeps Square's normal online card rate on its own share. Design: `docs/superpowers/specs/2026-12-10-square-connect-fee-split-design.md`.
@@ -115,7 +148,7 @@ Fixes for bottlenecks 1–4 in [LOAD_TEST.md](LOAD_TEST.md#after-the-fixes-for-b
 - **Menu** answers with an ETag and 304; the app sends `If-None-Match` and reuses its copy. Staff-only settings still go only to
   staff who may act. Friday menu traffic: 279 MB → 16 MB.
 - **Pickup words** 40 → 143 (original forty first). The `todo` tests for security findings 7 and 8 now pass, but neither finding is
-  closed: enough accounts or demo patrons can still take every word. Left as `todo`.
+  closed: enough accounts or demo patrons can still take every word. Left as `todo` (since fixed: see "Remaining low/medium security findings" above).
 - Service worker cache `rounds-shell-v22`.
 - **Tests:** `test/load-fixes.test.mjs` (8: staff list contents and window, batched lines equal `getOrder`, history paging and
   roles, outbox slice, menu ETag/304 per audience, demo history route, word pool, 143 rounds open at once then 503);

@@ -28,7 +28,7 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 | 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | browser sign-in spec, **fixed** 2026-12-10 |
 | 15 | Low | The hosted server also answers loopback `Host` names | rate-limits, **fixed** 2026-12-10 |
 | 16 | Low / verify | `X-Forwarded-For` last-hop rule is assumed, not verified on Render | rate-limits; rule **configurable** 2026-12-10, Render behaviour **still unverified** |
-| 17 | Low | Sign-up reveals which emails have accounts | review only |
+| 17 | Low | Sign-up reveals which emails have accounts | review only, **open**: needs a product decision (see below) |
 | 18–22 | Info | See "Informational" below | review only |
 
 ### 1. High: "Add to staff by email" trusts an email nobody verified
@@ -216,6 +216,13 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 
 - `POST /api/signup` answers `EMAIL_TAKEN` (`src/identity.mjs:87`); sign-in itself does not leak (decoy hash, one message). Limited by
   thirty sign-ups an hour per address. Acceptable for now; email verification (plan item 5) can make sign-up answer the same either way.
+- **Not fixed (2026-12-10), needs a product decision.** Sign-up signs a new guest straight in so they can order at the bar, and
+  `test/email-accounts.test.mjs` relies on that. While a new account works at once, sign-up cannot hide which emails exist, whatever it
+  answers: an attacker signs up with an email and a random password, then signs in with that pair; it works exactly when the email
+  was new. Answering the same way (and emailing the existing owner "you already have an account") only helps if a new account
+  cannot be used until its email link is clicked. That would make a guest at the bar open their email before their first order.
+  Options for the owner: keep it (Low; same limits as now), or hold new password accounts until confirmed (Google and Apple
+  sign-in stay instant). Until then the 409 `EMAIL_TAKEN` answer stays, since a uniform answer alone would not close it.
 
 ### Informational
 
