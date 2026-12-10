@@ -1,0 +1,252 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createECDH, randomUUID } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { hashPassword } from '../src/accounts.mjs';
+import { createApplication } from '../src/server.mjs';
+import { RoundsService } from '../src/domain.mjs';
+
+// Rate limits and abuse budgets (docs/THREAT_MODEL.md). Tests marked { todo: 'security finding N' } record a gap; the number
+// matches the threat model. Hosted requests go through node:http so they can carry the public Host and X-Forwarded-For,
+// the way Render's proxy delivers them. Nothing here leaves the loopback interface.
+
+const owner = { username: 'owner-test', password: 'correct horse 42' };
+const guestPassword = 'guest password 9';
+const publicHost = 'rounds.test';
+const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
+
+async function start(t, options = {}) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-limits-'));
+  const app = await createApplication({ dataDir, workerInterval: 0, owner: { username: owner.username, passwordHash: await hashPassword(owner.password) }, ...options });
+  const url = await app.listen(0);
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  // from: the client address the proxy reports (X-Forwarded-For); only used when the app runs with a public host.
+  function call(path, { body, cookie, token, from, method } = {}) {
+    const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}), ...(token ? { 'X-Rounds-Session': token } : {}),
+      ...(options.publicHost ? { Host: publicHost, 'X-Forwarded-For': from ?? '192.0.2.1' } : {}) };
+    return new Promise((accept, reject) => {
+      const request = httpRequest(url + path, { method: method ?? (body === undefined ? 'GET' : 'POST'), headers }, (response) => {
+        let text = '';
+        response.on('data', (chunk) => { text += chunk; });
+        response.on('end', () => {
+          let parsed = text;
+          try { parsed = JSON.parse(text); } catch { /* SVG, redirect or empty */ }
+          accept({ status: response.statusCode, headers: response.headers, body: parsed });
+        });
+      });
+      request.on('error', reject);
+      request.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+  }
+  const cookieOf = (result) => [].concat(result.headers['set-cookie'] ?? []).find((value) => value.startsWith('rounds_account='))?.split(';')[0];
+  const signUp = async (email, from) => {
+    const result = await call('/api/signup', { body: { email, password: guestPassword, name: 'Guest', adult: true }, from });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return cookieOf(result);
+  };
+  const login = (username, password, from) => call('/api/login', { body: { username, password }, from });
+  const session = async (cookie, role, from) => {
+    const result = await call('/api/session', { cookie, body: { role }, from });
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    return { cookie, token: result.body.data.token, from };
+  };
+  return { app, call, cookieOf, signUp, login, session };
+}
+
+test('sign-in: ten wrong passwords lock that account only; other accounts on the same address still sign in', async (t) => {
+  const { login, signUp } = await start(t);
+  await signUp('victim@example.com');
+  await signUp('neighbour@example.com');
+  for (let attempt = 0; attempt < 10; attempt += 1) assert.equal((await login('victim@example.com', 'wrong password')).status, 401);
+  const locked = await login('victim@example.com', guestPassword);
+  assert.equal(locked.status, 429);
+  assert.equal(locked.body.error.code, 'SIGN_IN_LOCKED');
+  assert.equal(locked.headers['retry-after'], '900');
+  assert.equal((await login('neighbour@example.com', guestPassword)).status, 200);
+});
+
+test('sign-in (hosted): twenty wrong passwords lock the client address the proxy reports, not everyone behind the proxy', async (t) => {
+  const { login, signUp } = await start(t, { publicHost });
+  await signUp('guest@example.com', '198.51.100.7');
+  for (let attempt = 0; attempt < 20; attempt += 1) assert.equal((await login(`nobody${attempt}@example.com`, 'wrong password', '203.0.113.9')).status, 401);
+  assert.equal((await login('guest@example.com', guestPassword, '203.0.113.9')).status, 429);
+  assert.equal((await login('guest@example.com', guestPassword, '198.51.100.7')).status, 200);
+  // The proxy appends the real client address; a forged first entry does not change which address is counted.
+  assert.equal((await login('guest@example.com', guestPassword, '198.51.100.7, 203.0.113.9')).status, 429);
+});
+
+test('account-page password checks share the sign-in lockout', async (t) => {
+  const { call, signUp } = await start(t);
+  const cookie = await signUp('settings@example.com');
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    assert.equal((await call('/api/account/password', { cookie, body: { current: 'wrong password', next: 'new password 1' } })).status, 403);
+  }
+  assert.equal((await call('/api/account/password', { cookie, body: { current: guestPassword, next: 'new password 1' } })).status, 429);
+});
+
+// Finding 4: a successful sign-in clears the address count, so an attacker who owns one account can reset it at will and
+// spray guesses across every account from one address, held back only by the per-account limit.
+test('signing in to an account you own does not reset the lock on your address', { todo: 'security finding 4' }, async (t) => {
+  const { login, signUp } = await start(t);
+  await signUp('attacker@example.com');
+  const statuses = [];
+  for (let round = 0; round < 3; round += 1) {
+    for (let attempt = 0; attempt < 19; attempt += 1) statuses.push((await login(`target${round}-${attempt}@example.com`, 'guess guess')).status);
+    await login('attacker@example.com', guestPassword);
+  }
+  assert.ok(statuses.includes(429), `57 wrong passwords from one address were all answered: ${[...new Set(statuses)]}`);
+});
+
+// Finding 5: the per-account lock counts failures from anywhere, so anyone who knows the owner's username (or a staff
+// member's email) can keep them signed out with ten requests every fifteen minutes.
+test('wrong passwords from a stranger do not lock the owner out of their own device', { todo: 'security finding 5' }, async (t) => {
+  const { login } = await start(t, { publicHost });
+  for (let attempt = 0; attempt < 10; attempt += 1) assert.equal((await login(owner.username, 'wrong password', '203.0.113.9')).status, 401);
+  assert.equal((await login(owner.username, owner.password, '198.51.100.7')).status, 200);
+});
+
+test('each working session has its own request budget, QR codes count against it, and session-less reads are not counted', async (t) => {
+  const { call, signUp, session } = await start(t, { rateLimit: 6 });
+  const ada = await session(await signUp('ada@example.com'), 'customer');
+  const bo = await session(await signUp('bo@example.com'), 'customer');
+  const placed = await call('/api/orders', { ...ada, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Ada', tipBps: 0, idempotencyKey: randomUUID() } });
+  assert.equal(placed.status, 201, JSON.stringify(placed.body));
+  for (let hit = 0; hit < 5; hit += 1) assert.notEqual((await call(`/api/orders/${placed.body.data.id}/qr`, ada)).status, 429);
+  const limited = await call(`/api/orders/${placed.body.data.id}/qr`, ada);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers['retry-after'], '60');
+  assert.equal((await call('/api/orders', bo)).status, 200);
+  for (let hit = 0; hit < 10; hit += 1) assert.equal((await call('/api/bars')).status, 200);
+});
+
+test('demo sessions, sign-ups and session creation are counted per address and purpose', async (t) => {
+  const { call } = await start(t, { rateLimit: 3, demo: true });
+  for (let hit = 0; hit < 3; hit += 1) assert.equal((await call('/api/demo/session', { body: { role: 'customer' } })).status, 201);
+  const limited = await call('/api/demo/session', { body: { role: 'customer' } });
+  assert.equal(limited.status, 429);
+  // Sign-in has its own bucket, so junk writes elsewhere cannot stop people signing in.
+  assert.equal((await call('/api/login', { body: { username: owner.username, password: owner.password } })).status, 200);
+});
+
+test('sign-up: thirty new accounts an hour from one address', async (t) => {
+  const { call } = await start(t);
+  const made = await Promise.all(Array.from({ length: 30 }, (_, index) => call('/api/signup', { body: { email: `new${index}@example.com`, password: guestPassword, name: 'New', adult: true } })));
+  assert.ok(made.every((result) => result.status === 200));
+  const refused = await call('/api/signup', { body: { email: 'one-more@example.com', password: guestPassword, name: 'New', adult: true } });
+  assert.equal(refused.status, 429);
+  assert.equal(refused.body.error.code, 'SIGN_UP_LOCKED');
+  assert.equal(refused.headers['retry-after'], '3600');
+});
+
+// Finding 2: on the hosted server every client reaches the app through the proxy, so req.socket.remoteAddress is the proxy's
+// address. Session-less writes (sign-in, sign-up, opening a role session, demo sessions) are bucketed by it, so one client
+// spending the per-minute budget makes everyone else get 429 for the rest of the minute.
+test('hosted: one client cannot spend everyone’s budget for opening a session', { todo: 'security finding 2' }, async (t) => {
+  const { call, signUp } = await start(t, { publicHost, rateLimit: 5 });
+  const victim = await signUp('victim@example.com', '198.51.100.7');
+  for (let hit = 0; hit < 6; hit += 1) await call('/api/session', { body: { role: 'customer' }, from: '203.0.113.9' });
+  const result = await call('/api/session', { cookie: victim, body: { role: 'customer' }, from: '198.51.100.7' });
+  assert.equal(result.status, 201, `victim got ${result.status} ${JSON.stringify(result.body)}`);
+});
+
+// Finding 6: nothing limits how many payment authorizations one account (or one address) starts. Place-and-cancel loops, or
+// fresh sessions, give a card tester as many attempts as the per-session request budget allows: 600 a minute per session.
+test('one account cannot start an unlimited number of payment authorizations', { todo: 'security finding 6' }, async (t) => {
+  const { call, signUp, session } = await start(t);
+  const cookie = await signUp('tester@example.com');
+  const statuses = [];
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const guest = await session(cookie, 'customer');
+    const placed = await call('/api/orders', { ...guest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Card Tester', tipBps: 0, idempotencyKey: randomUUID() } });
+    statuses.push(placed.status);
+    if (placed.status === 201) await call(`/api/orders/${placed.body.data.id}/cancel`, { ...guest, body: { version: placed.body.data.version } });
+  }
+  assert.ok(statuses.includes(429), `30 authorizations in a row were all started: ${[...new Set(statuses)]}`);
+});
+
+test('a guest holds at most three waiting rounds and one open tab', async (t) => {
+  const { call, signUp, session } = await start(t);
+  const ownerCookie = (await call('/api/login', { body: { username: owner.username, password: owner.password } })).headers['set-cookie'][0].split(';')[0];
+  const manager = await session(ownerCookie, 'manager');
+  assert.equal((await call('/api/config', { ...manager, body: { tabCloseHour: farLastCall() } })).status, 200);
+  const guest = await session(await signUp('busy@example.com'), 'customer');
+  const order = () => call('/api/orders', { ...guest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Busy', tipBps: 0, idempotencyKey: randomUUID() } });
+  for (let round = 0; round < 3; round += 1) assert.equal((await order()).status, 201);
+  const fourth = await order();
+  assert.equal(fourth.status, 409);
+  assert.equal(fourth.body.error.code, 'too_many_waiting_orders');
+  const tab = () => call('/api/tabs', { ...guest, body: { firstName: 'Busy', lastName: 'Guest', idempotencyKey: randomUUID() } });
+  assert.equal((await tab()).status, 201);
+  const second = await tab();
+  assert.equal(second.status, 409);
+  assert.equal(second.body.error.code, 'tab_already_open');
+});
+
+// Finding 7: pickup words are shared by every open round and tab at a venue (40 of them), and each guest may hold three
+// rounds and a tab. Ten throwaway accounts (sign-up allows thirty an hour per address) take every word, and every other
+// guest is refused with 503 for the 30-minute authorization window, again and again.
+test('a handful of throwaway accounts cannot use up the venue’s pickup words', { todo: 'security finding 7' }, async (t) => {
+  const { call, signUp, session } = await start(t);
+  const ownerCookie = (await call('/api/login', { body: { username: owner.username, password: owner.password } })).headers['set-cookie'][0].split(';')[0];
+  const manager = await session(ownerCookie, 'manager');
+  assert.equal((await call('/api/config', { ...manager, body: { tabCloseHour: farLastCall() } })).status, 200);
+  for (let account = 0; account < 10; account += 1) {
+    const guest = await session(await signUp(`squatter${account}@example.com`), 'customer');
+    for (let round = 0; round < 3; round += 1) await call('/api/orders', { ...guest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Squatter', tipBps: 0, idempotencyKey: randomUUID() } });
+    await call('/api/tabs', { ...guest, body: { firstName: 'Squat', lastName: 'Ter', idempotencyKey: randomUUID() } });
+  }
+  const honest = await session(await signUp('honest@example.com'), 'customer');
+  const result = await call('/api/orders', { ...honest, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Honest', tipBps: 2000, idempotencyKey: randomUUID() } });
+  assert.equal(result.status, 201, `${result.status} ${JSON.stringify(result.body)}`);
+});
+
+// Finding 8: every demo visitor shares one demo venue. One visitor's demo bartender can conjure sample patrons until every
+// pickup word is taken (or the demo manager pauses ordering), and the demo stops working for everyone else.
+test('one demo visitor cannot break the shared demo for everyone else', { todo: 'security finding 8' }, async (t) => {
+  const { call } = await start(t, { demo: true });
+  const bartender = (await call('/api/demo/session', { body: { role: 'bartender', staffId: 'bartender-a' } })).body.data.token;
+  for (let patron = 0; patron < 45; patron += 1) await call('/api/demo/patron', { token: bartender, body: {} });
+  const visitor = (await call('/api/demo/session', { body: { role: 'customer' } })).body.data.token;
+  const result = await call('/api/orders', { token: visitor, body: { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Visitor', tipBps: 2000, idempotencyKey: randomUUID() } });
+  assert.equal(result.status, 201, `${result.status} ${JSON.stringify(result.body)}`);
+});
+
+// Finding 9: /auth/google/start (and /auth/apple/start) is outside /api/, so no request budget applies, and every call stores
+// a sign-in state row that is only swept when the server restarts.
+test('starting a Google sign-in is rate limited', { todo: 'security finding 9' }, async (t) => {
+  const { call } = await start(t, { rateLimit: 5, oauth: { google: { clientId: 'client-123.apps.googleusercontent.com', clientSecret: 'test-secret' }, apple: null,
+    fetchImpl: async () => { throw new Error('no network in tests'); } } });
+  const statuses = [];
+  for (let hit = 0; hit < 12; hit += 1) statuses.push((await call('/auth/google/start')).status);
+  assert.equal(statuses[0], 303);
+  assert.ok(statuses.includes(429), `12 sign-in starts were all accepted: ${[...new Set(statuses)]}`);
+});
+
+test('push: a guest keeps at most five devices, and only browser push services are accepted', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-limits-push-'));
+  const calls = [];
+  const service = new RoundsService({ dbPath: join(dataDir, 'rounds.sqlite'), providerPath: join(dataDir, 'provider.sqlite'),
+    push: { fetchImpl: async (url) => { calls.push(url); return { status: 201 }; }, subject: 'mailto:security-test@example.com' } });
+  t.after(async () => { service.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const keys = () => {
+    const browser = createECDH('prime256v1');
+    browser.generateKeys();
+    return { p256dh: browser.getPublicKey().toString('base64url'), auth: Buffer.alloc(16, 7).toString('base64url') };
+  };
+  const guest = { id: 'guest-1', role: 'customer', venueId: 'small-victories' };
+  for (let device = 0; device < 8; device += 1) service.subscribePush(guest, { endpoint: `https://fcm.googleapis.com/fcm/send/device-${device}`, keys: keys() });
+  for (const endpoint of ['https://127.0.0.1/x', 'https://metadata.google.internal/x', 'http://fcm.googleapis.com/x', 'https://fcm.googleapis.com.evil.test/x', 'https://[::1]/x']) {
+    assert.throws(() => service.subscribePush(guest, { endpoint, keys: keys() }), (error) => error.code === 'invalid_subscription', endpoint);
+  }
+  assert.throws(() => service.subscribePush({ ...guest, role: 'bartender', id: 'bartender-a' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/staff', keys: keys() }),
+    (error) => error.status === 403);
+  const db = new DatabaseSync(join(dataDir, 'rounds.sqlite'), { readOnly: true });
+  const rows = db.prepare('SELECT endpoint FROM push_subscriptions WHERE customer_id = ?').all('guest-1').map((row) => row.endpoint);
+  db.close();
+  assert.equal(rows.length, 5);
+  assert.deepEqual(calls, []);
+});
