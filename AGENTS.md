@@ -6,7 +6,7 @@ The user supplied `reference/rounds-v4.html` and `reference/master-specification
 - Never release an order until capture is independently confirmed. Unknown outcomes stay visible and blocked. A retry must reuse the original operation and parameters.
 - Enforce venue and customer boundaries on the server. Ownership changes require a version/fencing check. Customer confirmation never charges.
 - Test financial and concurrency invariants before critical workflows. Run actual tests; record limitations. Do not change an assertion just to make a test pass.
-- The first milestone is a local development app using persistent provider simulators. Label it clearly. Live payments and externally reachable demo authentication are disabled.
+- The first milestone is a local development app using persistent provider simulators. Label it clearly. Live payments are disabled. The only no-account access on a hosted server is demo mode (`ROUNDS_DEMO=on`, requested by the user on 2026-12-10). It must stay a separate world: its own databases, wiped at start, simulated payments and Toast, and its own sessions. It must never reach accounts, staff, real orders or Square.
 - No production deployment, real financial action, or integration certification is authorized by the source specification alone.
 - Do not log secrets or card data. No raw card entry is implemented here.
 - Keep experimental Black, food routing, and offline handoff disabled until their contracts are verified.

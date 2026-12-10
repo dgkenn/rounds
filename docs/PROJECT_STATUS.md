@@ -2,6 +2,25 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Demo mode (2026-12-10)
+
+The sign-in screen and the bar picker get a **Try demo mode** button when the server runs with `ROUNDS_DEMO=on`. It skips sign-in and shows Customer, Bartender and Manager tabs at the top, like the local rehearsal. **Exit demo** goes back to sign-in, and a reload stays in the demo.
+
+To keep a public no-account door safe, the demo is a separate world (`src/server.mjs`, `demoWorld`):
+- Its own databases in `data/demo/`, wiped at every start and not backed up by Litestream.
+- Simulated payments and Toast, even when the real site uses the Square sandbox.
+- The local Bartender A, Bartender B and Manager, with their own session store.
+
+A demo token is looked up only in the demo store and served only by the demo service. Account, staff, invite, venue-QR and real-session endpoints answer 403 to it, even with the owner's cookie alongside. The demo staff directory is the pretend one.
+
+Tests:
+- `test/demo.test.mjs` (4): off by default; full guest → bartender → manager flow with no account; demo and real orders never cross; staff and account actions refused; fresh demo data on restart with real accounts kept.
+- `test/browser/demo-mode.spec.mjs` (2).
+
+AGENTS.md was updated, since it used to say externally reachable demo sign-in is disabled.
+
+Re-run with demo mode: `npm test` 190 of 190 pass; browser suite 57 of 57 pass.
+
 ## Neon night redesign (2026-12-10)
 
 People said the old logo and colours (bold white "Rounds" next to a filled amber mug, on near-black) looked like Pornhub's logo. The look is now **Neon night**: a midnight-navy app with a cyan accent, and a neon-sign logo. The logo is a glowing cyan lowercase "rounds" with an animated beer mug placed *before* the word. The mug has golden lager and a white head; it spins, sloshes and spills foam. The sign flickers on at load and the "n" buzzes now and then. All of it is off under reduced motion. Details are in [AESTHETICS_STRATEGY.md](AESTHETICS_STRATEGY.md). The home-screen icon, theme colour, Square card field colours and the service-worker cache (`rounds-shell-v14`) were updated to match.

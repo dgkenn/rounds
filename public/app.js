@@ -41,8 +41,10 @@ const empty = (heading, note, name = 'orders') => `<div class="empty"><span clas
 const chip = (label, type = '') => `<span class="chip${type ? ` chip-${type}` : ''}">${escape(label)}</span>`;
 const prohibited = () => !state.online || !state.revalidated || !state.session || state.sessionExpired || state.busy;
 // Hosted: one saved session per account, venue and role, so a shared device never reuses someone else's. Local: as before.
-const hosted = () => Boolean(state.account?.required);
-const sessionKey = (role = state.role, staff = state.staff) => hosted()
+// Demo mode: every view without an account, in the server's separate simulated demo world. Kept for this tab only.
+const demoStored = () => { try { return sessionStorage.getItem('rounds:demo') === 'on'; } catch { return false; } };
+const hosted = () => Boolean(state.account?.required) && !state.demo;
+const sessionKey = (role = state.role, staff = state.staff) => state.demo ? `demo-session:${role}${role === 'bartender' ? `:${staff}` : ''}` : hosted()
   ? `session:${state.account.userId}:${state.venueId}:${role}` : `session:${role}${role === 'bartender' ? `:${staff}` : ''}`;
 // Roles this account may open at this venue. The server enforces the same rule; this only hides what would be refused.
 function allowedRoles() {
@@ -178,7 +180,7 @@ async function getSession(role, staff) {
     const savedSession = await read(key);
     if (savedSession || !navigator.onLine) return savedSession;
     const body = hosted() ? { role, venueId: state.venueId } : role === 'bartender' ? { role, staffId: staff } : { role };
-    const session = await request('/session', { method: 'POST', body, token: null });
+    const session = await request(state.demo ? '/demo/session' : '/session', { method: 'POST', body, token: null });
     await write(key, session);
     return session;
   }
@@ -273,7 +275,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
   let rerender = forceRender;
   try {
     // Staff send their session so the menu call returns the full venue settings; guests get the public part.
-    const tasks = [request('/menu', { token: actor.role === 'customer' ? null : token }), request('/orders', { token })];
+    const tasks = [request('/menu', { token: actor.role === 'customer' && !state.demo ? null : token }), request('/orders', { token })];
     if (actor.role === 'manager') tasks.push(request('/dashboard', { token }));
     const [catalog, orders, dashboard] = await Promise.all(tasks);
     if (version !== workspaceVersion || state.busy) return;
@@ -388,7 +390,8 @@ function render() {
   const focusAction = focus?.dataset.action;
   const focusValue = focus?.dataset.value;
   const previousPosition = focus instanceof HTMLInputElement && ['text', 'search'].includes(focus.type) ? [focus.selectionStart, focus.selectionEnd] : null;
-  $('#account').innerHTML = state.account?.username && !state.signIn ? `${hosted() ? option(`<span class="account-avatar" aria-hidden="true">${escape(initials(state.account.name))}</span><span class="account-name">${escape(state.account.name)}</span>`, 'open-account', '', { className: `account-button${state.accountPage ? ' current' : ''}`, ariaLabel: `Account settings for ${state.account.name}` }) : ''}${option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' })}` : '';
+  $('#account').innerHTML = state.demo && !state.signIn ? option('Exit demo', 'exit-demo', '', { className: 'btn btn-small btn-quiet' })
+    : state.account?.username && !state.signIn ? `${hosted() ? option(`<span class="account-avatar" aria-hidden="true">${escape(initials(state.account.name))}</span><span class="account-name">${escape(state.account.name)}</span>`, 'open-account', '', { className: `account-button${state.accountPage ? ' current' : ''}`, ariaLabel: `Account settings for ${state.account.name}` }) : ''}${option('Sign out', 'sign-out', '', { className: 'btn btn-small btn-quiet' })}` : '';
   if (state.pickBar) {
     $('#roles').innerHTML = '';
     $('#notices').innerHTML = '';
@@ -457,6 +460,7 @@ function signInScreen() {
     <h1 id="sign-in-title">${signUp ? 'Create your Rounds account' : 'Sign in to Rounds'}</h1>
     ${state.invite ? '<p class="notice sign-in-invite">You have a staff invite. Sign in or create an account to join the team.</p>' : ''}
     <p class="sign-in-note">Simulated payments and POS. No real charges.</p>
+    ${demoButton()}
     ${providers ? `<div class="provider-list">${providers}</div><p class="or-divider"><span>or use email</span></p>` : ''}
     <form id="sign-in-form" class="sign-in-form" novalidate data-mode="${signUp ? 'sign-up' : 'sign-in'}">
       ${fields}
@@ -467,6 +471,12 @@ function signInScreen() {
     ${switcher}
     ${signUp ? '<p class="sign-in-note staff-hint">Work at a bar on Rounds? Create your account here, then ask the owner to add you to the staff.</p>' : ''}
   </section>`;
+}
+
+function demoButton() {
+  if (!state.options?.demo) return '';
+  return `<div class="demo-offer">${option('Try demo mode', 'start-demo', '', { className: 'btn wide demo-button' })}
+    <p class="sign-in-note">No account needed. Switch between the guest, bartender and manager views with the tabs at the top. Demo orders are pretend: no card, no charge.</p></div>`;
 }
 
 // Official-style marks for the sign-in buttons (Google's four-colour G, Apple's apple in the button's text colour).
@@ -485,6 +495,7 @@ function barPicker() {
   return `<section class="bar-picker" aria-labelledby="bar-picker-title">
     <h1 id="bar-picker-title">Where are you drinking?</h1>
     <p class="sign-in-note">Pick your bar to see its menu. Bars on Rounds are at the top.</p>
+    ${demoButton()}
     <div class="field"><label for="bar-search" class="sr-only">Search bars</label><input id="bar-search" type="search" placeholder="Search bars or neighborhoods" autocomplete="off" value="${escape(state.barSearch)}"></div>
     <label class="check-field"><input type="checkbox" id="remember-bar"${state.rememberBar ? ' checked' : ''}><span>Remember this bar on this device</span></label>
     ${open.length ? `<h2 class="bar-group">On Rounds</h2><ul class="bar-list">${open.map(row).join('')}</ul>` : ''}
@@ -531,6 +542,39 @@ async function signIn(form) {
   }
 }
 
+function demoLabels(on) {
+  const pill = document.querySelector('.mode-pill');
+  const foot = document.querySelector('.footer span:last-child');
+  if (on) {
+    if (pill) { pill.lastChild.textContent = 'Demo'; pill.title = 'Demo mode: pretend orders, no account, no real money'; }
+    if (foot) foot.textContent = 'Demo mode: pretend orders and payments. Nothing here is real.';
+  } else if (squareOn()) {
+    if (pill) { pill.lastChild.textContent = 'Sandbox'; pill.title = 'Square sandbox: test cards only, no real money'; }
+    if (foot) foot.textContent = 'Square sandbox: test cards only, no real money. Simulated POS.';
+  } else {
+    if (pill) { pill.lastChild.textContent = 'Simulation'; pill.removeAttribute('title'); }
+    if (foot) foot.textContent = 'Simulated payments and POS. No real charges.';
+  }
+}
+
+function enterDemo() {
+  workspaceVersion += 1;
+  try { sessionStorage.setItem('rounds:demo', 'on'); } catch { /* Lasts until reload. */ }
+  Object.assign(state, { demo: true, signIn: false, pickBar: false, accountPage: false, signInError: '', venueId: 'small-victories', directory: [], staffAdmin: null, inviteLink: null,
+    realPayOptions: state.realPayOptions ?? state.payOptions, payOptions: { provider: 'simulator', methods: ['simulated'] } });
+  demoLabels(true);
+  loadWorkspace();
+}
+
+function exitDemo() {
+  try { sessionStorage.removeItem('rounds:demo'); } catch { /* Nothing stored. */ }
+  workspaceVersion += 1;
+  Object.assign(state, { demo: false, session: null, orders: [], dashboard: null, role: 'customer', payOptions: state.realPayOptions ?? state.payOptions, realPayOptions: null });
+  state.venueId = remembered('venue', null);
+  demoLabels(false);
+  start({ fresh: true });
+}
+
 async function signOut() {
   try { await request('/logout', { method: 'POST', body: {}, token: null }); } catch { /* The cookie expires on its own. */ }
   showSignIn();
@@ -572,10 +616,9 @@ async function acceptInvite() {
   }
 }
 
-async function start({ picked = false } = {}) {
+async function start({ picked = false, fresh = false } = {}) {
   if (!picked) {
-    takeLinks();
-    takeClaimLink();
+    if (!fresh) { takeLinks(); takeClaimLink(); }
     const [options, bars, account, payOptions] = await Promise.all([
       request('/sign-in-options', { token: null }).catch(() => null),
       request('/bars', { token: null }).catch(() => []),
@@ -584,6 +627,8 @@ async function start({ picked = false } = {}) {
     ]);
     state.options = options;
     state.payOptions = payOptions ?? { provider: 'simulator', methods: ['simulated'] };
+    if (demoStored() && options?.demo && !state.invite) return enterDemo();
+    if (!options?.demo) try { sessionStorage.removeItem('rounds:demo'); } catch { /* Nothing stored. */ }
     if (squareOn()) {
       const pill = document.querySelector('.mode-pill');
       if (pill) { pill.lastChild.textContent = 'Sandbox'; pill.title = 'Square sandbox: test cards only, no real money'; }
@@ -630,7 +675,7 @@ function customerWorkspace() {
   ], 'Customer views');
   const bar = state.bars.find(entry => entry.id === state.venueId);
   const place = bar ? `${bar.name}, ${bar.neighborhood}` : 'Small Victories, South Boston';
-  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar"><p class="venue-name">${escape(place)} ${option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p><h1>What are we drinking?</h1></header>`;
+  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar"><p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)} ${state.demo ? '' : option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p><h1>What are we drinking?</h1></header>`;
   return `${header}
     ${links}${ordersSelected ? customerOrders() : `<div class="customer-layout">${menuPanel()}${basketPanel()}</div>`}`;
 }
@@ -2121,6 +2166,8 @@ const actionHandlers = {
     if (done) { dialog.close(); state.accountPage = false; state.account = null; showSignIn(); }
   }),
   'pick-bar': pickBar,
+  'start-demo': enterDemo,
+  'exit-demo': exitDemo,
   'change-bar': () => { state.pickBar = true; state.barSearch = ''; render(); },
   'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
   'copy-invite': async () => {

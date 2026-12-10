@@ -647,3 +647,8 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #1E3460; 
 .checkout-items .qty { color: var(--amber); font-weight: 700; font-variant-numeric: tabular-nums; }
 .checkout-items small { display: block; color: var(--muted); }
 @media (max-width: 760px) { .checkout-grid { grid-template-columns: 1fr; } .checkout-grid > form { position: static; } }
+
+/* Demo mode */
+.demo-offer { display: grid; gap: 6px; margin: 4px 0 14px; }
+.demo-button { border-color: var(--amber); color: var(--text); background: var(--amber-wash); font-weight: 600; box-shadow: 0 0 12px rgba(92, 225, 230, .25); }
+.demo-button:hover { background: #17405C; }

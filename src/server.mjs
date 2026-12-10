@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
@@ -90,7 +90,7 @@ async function formOf(req) {
 // With the owner sign-in on, guests and staff have accounts too (identity.mjs): guests sign up with email, Google or Apple,
 // and staff join through the owner's invite links. oauth: { google, apple } settings (oauth.mjs), plus fetchImpl for tests.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
-  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null } = {}) {
+  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
     throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
@@ -106,6 +106,19 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     ...(identity && { staff: identity }),
     // Square sandbox (test cards only) when its three settings are present; otherwise the labelled simulator.
     ...(square && { payments: () => new SquarePayments({ ...square, journalPath: resolve(dataDir, 'square-journal.sqlite') }) }) });
+  // Demo mode (demo: true, ROUNDS_DEMO=on): anyone can try every view without an account. It is a separate world:
+  // its own databases under data/demo (wiped at each start), simulated payments and Toast, the local Bartender A/B
+  // and Manager, and its own sessions. A demo session is never looked up in the real session store, and a real one
+  // never reaches the demo service, so the demo cannot see or change accounts, staff, real orders or Square.
+  let demoWorld = null;
+  if (demo && identity) {
+    const demoDir = resolve(dataDir, 'demo');
+    await rm(demoDir, { recursive: true, force: true });
+    await mkdir(demoDir, { recursive: true });
+    const demoToast = openToast(demoDir, {});
+    demoWorld = { toast: demoToast, sessions: new SessionStore(resolve(demoDir, 'sessions.sqlite')),
+      service: new RoundsService({ dbPath: resolve(demoDir, 'rounds.sqlite'), providerPath: resolve(demoDir, 'provider.sqlite'), toast: demoToast.adapter, black, bigTip }) };
+  }
   const paymentOptions = square
     ? { provider: 'square_sandbox', label: service.payments.label, applicationId: square.applicationId, locationId: square.locationId,
       sdk: 'https://sandbox.web.squarecdn.com/v1/square.js', methods: ['card', 'apple_pay', 'google_pay'] }
@@ -141,7 +154,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const tick = () => {
     if (busy) return activeTick;
     busy = true;
-    activeTick = Promise.resolve().then(() => service.tick()).catch(() => console.error('Recovery worker failed; persisted work remains queued.')).finally(() => { busy = false; });
+    activeTick = Promise.resolve().then(() => Promise.all([service.tick(), demoWorld?.service.tick()])).catch(() => console.error('Recovery worker failed; persisted work remains queued.')).finally(() => { busy = false; });
     return activeTick;
   };
   const timer = workerInterval > 0 ? setInterval(tick, workerInterval) : null;
@@ -174,7 +187,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         // A real session gets its own bucket; a made-up token falls back to the address. Phones in a bar share one address,
         // so session-less reads (the menu every device polls) are not counted there, or one busy room would lock staff out.
         const token = req.headers['x-rounds-session'];
-        const known = typeof token === 'string' && sessions.get(token) ? token : null;
+        const demoWorking = demoWorld && typeof token === 'string' ? demoWorld.sessions.get(token) : null;
+        const known = typeof token === 'string' && (sessions.get(token) || demoWorking) ? token : null;
         const now = Date.now();
         if (known || req.method !== 'GET') {
           // Session-less writes are split by purpose, so junk requests with made-up tokens cannot stop people signing on.
@@ -194,7 +208,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           return json(200, { data: { ...identity.profile(userId), required: true } });
         };
         if (req.method === 'GET' && path === '/api/sign-in-options') {
-          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), venues } });
+          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), demo: Boolean(demoWorld), venues } });
         }
         if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: paymentOptions });
         // The bar picker, before sign-in: bars on Rounds first, the rest greyed out.
@@ -225,7 +239,23 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           res.setHeader('Set-Cookie', accountCookie('', null));
           return json(200, { data: { username: null, required: Boolean(identity) } });
         }
-        if (identity && !signedIn) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to use Rounds.');
+        // Demo mode: a demo session needs no account, and reaches only the demo world (see demoWorld above).
+        if (demoWorld && req.method === 'POST' && path === '/api/demo/session') {
+          const body = await bodyOf(req);
+          const session = demoWorld.sessions.create(body.role, body.staffId);
+          if (!session) throw fail(400, 'INVALID_ROLE', 'Choose a supported demo role.');
+          return json(201, { data: { ...session, mode: 'demo' } });
+        }
+        if (demoWorking) {
+          if (req.method === 'GET' && path === '/api/menu') {
+            const config = demoWorld.service.config(demoWorking.venueId);
+            return json(200, { data: { items: demoWorld.service.catalog(demoWorking.venueId), config: demoWorking.role === 'customer' ? guestConfig(config) : config, mode: 'demo' } });
+          }
+          if (['/api/account', '/api/session', '/api/invites/accept', '/api/staff', '/api/venue-qr'].includes(path) || path.startsWith('/api/account/') || path.startsWith('/api/staff/') && path !== '/api/staff/directory') {
+            throw fail(403, 'DEMO_ONLY', 'That is not part of the demo. Sign in to use your account.');
+          }
+        }
+        if (identity && !signedIn && !demoWorking) throw fail(401, 'SIGN_IN_REQUIRED', 'Sign in to use Rounds.');
         if (req.method === 'GET' && path === '/api/account') {
           return json(200, { data: identity ? { ...identity.profile(signedIn), required: true } : { username: null, required: false } });
         }
@@ -284,15 +314,16 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const working = sessions.get(req.headers['x-rounds-session']);
         // A hosted session belongs to the account that opened it, and staff roles are re-checked on every request,
         // so signing out, switching accounts or being removed from the staff takes effect at once.
-        const actor = working && (!identity || (working.userId === signedIn && identity.canAct(signedIn, working.role, working.venueId)))
-          ? { id: working.id, role: working.role, venueId: working.venueId } : null;
+        const actor = demoWorking ? { id: demoWorking.id, role: demoWorking.role, venueId: demoWorking.venueId }
+          : working && (!identity || (working.userId === signedIn && identity.canAct(signedIn, working.role, working.venueId)))
+            ? { id: working.id, role: working.role, venueId: working.venueId } : null;
         if (!actor) throw fail(401, 'SESSION_REQUIRED', 'Your session has ended. Reopen this workspace.');
         const requireOwner = () => {
-          if (!identity || signedIn !== ownerId || actor.role !== 'manager') throw fail(403, 'OWNER_REQUIRED', 'Only the owner can manage staff.');
+          if (demoWorking || !identity || signedIn !== ownerId || actor.role !== 'manager') throw fail(403, 'OWNER_REQUIRED', 'Only the owner can manage staff.');
         };
         if (req.method === 'GET' && path === '/api/staff/directory') {
           if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
-          return json(200, { data: identity ? identity.directory(actor.venueId)
+          return json(200, { data: identity && !demoWorking ? identity.directory(actor.venueId)
             : [{ id: 'bartender-a', name: 'Bartender A', role: 'bartender', canOwn: true }, { id: 'bartender-b', name: 'Bartender B', role: 'bartender', canOwn: true },
               { id: 'manager-local', name: 'Manager', role: 'manager', canOwn: false }] });
         }
@@ -319,64 +350,66 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
           return res.end(svg);
         }
-        if (req.method === 'GET' && path === '/api/orders') return json(200, { data: service.listOrders(actor) });
-        if (req.method === 'GET' && path === '/api/dashboard') return json(200, { data: service.dashboard(actor) });
-        if (req.method === 'POST' && path === '/api/orders') return json(201, { data: await service.checkout(actor, await bodyOf(req)) });
-        if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: service.setItemAvailability(actor, await bodyOf(req)) });
-        if (req.method === 'POST' && path === '/api/config') return json(200, { data: service.updateConfig(actor, await bodyOf(req)) });
+        const svc = demoWorking ? demoWorld.service : service;
+        const tst = demoWorking ? demoWorld.toast : toast;
+        if (req.method === 'GET' && path === '/api/orders') return json(200, { data: svc.listOrders(actor) });
+        if (req.method === 'GET' && path === '/api/dashboard') return json(200, { data: svc.dashboard(actor) });
+        if (req.method === 'POST' && path === '/api/orders') return json(201, { data: await svc.checkout(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: svc.setItemAvailability(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/config') return json(200, { data: svc.updateConfig(actor, await bodyOf(req)) });
         if (req.method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
           await bodyOf(req);
           if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
           // The same reconciliation path preserves venue scope and exposes unresolved evidence.
-          return json(200, { data: await service.reconcile(actor) });
+          return json(200, { data: await svc.reconcile(actor) });
         }
         const requireManager = () => { if (actor.role !== 'manager') throw fail(403, 'forbidden', 'Manager access is required.'); };
         if (req.method === 'GET' && path === '/api/bridge/status') {
           requireManager();
-          return json(200, { data: { toastMode: toast.mode, capabilities: capabilityMatrix() } });
+          return json(200, { data: { toastMode: tst.mode, capabilities: capabilityMatrix() } });
         }
-        if (req.method === 'GET' && path === '/api/menu/source') return json(200, { data: service.menuSource(actor) });
-        if (req.method === 'POST' && path === '/api/menu/import') { await bodyOf(req); requireManager(); return json(200, { data: await service.importMenu(actor) }); }
-        if (req.method === 'POST' && path === '/api/menu/enabled') return json(200, { data: service.setItemEnabled(actor, await bodyOf(req)) });
-        if (req.method === 'POST' && path === '/api/menu/prep') return json(200, { data: service.setItemPrepSeconds(actor, await bodyOf(req)) });
+        if (req.method === 'GET' && path === '/api/menu/source') return json(200, { data: svc.menuSource(actor) });
+        if (req.method === 'POST' && path === '/api/menu/import') { await bodyOf(req); requireManager(); return json(200, { data: await svc.importMenu(actor) }); }
+        if (req.method === 'POST' && path === '/api/menu/enabled') return json(200, { data: svc.setItemEnabled(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/menu/prep') return json(200, { data: svc.setItemPrepSeconds(actor, await bodyOf(req)) });
         const publish = /^\/api\/menu\/imports\/([a-zA-Z0-9_-]+)\/publish$/.exec(path);
-        if (req.method === 'POST' && publish) { await bodyOf(req); return json(200, { data: service.publishMenuImport(actor, publish[1]) }); }
+        if (req.method === 'POST' && publish) { await bodyOf(req); return json(200, { data: svc.publishMenuImport(actor, publish[1]) }); }
         if (req.method === 'GET' && path === '/api/closeouts') {
           requireManager();
-          return json(200, { data: { businessDate: businessDate(Date.now(), service.config(actor.venueId)), closeouts: service.listCloseouts(actor) } });
+          return json(200, { data: { businessDate: businessDate(Date.now(), svc.config(actor.venueId)), closeouts: svc.listCloseouts(actor) } });
         }
         const draft = /^\/api\/closeouts\/draft\/(\d{4}-\d{2}-\d{2})$/.exec(path);
-        if (req.method === 'GET' && draft) return json(200, { data: service.closeoutDraft(actor, draft[1]) });
+        if (req.method === 'GET' && draft) return json(200, { data: svc.closeoutDraft(actor, draft[1]) });
         const issue = /^\/api\/closeouts\/(\d{4}-\d{2}-\d{2})\/issue$/.exec(path);
-        if (req.method === 'POST' && issue) { await bodyOf(req); return json(200, { data: service.issueCloseout(actor, issue[1]) }); }
+        if (req.method === 'POST' && issue) { await bodyOf(req); return json(200, { data: svc.issueCloseout(actor, issue[1]) }); }
         const closeout = /^\/api\/closeouts\/([a-zA-Z0-9_-]+)\/(entered|verify|waive)$/.exec(path);
         if (req.method === 'POST' && closeout) {
           const body = await bodyOf(req);
           const [, id, action] = closeout;
-          return json(200, { data: await service[closeoutActions[action]](actor, id, body) });
+          return json(200, { data: await svc[closeoutActions[action]](actor, id, body) });
         }
         if (req.method === 'POST' && path === '/api/simulator/toast/enter') {
           const body = await bodyOf(req);
           requireManager();
           // Simulated Toast only: stands in for the manager ringing the sheet into Toast.
-          if (!toast.simulator) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          if (!tst.simulator) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
           if (!entryMistakes.includes(body.mistake)) throw fail(422, 'invalid_mistake', 'Choose a supported simulated entry.');
-          const { sheet, state: closeoutState } = service.getCloseout(actor, body.closeoutId);
+          const { sheet, state: closeoutState } = svc.getCloseout(actor, body.closeoutId);
           if (['waived', 'verified'].includes(closeoutState)) throw fail(409, 'closeout_closed', 'This close-out is already settled. Nothing was entered.');
           if (closeoutState === 'draft') throw fail(409, 'stale_version', 'A newer revision of this close-out was issued. Nothing was entered.');
-          const roundsPaymentGuid = service.config(actor.venueId).roundsPaymentGuid;
+          const roundsPaymentGuid = svc.config(actor.venueId).roundsPaymentGuid;
           if (!roundsPaymentGuid) throw fail(409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
-          const entered = toast.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
+          const entered = tst.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
             mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
           return json(200, { data: { entered: true, checkGuid: entered.guid } });
         }
         const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);
         if (match) {
           const [, id, action] = match;
-          if (req.method === 'GET' && !action) return json(200, { data: service.getOrder(actor, id) });
+          if (req.method === 'GET' && !action) return json(200, { data: svc.getOrder(actor, id) });
           if (req.method === 'GET' && action === 'qr') {
             if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
-            const order = service.getOrder(actor, id);
+            const order = svc.getOrder(actor, id);
             if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
             // A link to this app, so a bar device's own camera app can open the order. The code is in the fragment: browsers never send it.
             // Full four-module quiet zone and quartile error correction: scans through glare, cracks and a dim screen.
@@ -384,7 +417,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
             return res.end(svg);
           }
-          if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await service[orderActions[action]](actor, id, await bodyOf(req)) });
+          if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await svc[orderActions[action]](actor, id, await bodyOf(req)) });
         }
         throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
       }
@@ -444,7 +477,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       // A browser may hold spare connections that never carry a request; give in-flight requests a second, then drop the rest.
       server.closeIdleConnections();
       setTimeout(() => server.closeAllConnections(), 1000).unref();
-    }); await activeTick; sessions.close(); service.close(); toast.simulator?.close(); },
+    }); await activeTick; sessions.close(); service.close(); toast.simulator?.close();
+      if (demoWorld) { demoWorld.sessions.close(); demoWorld.service.close(); demoWorld.toast.simulator?.close(); } },
   };
 }
 
@@ -462,7 +496,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
     black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null,
     // Demo only: ROUNDS_BIG_TIP=demo flags tips of 25% or more to the guest and the bartender.
-    bigTip: process.env.ROUNDS_BIG_TIP === 'demo' ? { minTipBps: 2500 } : null });
+    bigTip: process.env.ROUNDS_BIG_TIP === 'demo' ? { minTipBps: 2500 } : null,
+    // ROUNDS_DEMO=on adds the "Try the demo" button: every view, no account, in a separate simulated world.
+    demo: process.env.ROUNDS_DEMO === 'on' });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
   console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
   if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);
