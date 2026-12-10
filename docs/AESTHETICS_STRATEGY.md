@@ -4,10 +4,10 @@
 
 ## Neon night (current)
 
-- **Palette:** midnight navy `--wood #0E1630`, panels `#141E3D` / `#1A2649`, hairlines `#22305A` / `#34457A`, text `#EEF2FF`, muted `#A3AECB`, faint `#8C97B8`, accent cyan `#5CE1E6` on ink `#062A2C`, success `#86E39B`. The token names (`--amber`, `--wood`…) are kept so the CSS did not churn; `--amber` now holds the cyan accent.
+- **Palette:** midnight navy `--wood #0E1630`, panels `#141E3D` / `#1A2649`, hairlines `#22305A` / `#34457A`, edges of things you tap `--edge #5D6FA6` (at least 3:1 against every surface), text `#EEF2FF`, muted `#A3AECB`, faint `#8C97B8`, accent cyan `#5CE1E6` on ink `#062A2C`, success `#86E39B`. The token names (`--amber`, `--wood`…) are kept so the CSS did not churn; `--amber` now holds the cyan accent.
 - **Logo:** a neon bar sign. Lowercase "rounds" in Big Shoulders as a cyan tube (layered `text-shadow`), with a beer mug *before* the word: warm white glass tube, golden lager (`#F2B23A`), white head. Never put a solid orange block after a bold white word on black.
 - **Motion:** the sign flickers on at load (two dips in about half a second, a small area, well under three flashes per second) and the "n" buzzes every 11 s. The mug spins every 8 s, sloshes, and foam spills over the rim and drips. Only opacity, transform and a dash offset animate. All of it is off under `prefers-reduced-motion`.
-- **Glow budget:** the sign, primary buttons and the current tab glow. Body text, menus and tickets do not; they stay solid for reading in a dark bar. This deliberately relaxes rule 1 below ("no glow") for the brand only.
+- **Glow budget:** the sign and primary buttons glow. Tabs, badges and notes do not (anti-slop pass, 2026-12-10). Body text, menus and tickets do not; they stay solid for reading in a dark bar. This deliberately relaxes rule 1 below ("no glow") for the brand only.
 - **Unchanged:** order colours on pickup tickets (blue, green, lilac, coral, white, now a cool `#EEF2FF`), the gold big-tipper treatment, and the type scale.
 
 ## The brief

@@ -56,7 +56,7 @@ test('manager imports the Toast menu, closes out with a mistake, corrects it and
   await expect(page.getByLabel('Business date')).not.toHaveValue('');
   await expect(page.getByText('Simulated Toast', { exact: true })).toBeVisible();
   await expect(page.getByText('×1', { exact: true })).toBeVisible();
-  await expect(page.getByText('Refunds — not entered in Toast', { exact: true })).toBeVisible();
+  await expect(page.getByText('Refunds (not entered in Toast)', { exact: true })).toBeVisible();
   await expect(page.getByText(/record in Toast/i)).toHaveCount(0);
   await page.getByRole('button', { name: 'Issue close-out', exact: true }).click();
   await expect(page.getByText('Issued', { exact: true })).toBeVisible();
