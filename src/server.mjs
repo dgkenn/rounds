@@ -171,7 +171,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     await mkdir(demoDir, { recursive: true });
     const demoToast = openToast(demoDir, {});
     demoWorld = { toast: demoToast, sessions: new SessionStore(resolve(demoDir, 'sessions.sqlite')),
-      service: new RoundsService({ dbPath: resolve(demoDir, 'rounds.sqlite'), providerPath: resolve(demoDir, 'provider.sqlite'), toast: demoToast.adapter, black, bigTip }) };
+      // Big-tip recognition is part of the demo (as in the stand-alone demo pages); the real world has it only when asked for.
+      service: new RoundsService({ dbPath: resolve(demoDir, 'rounds.sqlite'), providerPath: resolve(demoDir, 'provider.sqlite'), toast: demoToast.adapter, black,
+        bigTip: bigTip ?? { minTipBps: 2500 } }) };
   }
   // With connected bars each venue pays at its own Square location (not secret: Square's page needs it in the browser).
   const barLocations = () => Object.fromEntries(Object.keys(venues).map((id) => [id, connections.status(id)]).filter(([, status]) => status.connected && status.locationId)

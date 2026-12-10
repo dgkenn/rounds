@@ -19,7 +19,7 @@ Environment overrides: `PORT`, `ROUNDS_DATA_DIR`. `HOST` accepts loopback addres
 
 **Demo mode** (hosted servers with sign-in): start with `ROUNDS_DEMO=on` to put a **Try demo mode** button on the sign-in screen and the bar picker. It opens every view (Customer, Bartender, Manager tabs at the top) without an account. The demo is a separate world in `data/demo/`: its own databases, wiped at each start, with simulated payments and Toast and the pretend Bartender A, Bartender B and Manager. Demo sessions cannot reach accounts, staff, real orders or Square. **Exit demo** returns to sign-in. Tests: `test/demo.test.mjs`, `test/browser/demo-mode.spec.mjs`.
 
-Big-tip recognition is off unless you start with `ROUNDS_BIG_TIP=demo` (PowerShell: `$env:ROUNDS_BIG_TIP='demo'; npm start`). It is on in the stand-alone demo pages.
+Big-tip recognition is off unless you start with `ROUNDS_BIG_TIP=demo` (PowerShell: `$env:ROUNDS_BIG_TIP='demo'; npm start`). It is always on in the stand-alone demo pages and in hosted demo mode (`ROUNDS_DEMO=on`), which is a separate world from real accounts and orders.
 
 ## Try the full flow
 

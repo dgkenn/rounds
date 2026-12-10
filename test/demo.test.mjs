@@ -133,3 +133,27 @@ test('outside demo mode there is no sample-patron route', async (t) => {
   const { call } = await setup(t, { demo: false });
   assert.notEqual((await call('/api/demo/patron', { body: {} })).status, 201);
 });
+
+test('big-tip recognition is on in the demo world only: a 25% demo tip is flagged and listed first; real orders are untouched', async (t) => {
+  const { call, ownerCookie, demoSession } = await setup(t);
+  const order = async (token, cookie, tipBps) => {
+    const item = (await call('/api/menu', { token, cookie })).body.data.items.find((entry) => entry.available && !entry.requiredModifier);
+    const result = await call('/api/orders', { token, cookie, body: { items: [{ itemId: item.id, quantity: 1 }], tipBps, lastName: 'Demo', idempotencyKey: crypto.randomUUID() } });
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    return result.body.data;
+  };
+  const demoGuest = await demoSession('customer');
+  assert.deepEqual((await call('/api/menu', { token: demoGuest })).body.data.config.bigTip, { minTipBps: 2500 });
+  const ordinary = await order(demoGuest, undefined, 2000);
+  const big = await order(await demoSession('customer'), undefined, 2500);
+  const demoBar = await demoSession('bartender', 'bartender-a');
+  const seen = (await call('/api/orders', { token: demoBar })).body.data;
+  assert.deepEqual(seen.map((entry) => [entry.id, entry.bigTip]).sort(), [[big.id, true], [ordinary.id, false]].sort());
+
+  // The real world beside it: no big-tip setting, no flag on a 25% tip.
+  const realGuest = (await call('/api/session', { cookie: ownerCookie, body: { role: 'customer' } })).body.data.token;
+  assert.equal((await call('/api/menu', { cookie: ownerCookie, token: realGuest })).body.data.config.bigTip, null);
+  const real = await order(realGuest, ownerCookie, 2500);
+  const realBar = (await call('/api/session', { cookie: ownerCookie, body: { role: 'bartender' } })).body.data.token;
+  assert.equal((await call('/api/orders', { cookie: ownerCookie, token: realBar })).body.data.find((entry) => entry.id === real.id).bigTip, undefined);
+});

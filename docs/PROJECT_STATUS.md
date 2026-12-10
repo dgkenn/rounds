@@ -36,6 +36,11 @@ From [THREAT_MODEL.md](THREAT_MODEL.md); each fix had a failing test first, then
 - **Not verified:** anything on Render (cookie move-over in a real browser on the hosted site, Render's `X-Forwarded-For`, Render
   health checks with a path set), Safari/Firefox handling of the policy header.
 
+## Big tips in hosted demo mode (2026-12-10, user request)
+
+- Hosted demo mode (`ROUNDS_DEMO=on`) now always has big-tip recognition on (25% or more: "Big tip" chip, top of the bartender's list, marquee lights on the pickup code), like the stand-alone demo pages. The real world is unchanged: off unless `ROUNDS_BIG_TIP=demo`.
+- Test: `test/demo.test.mjs` (the demo guest's settings carry it, a 25% demo order is flagged, a 25% real order is not). It failed before the change and fails with the change removed.
+
 ## Independent review of the Square connect and fee split, and fixes (2026-12-10)
 
 A fresh reviewer agent (no part in writing the code) tried to break the Square connect and fee-split code and found 6 important and 3 minor problems. Fixed, each with a test in `test/square-connect.test.mjs` or `test/ops-alerts.test.mjs` that failed when its fix was undone (mutation-checked, all 8 red):
