@@ -31,6 +31,7 @@ const files = new Map([
   ['/fonts/big-shoulders-display-latin-800-normal.woff2', ['fonts/big-shoulders-display-latin-800-normal.woff2', 'font/woff2']],
   ['/fonts/instrument-sans-latin-400-normal.woff2', ['fonts/instrument-sans-latin-400-normal.woff2', 'font/woff2']],
   ['/fonts/instrument-sans-latin-600-normal.woff2', ['fonts/instrument-sans-latin-600-normal.woff2', 'font/woff2']],
+  ['/fonts/pacifico-latin-400-normal.woff2', ['fonts/pacifico-latin-400-normal.woff2', 'font/woff2']],
 ]);
 // URL action → service method. Only these names reach the order service.
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',

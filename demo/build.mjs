@@ -88,7 +88,7 @@ async function page(role) {
   });
   const script = result.outputFiles[0].text.replace(/<\/(script)/gi, '<\\/$1');
   let css = await readFile(resolve(root, 'public/styles.css'), 'utf8');
-  for (const name of ['big-shoulders-display-latin-800-normal.woff2', 'instrument-sans-latin-400-normal.woff2', 'instrument-sans-latin-600-normal.woff2']) {
+  for (const name of ['big-shoulders-display-latin-800-normal.woff2', 'instrument-sans-latin-400-normal.woff2', 'instrument-sans-latin-600-normal.woff2', 'pacifico-latin-400-normal.woff2']) {
     css = replaceExact(css, 'styles.css', [[`url('/fonts/${name}')`, `url('${await fontData(name)}')`]]);
   }
   const icon = `data:image/svg+xml;base64,${(await readFile(resolve(root, 'public/icon.svg'))).toString('base64')}`;

@@ -2,6 +2,12 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Ring logo (2026-12-10)
+
+The header logo is now option 1b, the ring: a traced pink ring, a mug that drops in and fills with beer bottom to top, foam, and "Rounds" in Pacifico written then lit, with an occasional flicker of the word. The mascot, its spin and its drips are gone. Added Pacifico (`public/fonts/`, SIL OFL), its server route, the service-worker shell entry (cache `rounds-shell-v16`), the stand-alone demo build, and a matching home-screen icon. Reduced motion shows the finished sign.
+
+Re-run: `npm test` 190 of 190 pass; browser suite 57 of 57 pass (Linux cloud container, Node 24.23.0, Chromium through the temporary config).
+
 ## Demo mode (2026-12-10)
 
 The sign-in screen and the bar picker get a **Try demo mode** button when the server runs with `ROUNDS_DEMO=on`. It skips sign-in and shows Customer, Bartender and Manager tabs at the top, like the local rehearsal. **Exit demo** goes back to sign-in, and a reload stays in the demo.
