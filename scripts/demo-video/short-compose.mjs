@@ -42,85 +42,85 @@ const asset = n => R[n];
 const ZS = 1.78;   // push-in: app body text (about 16 CSS px) lands at about 28 px
 
 // A1: WATCH the bar, then READ. The plate freezes once the headline is in: nothing moves while the viewer reads.
-T.plates.push({ name: 'a1', from: 0, to: 5.3, t0: 0, freeze: 2.1 });
+T.plates.push({ name: 'a1', from: 0, to: 5.1, t0: 0, freeze: 2.1 });
 T.plateKeys = [[0, { blur: 0, dim: 1, s: 1 }], [1.5, { blur: 0, dim: 1, s: 1 }], [1.5 + RACK, { blur: 22, dim: .33, s: .96 }]];
-head(['Friday night.', 'Five deep at the bar.'], 1.5, 4.7);
-shot('A1', 'Friday night. Five deep at the bar.', 1.5, 0, 4.7);
+head(['Friday night.', 'Five deep at the bar.'], 1.5, 4.5);
+shot('A1', 'Friday night. Five deep at the bar.', 1.5, 0, 4.5);
 // A2: tighter. WATCH (the waving guest, the swamped bartender), then READ.
-let a = 4.7;
-T.plates.push({ name: 'a2', from: a - .1, to: 10.3, t0: a - .1, freeze: a + 2.2 + RACK });
+let a = 4.5;
+T.plates.push({ name: 'a2', from: a - .1, to: 9.9, t0: a - .1, freeze: a + 2.2 + RACK });
 T.plateKeys.push([a - .1, { blur: 22, dim: .33, s: .96 }], [a + .5, { blur: 0, dim: 1, s: 1 }], [a + 2.2, { blur: 0, dim: 1, s: 1 }], [a + 2.2 + RACK, { blur: 22, dim: .33, s: .96 }]);
-head(['Wave. Shout. Wait.'], a + 2.2, a + 4.9);
-shot('A2', 'Wave. Shout. Wait.', a + 2.2, a, a + 4.9);
+head(['Wave. Shout. Wait.'], a + 2.2, a + 4.7);
+shot('A2', 'Wave. Shout. Wait.', a + 2.2, a, a + 4.7);
 // A3: READ, then the logo writes on (the live header logo: ring, mug fills once and stays full, "Rounds" in neon).
-a = 9.6;
+a = 9.2;
 T.plateKeys.push([a, { blur: 22, dim: .33, s: .96 }], [a + RACK, { blur: 30, dim: 0, s: .94 }]);
-head(['There’s a better way.'], a, a + 2.7);
-T.logos.push({ from: a + 2.7, to: a + 7.0, start: a + 2.7, cx: 960, cy: 520, w: 980, out: a + 6.4 });
-shot('A3', 'There’s a better way.', a, a + 2.7, a + 6.4);
+head(['There’s a better way.'], a, a + 2.5);
+T.logos.push({ from: a + 2.3, to: a + 6.2, start: a + 2.3, cx: 960, cy: 520, w: 980, out: a + 5.6 });
+shot('A3', 'There’s a better way.', a, a + 2.3, a + 5.6);
 // A4: READ.
-a = 16.0;
-head(['Three steps.', 'No app to download.'], a, a + 2.9);
-shot('A4', 'Three steps. No app to download.', a, 0, a + 2.9);
+a = 14.8;
+head(['Three steps.', 'No app to download.'], a, a + 2.7);
+shot('A4', 'Three steps. No app to download.', a, 0, a + 2.7);
 const markFrom = a + .2;
-a = 18.9;
+a = 17.5;
 // A5: READ (1), WATCH the scan at the bar, then the menu opens.
 head(['Scan the QR on the bar.'], a, a + 2.8, { lead: '1' });
 a += .2;
-T.plates.push({ name: 'a5', from: a - .2, to: a + 5.4, t0: a + 2.6, hold: true });
+T.plates.push({ name: 'a5', from: a - .2, to: a + 5.0, t0: a + 2.2, hold: true, first: .4 });
 T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, dim: .3, s: .95 }], [a + 2.6, { blur: 22, dim: .3, s: .95 }], [a + 2.6 + RACK, { blur: 0, dim: 1, s: 1 }],
-  [a + 4.8, { blur: 0, dim: 1, s: 1.02 }], [a + 4.8 + RACK, { blur: 22, dim: 0, s: .96 }]);
-{ const w = a + 4.8; const menu = asset('menu');
+  [a + 4.4, { blur: 0, dim: 1, s: 1.02 }], [a + 4.4 + RACK, { blur: 22, dim: 0, s: .96 }]);
+{ const w = a + 4.4; const menu = asset('menu');
   screen('g', w - 1, { src: menu.src });
   key('g', w - .01, { cx: 960, cy: 1700, s: 1.25, fy: 300, blur: 8, dim: 1, o: 0 });
   key('g', w + .8, { cx: 960, cy: 540, s: 1.25, fy: 300, blur: 0, dim: 1, o: 1 });
   spot('g', w, full); spot('g', w + .8, full); spot('g', w + 1.3, rect(menu.heading, 14));
-  T.extras.push({ id: 'disclosure', from: w + .6, to: w + 3.6 });
-  shot('A5', 'Scan the QR on the bar.', a - .2, a + 2.6, w + 3.2); a = w + 3.2; }
+  T.extras.push({ id: 'disclosure', from: w + .4, to: w + 2.9 });
+  shot('A5', 'Scan the QR on the bar.', a - .2, a + 2.6, w + 2.7); a = w + 2.7; }
 // A6: READ (2), WATCH: two drinks, 20% tip, check out, pay. The spotlight follows each tap.
 {
-  head(['Order, tip and pay', 'on your phone.'], a, a + 2.8, { lead: '2' });
+  head(['Order, tip and pay', 'on your phone.'], a, a + 2.7, { lead: '2' });
   key('g', a + RACK, READP);
   spot('g', a + RACK, full);
-  let w = a + 2.8; key('g', w, READP);
+  let w = a + 2.7; key('g', w, READP);
   const tapAt = (name, at, approach = .6) => TAPS.g.push({ t: at, ...asset(name + ':tap'), approach });
   const add1 = asset('add1:tap'), add2 = asset('add2:tap');
   key('g', w + RACK, watchP(ZS, add1.y)); spot('g', w + RACK - .2, full); spot('g', w + RACK + .2, row(add1.y, 70));
   let c = w + RACK + .2;
-  tapAt('add1', c + .6); screen('g', c + .65, { src: asset('add1').src, fade: .12 }); c += 1.5;
+  tapAt('add1', c + .6); screen('g', c + .65, { src: asset('add1').src, fade: .12 }); c += 1.35;
   key('g', c - .3, watchP(ZS, add1.y)); key('g', c + .2, watchP(ZS, add2.y)); spot('g', c - .3, row(add1.y, 70)); spot('g', c + .2, row(add2.y, 70));
-  tapAt('add2', c + .7); screen('g', c + .75, { src: asset('add2').src, fade: .12 }); c += 1.6;
+  tapAt('add2', c + .7); screen('g', c + .75, { src: asset('add2').src, fade: .12 }); c += 1.5;
   // scroll down to the round and its tip row
   spot('g', c - .1, row(add2.y, 70)); spot('g', c + .25, full);
-  screen('g', c, { srcs: asset('toBag').srcs, dur: 1.0 }); key('g', c, watchP(ZS, add2.y)); key('g', c + 1.0, watchP(ZS, asset('tip20:tap').y)); c += 1.0;
+  screen('g', c, { srcs: asset('toBag').srcs, dur: .8 }); key('g', c, watchP(ZS, add2.y)); key('g', c + .8, watchP(ZS, asset('tip20:tap').y)); c += .8;
   const tip = asset('tip20:tap');
   spot('g', c, full); spot('g', c + .4, row(tip.y, 62));
-  tapAt('tip20', c + .9); screen('g', c + .95, { src: asset('tip20').src, fade: .12 }); c += 1.9;
+  tapAt('tip20', c + .85); screen('g', c + .9, { src: asset('tip20').src, fade: .12 }); c += 1.7;
   const co = asset('checkout:tap');
   spot('g', c - .1, row(tip.y, 62)); spot('g', c + .25, full);
   screen('g', c, { srcs: asset('toCheckout').srcs, dur: .7 }); key('g', c, watchP(ZS, tip.y)); key('g', c + .7, watchP(ZS, co.y)); c += .7;
   screen('g', c, { src: asset('atCheckout').src });
   spot('g', c, full); spot('g', c + .35, row(co.y, 60));
-  tapAt('checkout', c + .8); screen('g', c + .9, { src: asset('checkoutTop').src, fade: .2 }); c += 1.6;
   const pay = asset('pay:tap');
-  spot('g', c - .2, row(co.y, 60)); spot('g', c + .1, full);
-  screen('g', c, { srcs: asset('toPay').srcs, dur: .7 }); key('g', c, watchP(ZS, co.y)); key('g', c + .7, watchP(ZS, pay.y)); c += .7;
+  tapAt('checkout', c + .8); screen('g', c + .9, { src: asset('checkoutTop').src, fade: .2 }); c += 1.3;
+  spot('g', c - .3, row(co.y, 60)); spot('g', c, full);
+  screen('g', c, { srcs: asset('toPay').srcs, dur: .6 }); key('g', c - .3, watchP(ZS, co.y)); key('g', c + .6, watchP(ZS, pay.y)); c += .6;
   screen('g', c, { src: asset('atPay').src });
-  spot('g', c, full); spot('g', c + .35, row(pay.y, 60));
-  tapAt('pay', c + .8); screen('g', c + 1.0, { src: asset('ticket').src, fade: .3 }); c += 1.9;
+  spot('g', c, full); spot('g', c + .3, row(pay.y, 60));
+  tapAt('pay', c + .75); screen('g', c + .95, { src: asset('ticket').src, fade: .3 }); c += 1.8;
   spot('g', c - .6, row(pay.y, 60)); spot('g', c - .2, full);
   key('g', c - .6, watchP(ZS, pay.y)); key('g', c, watchP(1.3, 420));
   shot('A6', 'Order, tip and pay on your phone.', a, w, c); a = c;
 }
 // A7: READ (3), WATCH: Maya's pickup code; the bar phone scans it; "QR matched this order".
 {
-  head(['Show your code.', 'Grab your drinks.'], a, a + 2.8, { lead: '3' });
+  head(['Show your code.', 'Grab your drinks.'], a, a + 2.7, { lead: '3' });
   key('g', a + RACK, READP);
-  const w = a + 2.8, tk = asset('ticket');
+  const w = a + 2.7, tk = asset('ticket');
   const focusY = (tk.qr.y + tk.name.y + tk.name.h + 40) / 2;
   key('g', w, READP); key('g', w + RACK, watchP(1.38, focusY));
   spot('g', w, full); spot('g', w + RACK, rect({ x: tk.hero.x, y: tk.qr.y - 30, w: tk.hero.w, h: tk.name.y + tk.name.h + 44 - tk.qr.y + 30 }, 0));
-  let c = w + RACK + 1.7;
+  let c = w + RACK + 1.35;
   // Two phones: Maya's steps back (blurred), the bar phone comes in and acts.
   key('g', c, watchP(1.38, focusY)); key('g', c + .7, { cx: 470, cy: 560, s: .92, fy: 422, blur: 14, dim: .4, o: 1 });
   spot('g', c, rect({ x: tk.hero.x, y: tk.qr.y - 30, w: tk.hero.w, h: tk.name.y + tk.name.h + 44 - tk.qr.y + 30 }, 0)); spot('g', c + .4, full);
@@ -130,29 +130,29 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   spot('b', c, full); spot('b', c + .5, row(scan.y, 120));
   c += .7;
   TAPS.b.push({ t: c + .7, ...scan, approach: .55 });
-  screen('b', c + .8, { srcs: asset('scanning').srcs, dur: 1.4, fade: .15 });
+  screen('b', c + .8, { srcs: asset('scanning').srcs, dur: 1.1, fade: .15 });
   key('b', c + .7, watchP(1.5, scan.y, 1190)); key('b', c + 1.2, watchP(1.5, cam.y + cam.h / 2, 1190));
   spot('b', c + .75, row(scan.y, 120)); spot('b', c + 1.1, rect(cam, 10));
-  c += 2.2;
+  c += 1.9;
   screen('b', c, { src: m.src, fade: .25 });
-  key('b', c, watchP(1.5, cam.y + cam.h / 2, 1190)); key('b', c + .5, watchP(1.6, m.line.y + 120, 1190));
+  key('b', c, watchP(1.5, cam.y + cam.h / 2, 1190)); key('b', c + .5, watchP(1.95, m.line.y + 120, 1190));
   spot('b', c, rect(cam, 10)); spot('b', c + .5, rect({ x: m.line.x, y: m.line.y, w: m.line.w, h: m.line.h + 210 }, 10));
-  c += 2.6;
+  c += 2.25;
   shot('A7', 'Show your code. Grab your drinks.', a, w, c); a = c;
   // A8: READ (amber). The phones leave.
   key('g', a, { cx: 470, cy: 560, s: .92, fy: 422, blur: 14, dim: .4, o: 1 }); key('g', a + RACK, { cx: 470, cy: 560, s: .86, fy: 422, blur: 28, dim: .2, o: 0 });
-  key('b', a, watchP(1.6, m.line.y + 120, 1190)); key('b', a + RACK, { cx: 1190, cy: 560, s: 1.3, fy: m.line.y + 120, blur: 28, dim: .2, o: 0 });
+  key('b', a, watchP(1.95, m.line.y + 120, 1190)); key('b', a + RACK, { cx: 1190, cy: 560, s: 1.3, fy: m.line.y + 120, blur: 28, dim: .2, o: 0 });
   spot('b', a, rect({ x: m.line.x, y: m.line.y, w: m.line.w, h: m.line.h + 210 }, 10)); spot('b', a + RACK, full);
-  head(['Big tips jump the line.'], a, a + 2.7, { color: '#F2B23A' });
-  shot('A8', 'Big tips jump the line.', a, 0, a + 2.7); a += 2.7;
+  head(['Big tips jump the line.'], a, a + 2.6, { color: '#F2B23A' });
+  shot('A8', 'Big tips jump the line.', a, 0, a + 2.6); a += 2.6;
 }
 // A9: READ, WATCH: Dev taps 30%; the big-tip note turns on.
 {
-  head(['Tip 25% or more.'], a, a + 2.7);
+  head(['Tip 25% or more.'], a, a + 2.6);
   const dt = asset('devTip'), db = asset('devBig'), tp = asset('tip30:tap');
   screen('d', a - 1, { src: dt.src });
   key('d', a, { ...READP, o: 0 }); key('d', a + RACK, READP);
-  const w = a + 2.7;
+  const w = a + 2.6;
   key('d', w, READP); key('d', w + RACK, watchP(ZS, tp.y + 60));
   spot('d', w, full); spot('d', w + RACK, rect(db.row, 8));
   let c = w + RACK + .2;
@@ -160,30 +160,30 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   c += 1.4;
   key('d', c, watchP(ZS, tp.y + 60)); key('d', c + .5, watchP(1.9, db.note.y + db.note.h / 2));
   spot('d', c, rect(db.row, 8)); spot('d', c + .5, rect(db.note, 6));
-  c += 2.9;
+  c += 2.5;
   shot('A9', 'Tip 25% or more.', a, w, c); a = c;
   key('d', a, watchP(1.9, db.note.y + db.note.h / 2)); key('d', a + RACK, { ...READP, o: 0 });
   spot('d', a, rect(db.note, 6)); spot('d', a + RACK, full);
 }
 // A10: READ, WATCH: the bar's list; Dev's round lands on top with its "Big tip" chip; then his marquee-lit code.
 {
-  head(['Your round goes first.'], a, a + 2.7);
+  head(['Your round goes first.'], a, a + 2.6);
   const lb = asset('listBefore'), la = asset('listAfter');
   screen('b', a - 1, { src: lb.src });
   key('b', a, { ...READP, o: 0 }); key('b', a + RACK, READP);
-  const w = a + 2.7, top = lb.rows[0].y, two = lb.rows[1].y + lb.rows[1].h - top;
+  const w = a + 2.6, top = lb.rows[0].y, two = lb.rows[1].y + lb.rows[1].h - top;
   const listMid = top + 110;
-  key('b', w, READP); key('b', w + RACK, watchP(1.7, listMid));
+  key('b', w, READP); key('b', w + RACK, watchP(2.0, listMid));
   spot('b', w, full); spot('b', w + RACK, { x: 10, y: top - 6, w: 370, h: two + 12, k: 1 });
-  let c = w + RACK + 1.3;
+  let c = w + RACK + 1.1;
   const dh = la.rows[1].y - la.rows[0].y;
   screen('b', c, { jump: { before: lb.src, after: la.src, y0: top, dh, dur: .8 } });
   spot('b', c, { x: 10, y: top - 6, w: 370, h: two + 12, k: 1 }); spot('b', c + .8, { x: 10, y: top - 6, w: 370, h: la.rows[0].h + 12, k: 1 });
   screen('b', c + .8, { src: la.src });
-  c += 3.0;
+  c += 2.6;
   // Dev's phone: marquee lights.
   const mq = asset('marquee');
-  key('b', c, watchP(1.7, listMid)); key('b', c + .7, { cx: -500, cy: 540, s: 1.5, fy: listMid, blur: 12, dim: .5, o: 1 });
+  key('b', c, watchP(2.0, listMid)); key('b', c + .7, { cx: -500, cy: 540, s: 1.5, fy: listMid, blur: 12, dim: .5, o: 1 });
   spot('b', c, { x: 10, y: top - 6, w: 370, h: la.rows[0].h + 12, k: 1 });
   screen('d', c - .5, { loop: mq.srcs });
   key('d', a + RACK + .01, { cx: 2500, cy: 540, s: 1.22, fy: mq.hero.y + mq.hero.h / 2, blur: 6, dim: 1, o: 0 });
@@ -191,7 +191,7 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   key('d', c, { cx: 2500, cy: 540, s: 1.22, fy: mq.hero.y + mq.hero.h / 2, blur: 6, dim: 1, o: 1 });
   key('d', c + .7, watchP(1.22, mq.hero.y + mq.hero.h / 2 - 10));
   spot('d', c, full); spot('d', c + .7, full); spot('d', c + 1.1, rect(mq.hero, 4));
-  c += .7 + 2.7;
+  c += .7 + 2.4;
   shot('A10', 'Your round goes first.', a, w, c); a = c;
   key('d', a, watchP(1.22, mq.hero.y + mq.hero.h / 2 - 10)); key('d', a + RACK, { cx: 960, cy: 560, s: 1.1, fy: 422, blur: 28, dim: .2, o: 0 });
   spot('d', a, rect(mq.hero, 4));
@@ -199,17 +199,17 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
 // A11 to A13: value cards (READ only).
 const cards = [['A11', 'Guests:', ' skip the wait.', '#5EE6F0'], ['A12', 'Bartenders:', ' bigger tips.', '#F2B23A'], ['A13', 'Bars:', ' more rounds,| every hour.', '#FF7AB8']];
 for (const [id, lab, rest, col] of cards) {
-  head((lab + rest).split('|'), a, a + 2.7, { accent: lab, color: '#F4F6FF', accentColor: col, glow: col, big: true });
-  shot(id, (lab + rest).replace('|', ''), a, 0, a + 2.7); a += 2.7;
+  head((lab + rest).split('|'), a, a + 2.6, { accent: lab, color: '#F4F6FF', accentColor: col, glow: col, big: true });
+  shot(id, (lab + rest).replace('|', ''), a, 0, a + 2.6); a += 2.6;
 }
 const markTo = a;
 T.marks.push({ from: markFrom, to: markTo });
 // A14: end card.
 T.logos.push({ from: a, to: a + 99, start: a + .1, cx: 960, cy: 250, w: 640 });
-head(['Faster service. More rounds.', 'Bigger tips.'], a + 1.3, 1e9, { size: 112, y: 560, accentLast: true });
-T.extras.push({ id: 'url', from: a + 2.6, to: 1e9 }, { id: 'disclosure', from: a + 2.9, to: 1e9 });
-shot('A14', 'Faster service. More rounds. Bigger tips.', a + 1.3, 0, a + 6.4);
-const TOTAL = a + 6.4 + .3;
+head(['Faster service. More rounds.', 'Bigger tips.'], a + 1.0, 1e9, { size: 112, y: 560, accentLast: true });
+T.extras.push({ id: 'url', from: a + 2.2, to: 1e9 }, { id: 'disclosure', from: a + 2.5, to: 1e9 });
+shot('A14', 'Faster service. More rounds. Bigger tips.', a + 1.0, 0, a + 4.8);
+const TOTAL = a + 4.8 + .3;
 Object.assign(T, { P, S, SP, TAPS, TOTAL, RACK, READP });
 for (const s of Object.keys(P)) P[s].sort((x, y) => x[0] - y[0]);
 for (const s of Object.keys(SP)) SP[s].sort((x, y) => x[0] - y[0]);
@@ -334,7 +334,7 @@ function headsAt(t) {
 }
 
 // ---- 3D plates ----
-const plateSrc = (p, t) => { const ft = p.hold && t < p.t0 ? 0 : Math.max(0, Math.min(t, p.freeze ?? 1e9) - p.t0); return 'plates/' + p.name + '/' + String(Math.min(Math.round(ft * 30), p.name === 'a1' ? 149 : p.name === 'a2' ? 137 : 65)).padStart(4, '0') + '.jpg'; };
+const plateSrc = (p, t) => { const ft = (p.first || 0) + (p.hold && t < p.t0 ? 0 : Math.max(0, Math.min(t, p.freeze ?? 1e9) - p.t0)); return 'plates/' + p.name + '/' + String(Math.min(Math.round(ft * 30), p.name === 'a1' ? 149 : p.name === 'a2' ? 137 : 65)).padStart(4, '0') + '.jpg'; };
 const loads = [];
 function setImg(el, src) { if (el.dataset.src !== src) { el.dataset.src = src; el.src = src; loads.push(el.decode().catch(() => {})); } }
 function platesAt(t) {

@@ -227,7 +227,7 @@ function buildHeads() {
 function heads(t) {
   beats.forEach((b, i) => {
     const el = $('h' + i);
-    const outStart = b.kind === 'shot' ? b.watch - RACK : b.end - .45, outEnd = b.kind === 'shot' ? b.watch : b.end;
+    const outStart = b.kind === 'shot' ? b.watch - RACK : b.end - .3, outEnd = b.kind === 'shot' ? b.watch : b.end;
     if (t < b.t || t > outEnd) { el.style.display = 'none'; return; }
     el.style.display = 'flex';
     const k = io(ramp(t, outStart, outEnd));

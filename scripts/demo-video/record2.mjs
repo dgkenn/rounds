@@ -20,8 +20,9 @@ const app = await createApplication({ dataDir: await mkdtemp(join(tmpdir(), 'rou
   bigTip: { minTipBps: 2500 }, owner: { username: 'owner-ad', passwordHash: await hashPassword('ad password 1') } });
 const url = await app.listen(0);
 // The bar phone's camera is Chromium's fake capture device. It plays <dir>/cam.y4m, a clip of the guest's phone held up
-// to it, made from a screenshot of their real pickup ticket. Chromium opens the file each time the camera starts, so the
-// clip is rewritten for each scan. The app's own scanner decodes it, exactly as it would a real camera.
+// to it, made from a screenshot of her real pickup ticket once it exists (Chromium opens the file when the camera starts).
+// The app's own scanner decodes it, exactly as it would a real camera; the recording waits for "QR matched this order",
+// which only a real decode shows (the demo's fallback pick after 1.8 s does not).
 const camClip = dir + '/cam.y4m';
 await rm(camClip, { force: true });
 const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium',
