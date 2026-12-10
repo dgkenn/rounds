@@ -44,7 +44,8 @@ About 27 s of faceless 3D figures, made with Three.js and rendered frame by fram
   - Guests scan the QR code on the bar. A phone inset shows the viewfinder.
   - They order and tip on the phone.
   - Bartenders claim tipped orders, and the tips are counted.
-  - Pickup is scanned from the green screen.
+  - Checkout sends the order straight to the bar; the captions say so.
+  - At the bar, one scan of the pickup QR, or the code word and last name, matches the guest to their order. The caption says it replaces running a card, so it does not read as a second order.
   - Guests order another round.
 - **End card:** the neon sign.
 

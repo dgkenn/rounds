@@ -204,7 +204,7 @@ await focus(bar, 'b', bar.locator('.claim-row').first(), 2.2); hold(3.4);
 
 // The scan: Maya holds up her phone, Sam points the bar phone's camera at it.
 layout('scan', 1.4);
-text('bartender', 'Sam scans her QR.', 'Maya holds up her phone. The bar phone’s camera reads her code and opens that exact order.');
+text('bartender', 'Sam scans her QR.', 'The order is already at the bar. One scan, or her code word and last name, matches Maya to it. It replaces running a card.');
 hold(2.6);
 const scanButton = bar.getByRole('button', { name: 'Scan pickup QR' });
 await bring(bar, 'b', scanButton, .4, .9); hold(.3);

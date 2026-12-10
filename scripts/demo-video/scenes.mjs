@@ -31,12 +31,14 @@ canvas{position:absolute;left:0;top:0}
 #tint{background:radial-gradient(ellipse 75% 75% at 50% 55%,transparent 45%,rgba(160,20,30,.55) 100%);opacity:0}
 #vig{background:radial-gradient(ellipse 85% 85% at 50% 50%,transparent 58%,rgba(0,0,0,.5) 100%)}
 .kick{position:absolute;left:84px;top:66px}
-.cap{position:absolute;left:84px;top:128px;width:1000px}
+.cap{position:absolute;left:84px;top:128px;width:800px}
 .kick{display:inline-flex;align-items:center;gap:10px;font-size:22px;font-weight:600;letter-spacing:.08em;padding:8px 18px;border-radius:999px;border:2px solid currentColor}
 .kick i{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor}
 .old{color:#FF6B6B}.new{color:#5CE1E6}
 .cap h1{margin:0;font-size:64px;line-height:1.04;font-weight:600;letter-spacing:-.025em;color:#F4F6FF;text-shadow:0 4px 30px rgba(0,0,0,.6)}
 .cap h1 .w{display:inline-block;margin-right:.22em}
+.cap .sub{margin:16px 0 0;max-width:640px;font-size:30px;line-height:1.36;font-weight:400;color:#D3DAEE;text-shadow:0 3px 22px rgba(0,0,0,.8)}
+.cap .sub b{color:#FFB547;font-weight:600}
 .chips{position:absolute;right:70px;top:70px;display:grid;gap:16px;justify-items:end}
 .chip{min-width:290px;padding:16px 24px 18px;border-radius:20px;background:rgba(8,12,30,.82);border:1.5px solid #2A3560;box-shadow:0 10px 40px rgba(0,0,0,.45)}
 .chip .l{font-size:18px;font-weight:600;letter-spacing:.08em;color:#8C97B8}
@@ -66,11 +68,14 @@ canvas{position:absolute;left:0;top:0}
 .vf .line{position:absolute;left:-8px;right:-8px;height:4px;background:#7FF6FA;box-shadow:0 0 14px #5CE1E6}
 .vf .ok{position:absolute;left:84px;top:345px;width:80px;height:80px;border-radius:50%;background:#5CE1E6;color:#062A2C;display:grid;place-items:center;font-size:48px;font-weight:600;box-shadow:0 0 26px #5CE1E6}
 .vf .lbl2{position:absolute;left:0;right:0;top:442px;text-align:center;font-size:21px;font-weight:600;color:#5CE1E6}
-.pick{background:#3DDC97;color:#05301E;text-align:center}.pick .t1{margin-top:52px;font-size:18px;font-weight:600}.pick .t2{margin-top:30px;font-size:44px;font-weight:600}
-.pick .scan{position:absolute;inset:26px}.pick .scan .br{position:absolute;width:44px;height:44px;border:6px solid #FFB547}.pick .tl{left:0;top:0;border-right:0;border-bottom:0}.pick .tr{right:0;top:0;border-left:0;border-bottom:0}.pick .bl{left:0;bottom:0;border-right:0;border-top:0}.pick .br2{right:0;bottom:0;border-left:0;border-top:0}
+.pick{background:#3DDC97;color:#05301E;text-align:center}.pick .t1{position:absolute;left:0;right:0;top:34px;font-size:18px;font-weight:600}
+.pick .pq{position:absolute;left:44px;top:72px;width:160px;height:160px;padding:8px;border-radius:10px;background:#fff}.pick .pq img{width:144px;height:144px;display:block}
+.pick .t2{position:absolute;left:0;right:0;top:246px;font-size:46px;line-height:1;font-weight:600}
+.pick .or{position:absolute;left:14px;right:14px;top:350px;padding:10px 6px;border-radius:12px;background:rgba(5,48,30,.12);font-size:18px;line-height:1.35}.pick .or b{font-size:25px}
+.pick .scan{position:absolute;left:30px;top:58px;width:188px;height:188px}.pick .scan .br{position:absolute;width:44px;height:44px;border:6px solid #FFB547}.pick .tl{left:0;top:0;border-right:0;border-bottom:0}.pick .tr{right:0;top:0;border-left:0;border-bottom:0}.pick .bl{left:0;bottom:0;border-right:0;border-top:0}.pick .br2{right:0;bottom:0;border-left:0;border-top:0}
 .pick .scan .line{position:absolute;left:0;right:0;height:5px;background:#FFB547;box-shadow:0 0 16px #FFA826}
 .pick .tag2{position:absolute;left:14px;right:14px;bottom:18px;padding:8px 0;border-radius:12px;background:#05301E;color:#86E39B;font-size:17px;font-weight:600}
-.pick .t3{font-size:200px;line-height:1;font-weight:600}.pick .t4{font-size:36px;font-weight:600}
+.pick .t4{position:absolute;left:0;right:0;top:298px;font-size:32px;font-weight:600}
 .btag{position:absolute;left:0;top:0;padding:8px 16px;border-radius:999px;font-size:26px;font-weight:600;white-space:nowrap;box-shadow:0 8px 24px rgba(0,0,0,.45)}
 .check.small{width:62px;height:62px;margin:-31px 0 0 -31px;font-size:38px}
 #stress{position:absolute;left:0;top:0;width:180px;height:130px;margin:-120px 0 0 -90px;transform-origin:50% 100%}
@@ -464,20 +469,21 @@ const again = [0, 1, 2, 3].map(i => ({ i, t: NEW + 9.5 + i * .3, d: el('bub calm
 const kicks = [['old', 'THE OLD WAY', .2, 9.5], ['new', 'WITH ROUNDS', NEW + .2, END - .2]].map(([cls, k, a, b]) => { const d = document.createElement('span'); d.className = 'kick ' + cls; d.innerHTML = '<i></i>' + k; $('caps').appendChild(d); return { a, b, d }; });
 const caps = [
   [.3, 4.0, 'Five deep at the bar.'], [4.0, 6.3, 'Fumbling with cards.'], [6.3, 9.45, 'Long waits. People walk out.'],
-  [NEW + .3, NEW + 2.55, 'Scan the QR code on the bar.'], [NEW + 2.55, NEW + 3.9, 'Order and tip on the phone.'],
-  [NEW + 3.9, NEW + 6.9, 'Bartenders claim orders. Faster service, bigger tips.'],
-  [NEW + 6.9, NEW + 9.2, 'Scan to pick up. No cards, no tabs.'],
+  [NEW + .3, NEW + 2.55, 'Scan the bar’s QR to open the menu.'],
+  [NEW + 2.55, NEW + 3.9, 'Order and pay. It goes straight to the bar.', 'No waiting to catch the bartender’s eye.'],
+  [NEW + 3.9, NEW + 6.9, 'Every round and tip lands at the bar instantly.', 'Bartenders see the order the moment it is paid.'],
+  [NEW + 6.9, NEW + 9.2, 'At the bar, one scan and it’s yours.', 'Or say the code word and last name. It’s not a second order: it <b>replaces running a card</b>, and makes sure the right person gets the drinks.'],
   [NEW + 9.2, END - .2, 'No crowd at the bar, so guests order another round.'],
-].map(([a, b, h]) => { const d = document.createElement('div'); d.className = 'cap';
-  d.innerHTML = '<h1>' + h.split(' ').map(w => '<span class="w">' + w + '</span>').join('') + '</h1>'; $('caps').appendChild(d); return { a, b, d }; });
+].map(([a, b, h, sub]) => { const d = document.createElement('div'); d.className = 'cap';
+  d.innerHTML = '<h1>' + h.split(' ').map(w => '<span class="w">' + w + '</span>').join('') + '</h1>' + (sub ? '<p class="sub">' + sub + '</p>' : ''); $('caps').appendChild(d); return { a, b, d }; });
 // Phone screen insets: the viewfinder on the bar's QR, then the pickup screen.
 const qrURL = (() => { const c = document.createElement('canvas'); c.width = c.height = 220; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 220, 220); qrDraw(g, 10, 10, 200); return c.toDataURL(); })();
 const insetScan = el('inset', '<div class="sc vf"><div class="lbl">Scan the QR on the bar</div><div class="qr"><img src="' + qrURL + '"><span class="br tl"></span><span class="br tr"></span><span class="br bl"></span><span class="br br2"></span><div class="line"></div></div><div class="ok">✓</div><div class="lbl2">Small Victories · Menu</div></div>');
-const insetPick = el('inset', '<div class="sc pick"><div class="t1">Show this at the bar</div><div class="t2">Green</div><div class="t3">1</div><div class="t4">Anchor</div><div class="scan"><span class="br tl"></span><span class="br tr"></span><span class="br bl"></span><span class="br br2"></span><div class="line"></div></div><div class="tag2">Scanned by Bartender A ✓</div></div>');
+const insetPick = el('inset', '<div class="sc pick"><div class="t1">Show this at the bar</div><div class="pq"><img src="' + qrURL + '"></div><div class="scan"><span class="br tl"></span><span class="br tr"></span><span class="br bl"></span><span class="br br2"></span><div class="line"></div></div><div class="t2">Green 1</div><div class="t4">Anchor</div><div class="or">No phone? Say<br><b>“Anchor, Chen”</b></div><div class="tag2">Matched · Maya’s round ✓</div></div>');
 const beerTags = LINE.map(([name, n, c]) => { const d = el('btag', ''); return { d, name, n, c }; });
 const beerChecks = LINE.map(() => el('check small', '✓'));
-const beerCaps = [[.2, 4.6, 'A rush at the bar? Scan down the line.'], [4.6, BEER_LEN - .35, 'Grab from the cooler. Served in seconds.']].map(([a, b, h]) => {
-  const d = document.createElement('div'); d.className = 'cap'; d.innerHTML = '<h1>' + h.split(' ').map(w => '<span class="w">' + w + '</span>').join('') + '</h1>'; $('caps').appendChild(d); return { a, b, d }; });
+const beerCaps = [[.2, 4.6, 'A rush at the bar? Scan down the line.', 'Everyone already ordered and paid. Each scan pulls up that guest’s round.'], [4.6, BEER_LEN - .35, 'Grab from the cooler. Served in seconds.']].map(([a, b, h, sub]) => {
+  const d = document.createElement('div'); d.className = 'cap'; d.innerHTML = '<h1>' + h.split(' ').map(w => '<span class="w">' + w + '</span>').join('') + '</h1>' + (sub ? '<p class="sub">' + sub + '</p>' : ''); $('caps').appendChild(d); return { a, b, d }; });
 
 // ---------- camera ----------
 const shots = [ // t, position, target
@@ -613,11 +619,11 @@ function renderStory(t) {
   for (const k of tickets) {
     const shown = t > k.a && t < k.claim + .45; k.d.style.display = shown ? '' : 'none';
     const anchor = new THREE.Vector3(k.x, 2.15, -.1);
-    if (shown) { let pt = project(anchor); pt.y = Math.max(pt.y, 300); const s = back(ramp(t, k.a, k.a + .35));
+    if (shown) { let pt = project(anchor); pt.y = Math.max(pt.y, 380); const s = back(ramp(t, k.a, k.a + .35));
       if (t > k.claim) { const f = io(ramp(t, k.claim, k.claim + .4)), hp = project(headTop(k.by())); pt = { x: lerp(pt.x, hp.x, f), y: lerp(pt.y, hp.y, f) }; k.d.style.opacity = 1 - f; k.d.style.transform = 'translate(' + pt.x + 'px,' + pt.y + 'px) translate(-50%,-50%) scale(' + (1 - .5 * f) + ')'; }
       else { k.d.style.opacity = 1; k.d.style.transform = 'translate(' + pt.x + 'px,' + pt.y + 'px) translate(-50%,-50%) scale(' + s + ') rotate(' + (2 * Math.sin(t * 3 + k.x)) + 'deg)'; } }
     const po = win(t, k.claim + .35, k.claim + 1.3, .2); k.pop.style.display = po > 0 ? '' : 'none';
-    if (po > 0) { const hp = project(headTop(k.by())); k.pop.style.opacity = po; k.pop.style.transform = 'translate(' + hp.x + 'px,' + Math.max(330, hp.y - 30 - 60 * outE(ramp(t, k.claim + .35, k.claim + 1.3))) + 'px) translate(-50%,-100%) scale(' + back(ramp(t, k.claim + .35, k.claim + .65)) + ')'; }
+    if (po > 0) { const hp = project(headTop(k.by())); k.pop.style.opacity = po; k.pop.style.transform = 'translate(' + hp.x + 'px,' + Math.max(420, hp.y - 30 - 60 * outE(ramp(t, k.claim + .35, k.claim + 1.3))) + 'px) translate(-50%,-100%) scale(' + back(ramp(t, k.claim + .35, k.claim + .65)) + ')'; }
   }
   { const st = t < 3.95 ? '' : t < 4.6 ? 'PROCESSING…' : t < 7.3 ? 'DECLINED' : t < 7.75 ? 'PROCESSING…' : 'CARD ERROR'; const o = isNew || !st ? 0 : win(t, 3.95, 8.55, .15);
     posAlert.style.display = o > 0 ? '' : 'none'; if (o > 0) { posAlert.textContent = st; posAlert.style.background = st.startsWith('PROC') ? '#22305A' : '#D0142C'; const pt = project(new THREE.Vector3(1.55, 1.25, -2.15));
@@ -629,6 +635,7 @@ function renderStory(t) {
     const vis = t >= c.a && t <= c.b + .25; c.d.style.display = vis ? '' : 'none'; if (!vis) continue;
     const leave = io((t - c.b) / .22); c.d.style.opacity = 1 - leave; c.d.style.transform = 'translateY(' + -14 * leave + 'px)';
     c.d.querySelectorAll('.w').forEach((w, k) => { const p = 1 - Math.pow(1 - clamp((t - c.a - .28 - k * .07) / .6), 5); w.style.opacity = p; w.style.transform = 'translateY(' + 40 * (1 - p) + 'px)'; });
+    const sub = c.d.querySelector('.sub'); if (sub) { const d0 = c.a + .45 + .07 * c.d.querySelectorAll('.w').length; const p = outE(ramp(t, d0, d0 + .4)); sub.style.opacity = p; sub.style.transform = 'translateY(' + 12 * (1 - p) + 'px)'; }
   }
   // Phone insets.
   { const o = win(t, NEW + 1.1, NEW + 2.6, .25); insetScan.style.display = o > 0 ? '' : 'none';
@@ -641,7 +648,7 @@ function renderStory(t) {
     if (o > 0) { const pp = project(handPos(guest.rHand, .1)); insetPick.style.opacity = o;
       insetPick.style.transform = 'translate(' + clamp(pp.x + 60, 40, W - 320) + 'px,' + clamp(pp.y - 300, 215, H - 580) + 'px) scale(' + back(ramp(t, NEW + 7.0, NEW + 7.35)) + ')';
       const sc = insetPick.querySelector('.scan'), so = win(t, NEW + 7.4, NEW + 7.95, .12); sc.style.opacity = so;
-      sc.querySelector('.line').style.top = (240 - 230 * Math.cos(ramp(t, NEW + 7.4, NEW + 7.95) * Math.PI * 2)) + 'px';
+      sc.querySelector('.line').style.top = (92 - 86 * Math.cos(ramp(t, NEW + 7.4, NEW + 7.95) * Math.PI * 2)) + 'px';
       const tg = insetPick.querySelector('.tag2'), tp = back(ramp(t, NEW + 7.95, NEW + 8.2)); tg.style.opacity = clamp(tp); tg.style.transform = 'scale(' + tp + ')'; } }
   // Transition card, end card, fades.
   const mid = win(t, 9.55, NEW - .1, .35); $('mid').style.opacity = mid; $('mid').style.background = 'rgba(4,6,14,' + (.92 * mid) + ')';
@@ -668,12 +675,13 @@ function renderStory(t) {
     const vis = BEER !== null && BEER >= c.a && BEER <= c.b + .25; c.d.style.display = vis ? '' : 'none'; if (!vis) continue;
     const leave = io((BEER - c.b) / .22); c.d.style.opacity = 1 - leave;
     c.d.querySelectorAll('.w').forEach((w, k) => { const p = 1 - Math.pow(1 - clamp((BEER - c.a - .28 - k * .07) / .6), 5); w.style.opacity = p; w.style.transform = 'translateY(' + 40 * (1 - p) + 'px)'; });
+    const sub = c.d.querySelector('.sub'); if (sub) { const p = outE(ramp(BEER, c.a + .7, c.a + 1.2)); sub.style.opacity = p; }
   }
   return true;
 }
 
 // Real time to story time: the new way plays a little slower, holds on each beat, and cuts away to the rush.
-const RATE = .8, EVENTS = [[3.2, 'hold', 1.1], [4.25, 'hold', .8], [6.4, 'hold', .9], [8.2, 'hold', 1.0], [9.2, 'beer', BEER_LEN], [10.45, 'hold', 1.3]];
+const RATE = .8, EVENTS = [[3.2, 'hold', 1.6], [4.25, 'hold', .8], [6.4, 'hold', 1.6], [8.2, 'hold', 3.2], [9.2, 'beer', BEER_LEN], [10.45, 'hold', 1.3]];
 const segs = []; let BEER_R0 = 0;
 { let r = NEW, s = NEW; segs.push({ r0: 0, r1: NEW, s0: 0, s1: NEW });
   for (const [u, kind, d] of EVENTS) { const se = NEW + u; segs.push({ r0: r, r1: r + (se - s) / RATE, s0: s, s1: se }); r += (se - s) / RATE; s = se;
