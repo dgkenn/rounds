@@ -14,11 +14,35 @@ import { SimulatorPayments } from './payments/simulator-provider.mjs';
 const localStaff = Object.freeze({ isBartender: (venueId, id) => id === 'bartender-a' || id === 'bartender-b' });
 // Venues this build serves: id → name. The bar's QR opens the app at one of them (?venue=<id>).
 export const venues = Object.freeze({ 'small-victories': 'Small Victories' });
-const words = `ANCHOR BISON CACTUS DELTA EAGLE FALCON GUITAR HARBOR IGLOO JUNGLE KETTLE LEMON MANGO NEPTUNE ORBIT PIANO QUARTZ ROCKET SUNSET TIGER VELVET WALRUS YACHT ZEBRA BAMBOO COPPER DOLPHIN FOREST HAMMER JASPER KOALA MAPLE OCEAN PEPPER RAVEN SILVER TULIP VICTOR WILLOW YUKON`.split(' ');
+// Pickup words: open rounds and open tabs share them, one word per guest at the bar. Short, said the same way by everyone,
+// and chosen so no two rhyme or start alike when shouted over a bar (no colours: the pickup colour is said with the word).
+// The first forty are the original list, so words already handed out keep meaning the same thing.
+export const pickupWords = Object.freeze(`ANCHOR BISON CACTUS DELTA EAGLE FALCON GUITAR HARBOR IGLOO JUNGLE KETTLE LEMON MANGO NEPTUNE ORBIT PIANO QUARTZ
+  ROCKET SUNSET TIGER VELVET WALRUS YACHT ZEBRA BAMBOO COPPER DOLPHIN FOREST HAMMER JASPER KOALA MAPLE OCEAN PEPPER RAVEN SILVER TULIP
+  VICTOR WILLOW YUKON
+  ACORN ALMOND ALPACA APRICOT ARROW ATLAS BADGER BEACON BISCUIT BLOSSOM BONFIRE BREEZE BUFFALO BUTTON CAMEL CANYON CASTLE CHEETAH
+  CHERRY CHIMNEY CLOVER COBRA COCONUT COMET COYOTE CRYSTAL CUPCAKE DAISY DIAMOND DOMINO DRAGON EMBER FEATHER FIDDLE GALAXY GARDEN
+  GECKO GINGER GIRAFFE HAZEL HELMET HICKORY HORIZON ICICLE ISLAND JAGUAR JAVELIN JIGSAW JUKEBOX JUPITER KAYAK KIWI LADDER LAGOON
+  LANTERN LIZARD LLAMA LOBSTER MEADOW MUFFIN NOODLE NUTMEG OATMEAL OLIVE OSPREY OTTER PANDA PAPRIKA PARROT PELICAN PENGUIN PICKLE
+  PLANET POPCORN PRAIRIE PRETZEL PUMPKIN PYRAMID RABBIT RHINO RIVER SALMON SATURN SCOOTER SNOWMAN TACO TEAPOT THUNDER TOFFEE TORNADO
+  TOUCAN TRACTOR TRUMPET TURTLE UNICORN VANILLA VIOLIN VOLCANO WAFFLE WHISTLE WIZARD YOGURT ZIGZAG`.split(/\s+/));
+const words = pickupWords;
 // Pickup colours, by order number. Every name here needs a matching screen colour in public/styles.css (.c-<name>).
 export const orderColors = ['BLUE', 'GREEN', 'LILAC', 'CORAL', 'WHITE'];
 const colors = orderColors;
 const authorizationWindow = 30 * 60 * 1000;
+// The staff order list and tab list cover the last 18 hours: tonight, whatever time the bar opened.
+const staffListWindow = 18 * 3600 * 1000;
+// Synced POS records the dashboard lists besides every unsynced one: the newest of the night, not every one ever.
+const dashboardSyncedRows = 100;
+// Payment states whose outcome is still open (requested, unknown) or needs a person (a hold the provider would not release).
+const unresolvedPayments = ['authorization', 'capture', 'void', 'refund'].flatMap((kind) => [`'${kind}_requested'`, `'${kind}_outcome_unknown'`])
+  .concat("'void_failed'").join(',');
+// The dashboard's POS queue: every record not yet synced, plus the newest synced ones, in their original (oldest first) order.
+const outboxSlice = (rows) => {
+  const keep = new Set(rows.filter((row) => row.state === 'synced').slice(-dashboardSyncedRows));
+  return rows.filter((row) => row.state !== 'synced' || keep.has(row));
+};
 // One process holds a payment operation while it talks to the provider. Longer than any provider timeout.
 const paymentLeaseMs = 60 * 1000;
 // Demonstration pricing: Rounds takes a flat 99 cents per order from the guest, shown as its own line. The venue pays no per-order fee.
@@ -532,14 +556,14 @@ export class RoundsService {
     return this.#db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY position').all(orderId);
   }
 
-  #view(row, actor) {
+  #view(row, actor, lines = this.#lines(row.id)) {
     const customerToken = actor.role === 'customer' && actor.id === row.customer_id &&
       row.payment_state === 'authorization_confirmed' && Date.now() < row.expires_at;
     // Guests see their own order, not the venue's POS, settlement or provider bookkeeping.
     const staff = actor.role !== 'customer';
     return { id: row.id, venueId: row.venue_id, customerId: row.customer_id, customerName: row.customer_name,
       firstName: row.customer_first_name, lastName: row.customer_last_name,
-      items: this.#lines(row.id).map((line) => ({ id: line.id, itemId: line.item_id, name: line.name,
+      items: lines.map((line) => ({ id: line.id, itemId: line.item_id, name: line.name,
         unitPrice: line.unit_price, quantity: 1, modifier: line.modifier, prepared: Boolean(line.prepared), externalItemId: line.external_item_id })),
       money: JSON.parse(row.money), payment: { state: row.payment_state, refunded: row.refunded, ...(staff && { providerId: row.provider_id }) },
       ownerId: row.owner_id, version: row.version, fulfillment: row.fulfillment,
@@ -559,12 +583,38 @@ export class RoundsService {
       .map((op) => ({ key: op.key, amount: JSON.parse(op.params).amount, state: op.state, businessDate: op.business_date, createdAt: op.created_at }));
   }
 
+  // Guest: every order of their own, newest first. Staff (polled every few seconds by every staff device): what is still
+  // open, any order whose payment is still requested, unknown or failed to release (so it stays in front of staff however
+  // old it is), and everything that changed in the last 18 hours (tonight, as listTabs). Older orders: orderHistory.
   listOrders(actor) {
     requireActor(actor, this.#staff, 'customer', 'bartender', 'manager');
     const rows = actor.role === 'customer'
       ? this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? AND customer_id = ? ORDER BY number DESC').all(actor.venueId, actor.id)
-      : this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? ORDER BY number DESC').all(actor.venueId);
-    return rows.map((row) => this.#view(row, actor));
+      : this.#db.prepare(`SELECT * FROM orders WHERE venue_id = ? AND (closed_at IS NULL OR updated_at >= ?
+          OR payment_state IN (${unresolvedPayments}))
+          ORDER BY number DESC`).all(actor.venueId, Date.now() - staffListWindow);
+    return this.#views(rows, actor);
+  }
+
+  // Managers only: every order of the venue, newest first, a page at a time (refunds of a past night, lookups).
+  // `before` is the number of the oldest order already shown; the answer's `before` asks for the next page, or is null.
+  orderHistory(actor, { before = null, limit = 50 } = {}) {
+    requireActor(actor, this.#staff, 'manager');
+    requireCondition(before === null || (Number.isSafeInteger(before) && before > 0), 422, 'invalid_cursor', 'Choose an order number to page back from.');
+    const size = Math.min(200, Math.max(1, Math.trunc(Number(limit)) || 50));
+    const rows = this.#db.prepare(`SELECT * FROM orders WHERE venue_id = ? AND number < ? ORDER BY number DESC LIMIT ?`)
+      .all(actor.venueId, before ?? Number.MAX_SAFE_INTEGER, size + 1);
+    const page = rows.slice(0, size);
+    return { orders: this.#views(page, actor), before: rows.length > size ? page.at(-1).number : null };
+  }
+
+  // Many orders at once: their lines in one query instead of one per order.
+  #views(rows, actor) {
+    if (!rows.length) return [];
+    const lines = new Map(rows.map((row) => [row.id, []]));
+    for (const line of this.#db.prepare(`SELECT * FROM order_lines WHERE order_id IN (SELECT value FROM json_each(?))
+      ORDER BY order_id, position`).all(JSON.stringify(rows.map((row) => row.id)))) lines.get(line.order_id).push(line);
+    return rows.map((row) => this.#view(row, actor, lines.get(row.id)));
   }
 
   getOrder(actor, id) {
@@ -2489,7 +2539,7 @@ export class RoundsService {
         uncertainPayments: [...operations, ...accounting.tabOperations].filter((op) => ['pending', 'unknown'].includes(op.state)).length +
           orders.filter((order) => order.payment_state === 'void_failed').length,
         ledgerBalance: ledger.reduce((sum, posting) => sum + posting.amount, 0) },
-      outbox: outbox.map((row) => ({ id: row.id, orderId: row.order_id, type: row.type, state: row.state,
+      outbox: outboxSlice(outbox).map((row) => ({ id: row.id, orderId: row.order_id, type: row.type, state: row.state,
         attempts: row.attempts, nextAttemptAt: row.state === 'synced' ? null : row.next_attempt_at,
         lastAttemptAt: row.last_attempt_at, lastError: row.last_error, externalId: row.external_id, createdAt: row.created_at })),
       events: this.#db.prepare('SELECT * FROM events WHERE venue_id = ? ORDER BY id DESC LIMIT 200').all(actor.venueId)

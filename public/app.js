@@ -66,6 +66,8 @@ const state = {
   online: navigator.onLine, revalidated: false,
   session: null, sessionExpired: false, loading: true, busy: false, durable: false,
   menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
+  // Managers: orders older than tonight's list, loaded on request (olderBefore: undefined not asked, null no more, else a page cursor).
+  olderOrders: [], olderBefore: undefined,
   account: null, signIn: false, signInError: '', signInName: '', signUp: false, options: null, invite: null,
   // Email links: authMode 'forgot' or 'reset' swaps the sign-in form; authNotice is a success line on the sign-in screen.
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
@@ -85,19 +87,34 @@ class ApiError extends Error {
   }
 }
 
-async function request(path, { method = 'GET', body, token = state.session?.token, format = 'json' } = {}) {
+// Polled reads that rarely change (the menu) are asked for with the ETag of the copy already here; on 304 that copy is
+// used again instead of downloading it every few seconds. One copy per path and session token.
+const conditionalCopies = new Map();
+async function request(path, { method = 'GET', body, token = state.session?.token, format = 'json', conditional = false } = {}) {
   const headers = { Accept: format === 'blob' ? 'image/svg+xml' : 'application/json' };
   if (token) headers['X-Rounds-Session'] = token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const copyKey = `${path} ${token ?? ''}`;
+  const copy = conditional ? conditionalCopies.get(copyKey) : null;
+  if (copy) headers['If-None-Match'] = copy.tag;
   let response;
   try {
     response = await fetch(`/api${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body), headers, cache: 'no-store', signal: AbortSignal.timeout(8000) });
   } catch {
     throw new ApiError(0, null, 'Connection unavailable. The request outcome could not be confirmed.');
   }
+  if (copy && response.status === 304) return structuredClone(copy.data);
   if (format === 'blob' && response.ok) return response.blob();
   const payload = await response.json().catch(() => null);
   if (!response.ok || !payload || !Object.hasOwn(payload, 'data')) throw new ApiError(response.status, payload?.error);
+  if (conditional) {
+    const tag = response.headers.get('ETag');
+    conditionalCopies.delete(copyKey);
+    if (tag) {
+      if (conditionalCopies.size >= 4) conditionalCopies.delete(conditionalCopies.keys().next().value);
+      conditionalCopies.set(copyKey, { tag, data: structuredClone(payload.data) });
+    }
+  }
   return payload.data;
 }
 
@@ -192,7 +209,7 @@ async function loadWorkspace() {
   state.orders = [];
   state.basket = { ...basketDefault };
   state.dashboard = null;
-  Object.assign(state, { menuSource: null, closeouts: null, closeoutDraft: null, staffAdmin: null, inviteLink: null, directory: role === 'customer' ? [] : state.directory });
+  Object.assign(state, { olderOrders: [], olderBefore: undefined, menuSource: null, closeouts: null, closeoutDraft: null, staffAdmin: null, inviteLink: null, directory: role === 'customer' ? [] : state.directory });
   state.lookup = '';
   state.scanToken = '';
   state.scanOrder = '';
@@ -269,7 +286,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
   let rerender = forceRender;
   try {
     // Staff send their session so the menu call returns the full venue settings; guests get the public part.
-    const tasks = [request('/menu', { token: actor.role === 'customer' && !state.demo ? null : token }), request('/orders', { token }),
+    const tasks = [request('/menu', { token: actor.role === 'customer' && !state.demo ? null : token, conditional: true }), request('/orders', { token }),
       request('/tabs', { token }).catch(() => state.tabs)];
     if (actor.role === 'manager') tasks.push(request('/dashboard', { token }));
     const [catalog, orders, tabs, dashboard] = await Promise.all(tasks);
@@ -323,6 +340,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
       state.pushKey = false;
       request('/push/key', { token }).then(result => { state.pushKey = result.publicKey ?? false; if (state.customerView === 'tab') render(); }).catch(() => { state.pushKey = null; });
     }
+    if (actor.role === 'manager') loadRefundOrders(version);
     loadExtras();
   } catch (error) {
     if (version !== workspaceVersion) return;
@@ -1288,9 +1306,15 @@ function integrationPanel(dashboard) {
     ${reconciliation.length ? `<div class="stack issues">${reconciliation.map(issue => `<div class="issue"><div>${chip(human(issue.severity ?? 'Review'), 'warning')}<strong>${escape(human(issue.code))}</strong></div><p>${escape(issue.message)}</p>${issue.orderId ? `<p class="id-text">${escape(issue.orderId)}</p>` : ''}</div>`).join('')}</div>` : '<p class="fine-print">Settlement remains unverified.</p>'}</div></section>`;
 }
 
+// Tonight's orders come with every refresh; older ones (a refund from a past night) load a page at a time on request.
 function refundPanel() {
-  if (!state.orders.length) return `<section class="panel">${panelHeading('Venue orders')}${empty('No venue orders', 'Orders appear here after customers authorize them.')}</section>`;
-  const orders = [...state.orders].sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
+  const tonight = new Set(state.orders.map(order => order.id));
+  const orders = [...state.orders].sort((a, b) => Number(b.createdAt) - Number(a.createdAt))
+    .concat(state.olderOrders.filter(order => !tonight.has(order.id)));
+  const more = state.olderBefore === null
+    ? '<p class="fine-print">No older orders.</p>'
+    : `<div class="button-row">${option(state.olderBefore === undefined ? 'Show older orders' : 'Show more older orders', 'older-orders', '', { className: 'btn btn-small' })}</div>`;
+  if (!orders.length) return `<section class="panel">${panelHeading('Venue orders')}${empty('No orders tonight', 'Orders appear here after customers authorize them.')}<div class="panel-body">${more}</div></section>`;
   return `<section class="panel">${panelHeading('Venue orders', chip(count(orders.length, 'order')))}<div class="panel-body manager-orders">${orders.map(order => {
     const payment = order.payment.state;
     const refundable = ['capture_confirmed', 'partially_refunded'].includes(payment) && order.money.total > (order.payment.refunded ?? 0);
@@ -1302,7 +1326,41 @@ function refundPanel() {
       pending || refundable ? option(pending ? 'Retry refund' : 'Refund', 'refund', order.id, { className: 'btn btn-small', disabled: prohibited() || !state.durable }) : ''].join('');
     return `<article class="manager-order">${identity(order)}<div class="manager-order-info"><h3>${escape(order.customerName)}, ${escape(say(order.word))}</h3><p>${escape(timestamp(order.createdAt))}, ${escape(staffName(order.ownerId) ?? 'Unassigned')}</p><div class="chip-row">${paymentChip(order)}${chip(human(order.fulfillment))}${issueChip(order)}${chip(`POS ${human(order.pos.state).toLowerCase()}`)}</div></div>
       <div class="manager-order-actions"><strong>${money(order.money.total)}</strong>${order.payment.refunded ? `<p>${money(order.payment.refunded)} refunded</p>` : ''}${actions ? `<div class="button-row">${actions}</div>` : ''}</div></article>`;
-  }).join('')}</div></section>`;
+  }).join('')}${more}</div></section>`;
+}
+
+// Older orders for the manager, newest first, fifty at a time.
+async function loadOlderOrders() {
+  if (state.olderBefore === null || state.session?.actor.role !== 'manager') return;
+  const version = workspaceVersion;
+  try {
+    const page = await request(state.olderBefore === undefined ? '/order-history' : `/order-history/${state.olderBefore}`);
+    if (version !== workspaceVersion) return;
+    state.olderOrders = mergeOrders(state.olderOrders, page.orders);
+    state.olderBefore = page.before;
+    render();
+  } catch (error) {
+    if (version === workspaceVersion) toast(error.message, 'warning');
+  }
+}
+
+// A refund this device started is kept until its answer is known; its order must stay on screen to retry it with the
+// same key, even when the order is older than tonight's list.
+const refundMisses = new Set();
+async function loadRefundOrders(version) {
+  const missing = Object.keys(state.refunds ?? {}).filter(id => !findOrder(id) && !refundMisses.has(id));
+  if (!missing.length) return;
+  const found = (await Promise.all(missing.map(id => request(`/orders/${encodeURIComponent(id)}`)
+    .catch(error => { if (error.status === 404) refundMisses.add(id); return null; })))).filter(Boolean);
+  if (version !== workspaceVersion || !found.length) return;
+  state.olderOrders = mergeOrders(state.olderOrders, found);
+  render();
+}
+
+function mergeOrders(list, additions) {
+  const added = new Map(additions.map(order => [order.id, order]));
+  return [...list.map(order => added.get(order.id) ?? order), ...additions.filter(order => !list.some(entry => entry.id === order.id))]
+    .sort((a, b) => b.number - a.number);
 }
 
 function syncPanel(dashboard) {
@@ -2395,7 +2453,7 @@ async function demoPickGuest() {
   } catch (error) { toast(error.message, 'warning'); }
 }
 
-function findOrder(id) { return state.orders.find(order => order.id === id); }
+function findOrder(id) { return state.orders.find(order => order.id === id) ?? state.olderOrders.find(order => order.id === id); }
 
 function renewSession() {
   if (!navigator.onLine || state.busy) return;
@@ -2772,6 +2830,7 @@ const actionHandlers = {
     if (line) return mutateOrder(order, 'prepare', { version: order.version, itemId, prepared: !line.prepared }, line.prepared ? 'Preparation undone.' : 'Preparation recorded.');
   },
   refund: id => refundReview(findOrder(id)),
+  'older-orders': () => loadOlderOrders(),
   'config-toggle': key => {
     if (['paused', 'rushMode', 'posOffline', 'captureFailure'].includes(key)) return managerAction('config', { [key]: !state.config[key] }, 'Venue settings updated.');
   },

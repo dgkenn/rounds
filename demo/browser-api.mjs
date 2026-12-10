@@ -49,6 +49,8 @@ export function createDemoApi() {
         { id: 'manager-local', name: 'Manager', role: 'manager', canOwn: false }] };
     }
     if (method === 'GET' && path === '/api/orders') return { data: service.listOrders(actor) };
+    const history = /^\/api\/order-history(?:\/(\d{1,15}))?$/.exec(path);
+    if (method === 'GET' && history) return { data: service.orderHistory(actor, { before: history[1] ? Number(history[1]) : null }) };
     if (method === 'GET' && path === '/api/dashboard') return { data: service.dashboard(actor) };
     if (method === 'POST' && path === '/api/orders') return { status: 201, data: await service.checkout(actor, body) };
     if (method === 'POST' && path === '/api/menu/availability') return { data: service.setItemAvailability(actor, body) };

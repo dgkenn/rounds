@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -88,6 +89,12 @@ async function formOf(req) {
     chunks.push(chunk);
   }
   return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+}
+
+// If-None-Match: a list of tags, weak or strong ("W/" is ignored for a GET), or "*".
+function etagMatches(header, tag) {
+  if (typeof header !== 'string') return false;
+  return header.split(',').some((entry) => { const value = entry.trim().replace(/^W\//, ''); return value === '*' || value === tag; });
 }
 
 // owner: { username, passwordHash } turns on sign-in for the whole app. publicHost: the one public host name
@@ -204,6 +211,16 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'${squareCsp.script}; style-src 'self' 'unsafe-inline'${squareCsp.style}; img-src 'self' blob: data:${squareCsp.img}; connect-src 'self'${squareCsp.connect}; font-src 'self'${squareCsp.font}; frame-src ${squareCsp.frame ? squareCsp.frame.trim() : "'none'"}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     res.setHeader('Cache-Control', 'no-store');
     const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
+    // A polled read that rarely changes (the menu): an ETag of the exact body, and 304 with no body when the client has it.
+    // The tag is of what this caller is sent, so a guest's tag never answers for staff (whose settings differ).
+    const tagged = (value) => {
+      const body = JSON.stringify(value);
+      const tag = `"${createHash('sha256').update(body).digest('base64url').slice(0, 27)}"`;
+      res.setHeader('ETag', tag);
+      if (etagMatches(req.headers['if-none-match'], tag)) { res.writeHead(304); return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(body);
+    };
     try {
       const expectedHosts = new Set([`127.0.0.1:${server.address()?.port}`, `localhost:${server.address()?.port}`, `[::1]:${server.address()?.port}`]);
       const isPublic = Boolean(publicHost) && req.headers.host === publicHost;
@@ -354,7 +371,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (demoWorking) {
           if (req.method === 'GET' && path === '/api/menu') {
             const config = demoWorld.service.config(demoWorking.venueId);
-            return json(200, { data: { items: demoWorld.service.catalog(demoWorking.venueId), config: demoWorking.role === 'customer' ? guestConfig(config) : config, mode: 'demo' } });
+            return tagged({ data: { items: demoWorld.service.catalog(demoWorking.venueId), config: demoWorking.role === 'customer' ? guestConfig(config) : config, mode: 'demo' } });
           }
           if (['/api/account', '/api/session', '/api/invites/accept', '/api/staff', '/api/venue-qr'].includes(path) || path.startsWith('/api/account/') || path.startsWith('/api/staff/') && path !== '/api/staff/directory') {
             throw fail(403, 'DEMO_ONLY', 'That is not part of the demo. Sign in to use your account.');
@@ -416,7 +433,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           // Staff settings only for a session its account may still use (security finding 3): a removed bartender reads the guest view.
           const staff = session && ['bartender', 'manager'].includes(session.role)
             && (!identity || (session.userId === signedIn && identity.canAct(signedIn, session.role, session.venueId)));
-          return json(200, { data: { items: service.catalog(venueId), config: staff ? config : guestConfig(config), mode } });
+          return tagged({ data: { items: service.catalog(venueId), config: staff ? config : guestConfig(config), mode } });
         }
         if (req.method === 'POST' && path === '/api/session') {
           const body = await bodyOf(req);
@@ -472,6 +489,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const svc = demoWorking ? demoWorld.service : service;
         const tst = demoWorking ? demoWorld.toast : toast;
         if (req.method === 'GET' && path === '/api/orders') return json(200, { data: svc.listOrders(actor) });
+        // Older orders for managers (refunds of a past night): the polled list above covers tonight only.
+        const history = /^\/api\/order-history(?:\/(\d{1,15}))?$/.exec(path);
+        if (req.method === 'GET' && history) return json(200, { data: svc.orderHistory(actor, { before: history[1] ? Number(history[1]) : null }) });
         if (req.method === 'GET' && path === '/api/dashboard') return json(200, { data: svc.dashboard(actor) });
         if (req.method === 'POST' && path === '/api/orders') return json(201, { data: await svc.checkout(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: svc.setItemAvailability(actor, await bodyOf(req)) });
