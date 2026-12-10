@@ -6,7 +6,8 @@ import QRCode from 'qrcode';
 import { RoundsService, guestConfig, venues } from './domain.mjs';
 import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
-import { Identity, ownerId, rememberSeconds } from './identity.mjs';
+import { Identity, normalEmail, ownerId, rememberSeconds } from './identity.mjs';
+import { createMailer, resetEmail, verificationEmail } from './email.mjs';
 import { barDirectory } from './bars.mjs';
 import { SquarePayments, squareSettings } from './payments/square-provider.mjs';
 import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
@@ -90,8 +91,9 @@ async function formOf(req) {
 // (behind the host's HTTPS proxy) the app answers to; it is refused unless the owner sign-in is on.
 // With the owner sign-in on, guests and staff have accounts too (identity.mjs): guests sign up with email, Google or Apple,
 // and staff join through the owner's invite links. oauth: { google, apple } settings (oauth.mjs), plus fetchImpl for tests.
+// mailer: from createMailer (email.mjs). Left out, a local server keeps a simulated outbox and a hosted one has no email.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
-  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false } = {}) {
+  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, mailer = null } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
     throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
@@ -99,6 +101,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   if (publicHost && !owner) throw new Error('A public address needs the owner sign-in (ROUNDS_OWNER_USERNAME and ROUNDS_OWNER_PASSWORD_HASH).');
   if (publicHost && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(publicHost)) throw new Error('The public host must be a plain host name.');
   if (!publicHost && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Demo identities require a loopback listener.');
+  mailer ??= createMailer({}, { publicHost });
+  // The simulated outbox is for a local computer only; a hosted server must use a real provider or say it has none.
+  if (publicHost && mailer.simulated) throw new Error('A public address cannot use the simulated email outbox.');
   await mkdir(dataDir, { recursive: true });
   const toast = openToast(dataDir);
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
@@ -141,6 +146,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const accountFailures = new Throttle(10);
   // New accounts: 30 an hour from one address, so nobody can fill the database or burn the CPU on password hashing.
   const signUps = new Throttle(30, 3600_000);
+  // Emails sent on request (reset links, resent confirmations): 20 an hour from one address, 5 an hour to one email.
+  // Counted whether or not an account uses the email, so the limit itself says nothing about who has an account.
+  const mailFromAddress = new Throttle(20, 3600_000);
+  const mailToEmail = new Throttle(5, 3600_000);
+  const forgotMessage = 'If a Rounds account uses that email, we sent it a link to choose a new password. The link works for 30 minutes.';
   const accountCookie = (value, remember) => `rounds_account=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${rememberSeconds}` : ''}`;
   // Ties a Google or Apple round trip to this browser. Apple answers with a cross-site POST, so it must be SameSite=None.
   const binderCookie = (value) => `rounds_signin=${value}; Path=/auth/; HttpOnly; Max-Age=${value ? 600 : 0}; ${publicHost ? 'SameSite=None; Secure' : 'SameSite=Lax'}`;
@@ -204,12 +214,21 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const accountToken = readCookie(req.headers.cookie, 'rounds_account');
         const signedIn = identity ? identity.sessionUser(accountToken) : null;
         const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
+        const mailLimit = (email) => {
+          if (mailFromAddress.locked(address) || mailToEmail.locked(email)) { res.setHeader('Retry-After', '3600'); throw fail(429, 'EMAIL_LIMIT', 'Too many email requests. Wait an hour, then try again.'); }
+          mailFromAddress.fail(address); mailToEmail.fail(email);
+        };
+        // Sent without waiting, so the answer takes the same time whether or not a message goes out. Only the error code is logged.
+        const sendQuietly = (message) => { mailer.send(message).catch((error) => console.error('Email could not be sent:', error.code ?? error.name)); };
+        const emailLink = (kind, value) => `${siteOrigin}/#${kind}=${value}`;
+        const refuseDemo = () => { if (demoWorking) throw fail(403, 'DEMO_ONLY', 'That is not part of the demo. Sign in to use your account.'); };
         const signedInAs = (userId, remember) => {
           res.setHeader('Set-Cookie', accountCookie(identity.createSession(userId, remember), remember));
           return json(200, { data: { ...identity.profile(userId), required: true } });
         };
         if (req.method === 'GET' && path === '/api/sign-in-options') {
-          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), demo: Boolean(demoWorld), venues } });
+          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), demo: Boolean(demoWorld), venues,
+            email: Boolean(identity) && mailer.configured, outbox: Boolean(identity && mailer.outbox) } });
         }
         if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: paymentOptions });
         // The bar picker, before sign-in: bars on Rounds first, the rest greyed out.
@@ -232,7 +251,46 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (signUps.locked(address)) { res.setHeader('Retry-After', '3600'); throw fail(429, 'SIGN_UP_LOCKED', 'Too many new accounts from this network. Try again later.'); }
           signUps.fail(address);
           const userId = await identity.signUp({ email: body.email, password: body.password, name: body.name, adult: body.adult });
+          const verification = mailer.configured ? identity.createVerification(userId) : null;
+          if (verification) sendQuietly(verificationEmail(verification.email, emailLink('verify', verification.token)));
           return signedInAs(userId, body.remember === true);
+        }
+        // Forgot password: the same answer whether or not an account uses the email, so nobody can test addresses here.
+        if (req.method === 'POST' && path === '/api/password/forgot') {
+          if (!identity) throw fail(404, 'NOT_FOUND', 'Accounts are not set up on this server.');
+          refuseDemo();
+          const body = await bodyOf(req);
+          if (!mailer.configured) throw fail(503, 'EMAIL_NOT_CONFIGURED', 'Email is not set up on this server yet, so no reset link can be sent. Ask the owner.');
+          const email = normalEmail(body.email);
+          if (!email) throw fail(422, 'INVALID_EMAIL', 'Enter a valid email address.');
+          mailLimit(email);
+          const origin = siteOrigin;
+          json(200, { data: { message: forgotMessage, outbox: Boolean(mailer.outbox) } });
+          // The link is made and sent after the answer, so its timing cannot tell whether the account exists either.
+          setImmediate(() => {
+            try {
+              const reset = identity.createPasswordReset(email);
+              if (reset) sendQuietly(resetEmail(reset.email, `${origin}/#reset=${reset.token}`));
+            } catch (error) { console.error('Reset link could not be made:', error.code ?? error.name); }
+          });
+          return;
+        }
+        if (req.method === 'POST' && path === '/api/password/reset') {
+          if (!identity) throw fail(404, 'NOT_FOUND', 'Accounts are not set up on this server.');
+          refuseDemo();
+          const body = await bodyOf(req);
+          const done = await identity.resetPassword(body.token, body.password);
+          // Every device was signed out, this browser too if it was signed in to that account.
+          accountFailures.clear(done.email);
+          if (signedIn === done.userId) res.setHeader('Set-Cookie', accountCookie('', null));
+          return json(200, { data: { reset: true, email: done.email } });
+        }
+        // Local computer only (no public host, no email provider): the simulated outbox, for tests and local trials.
+        if (req.method === 'GET' && path === '/api/dev/outbox') {
+          if (!identity || !mailer.outbox || isPublic) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          refuseDemo();
+          const messages = mailer.outbox.list().reverse().map(({ to, subject, text, sentAt }) => ({ to, subject, text, sentAt, links: text.match(/https?:\/\/\S+/g) ?? [] }));
+          return json(200, { data: { note: 'Local test server: these emails were not sent anywhere.', messages } });
         }
         if (req.method === 'POST' && path === '/api/logout') {
           await bodyOf(req);
@@ -280,6 +338,18 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             return json(200, { data: profile() });
           }
           if (action === 'sign-out-others') return json(200, { data: { ended: identity.endOtherSessions(signedIn, accountToken) } });
+          // Opening the emailed link while signed in to the account confirms its email.
+          if (action === 'verify-email') { identity.verifyEmail(body.token, signedIn); return json(200, { data: profile() }); }
+          if (action === 'resend-verification') {
+            const current = identity.profile(signedIn);
+            if (current.owner || !current.email) throw fail(422, 'NO_EMAIL', 'This account has no email to confirm.');
+            if (current.emailVerified) throw fail(409, 'ALREADY_VERIFIED', 'Your email is already confirmed.');
+            if (!mailer.configured) throw fail(503, 'EMAIL_NOT_CONFIGURED', 'Email is not set up on this server yet, so no link can be sent. Ask the owner.');
+            mailLimit(current.email);
+            const verification = identity.createVerification(signedIn);
+            await mailer.send(verificationEmail(verification.email, emailLink('verify', verification.token)));
+            return json(200, { data: profile() });
+          }
           if (action === 'delete') {
             await checked(() => identity.deleteAccount(signedIn, { password: body.password, confirm: body.confirm }));
             res.setHeader('Set-Cookie', accountCookie('', null));
@@ -470,7 +540,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   return {
-    server, service, sessions,
+    server, service, sessions, mailer,
     async listen(port = 4317) { await new Promise((accept, reject) => { server.once('error', reject); server.listen(port, host, accept); }); await tick(); return `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`; },
     toastMode: toast.mode,
     async close() { if (timer) clearInterval(timer); if (server.listening) await new Promise(resolve => {
@@ -492,7 +562,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const oauth = publicHost ? oauthSettings() : { google: null, apple: null };
   // Square sandbox: SQUARE_SANDBOX_ACCESS_TOKEN, SQUARE_SANDBOX_LOCATION_ID and SQUARE_SANDBOX_APPLICATION_ID. Test cards only.
   const square = squareSettings();
-  const app = await createApplication({ mode: process.env.ROUNDS_MODE ?? 'simulation', host: publicHost ? '0.0.0.0' : process.env.HOST ?? '127.0.0.1',
+  // Email for account links: RESEND_API_KEY or POSTMARK_SERVER_TOKEN, with EMAIL_FROM. Without either, see email.mjs.
+  const mailer = createMailer(process.env, { publicHost });
+  const app = await createApplication({ mailer, mode: process.env.ROUNDS_MODE ?? 'simulation', host: publicHost ? '0.0.0.0' : process.env.HOST ?? '127.0.0.1',
     owner, publicHost, oauth, square, dataDir: process.env.ROUNDS_DATA_DIR ? resolve(process.env.ROUNDS_DATA_DIR) : undefined,
     // Demo only: ROUNDS_BLACK=demo shows the Rounds Black pickup screen for tips of 20% or more.
     black: process.env.ROUNDS_BLACK === 'demo' ? { minTipBps: 2000 } : null,
@@ -503,6 +575,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const address = await app.listen(Number(process.env.PORT ?? 4317));
   console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
   if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);
+  if (owner) console.log(mailer.simulated ? 'EMAIL: simulated local outbox, nothing is sent (see /api/dev/outbox).' : mailer.configured ? `EMAIL: sent through ${mailer.provider === 'resend' ? 'Resend' : 'Postmark'}.` : 'EMAIL: not configured. Reset and confirmation links cannot be sent.');
   console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');
   let closing = false;
   const stop = async () => { if (closing) return; closing = true; await app.close(); process.exit(0); };

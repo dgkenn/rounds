@@ -67,6 +67,8 @@ const state = {
   session: null, sessionExpired: false, loading: true, busy: false, durable: false,
   menu: [], config: null, orders: [], dashboard: null, basket: { ...basketDefault },
   account: null, signIn: false, signInError: '', signInName: '', signUp: false, options: null, invite: null,
+  // Email links: authMode 'forgot' or 'reset' swaps the sign-in form; authNotice is a success line on the sign-in screen.
+  authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
   directory: [], staffAdmin: null, inviteLink: null, venueQr: '',
   customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'Popular', search: '',
@@ -393,7 +395,7 @@ function render() {
     $('#roles').innerHTML = '';
     $('#notices').innerHTML = '';
     content.innerHTML = signInScreen();
-    if (!focus || !focus.isConnected || focus === document.body) $(state.signInName ? '#sign-in-password' : '#sign-in-username')?.focus();
+    if (!focus || !focus.isConnected || focus === document.body) $(state.authMode === 'forgot' ? '#forgot-email' : state.authMode === 'reset' ? '#reset-password' : state.signInName ? '#sign-in-password' : '#sign-in-username')?.focus();
     return;
   }
   $('#roles').innerHTML = Object.entries(roles).filter(([key]) => allowedRoles().includes(key)).map(([key, label]) => option(label, 'role', key, { className: `role-button${state.role === key && !state.accountPage ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key && !state.accountPage })).join('');
@@ -429,6 +431,8 @@ const signInErrors = {
   failed: 'That sign-in could not be confirmed. Try again or use email.',
 };
 function signInScreen() {
+  if (state.authMode === 'forgot') return forgotScreen();
+  if (state.authMode === 'reset') return resetScreen();
   const options = state.options ?? {};
   const venueName = options.venues?.[state.venueId];
   const signUp = state.signUp && options.signUp;
@@ -449,6 +453,8 @@ function signInScreen() {
     ${venueName ? `<p class="sign-in-venue">Ordering at <strong>${escape(venueName)}</strong> ${option('Change', 'change-bar', '', { className: 'link-button' })}</p>` : ''}
     <h1 id="sign-in-title">${signUp ? 'Create your Rounds account' : 'Sign in to Rounds'}</h1>
     ${state.invite ? '<p class="notice sign-in-invite">You have a staff invite. Sign in or create an account to join the team.</p>' : ''}
+    ${state.verifyToken ? '<p class="notice sign-in-invite">Sign in to finish confirming your email.</p>' : ''}
+    ${state.authNotice ? `<p class="notice sign-in-done" role="status">${escape(state.authNotice)}</p>` : ''}
     <p class="sign-in-note">Simulated payments and POS. No real charges.</p>
     ${demoButton()}
     ${providers ? `<div class="provider-list">${providers}</div><p class="or-divider"><span>or use email</span></p>` : ''}
@@ -457,10 +463,132 @@ function signInScreen() {
       <label class="check-field"><input type="checkbox" name="remember" id="sign-in-remember"${signUp ? ' checked' : ''}><span>Remember me on this device</span></label>
       ${state.signInError ? `<p class="form-error" role="alert">${escape(state.signInError)}</p>` : ''}
       <button class="btn btn-primary wide" type="submit"${state.busy ? ' disabled' : ''}>${signUp ? 'Create account' : 'Sign in'}</button>
+      ${!signUp && options.signUp ? `<p class="forgot-row">${option('Forgot password?', 'auth-mode', 'forgot', { className: 'link-button' })}</p>` : ''}
     </form>
     ${switcher}
     ${signUp ? '<p class="sign-in-note staff-hint">Work at a bar on Rounds? Create your account here, then ask the owner to add you to the staff.</p>' : ''}
   </section>`;
+}
+
+// Forgot password: the server answers the same whether or not an account uses the email.
+function forgotScreen() {
+  const sent = state.forgotSent;
+  const typed = /@/.test(state.signInName) ? state.signInName : '';
+  const body = sent
+    ? `<p class="notice sign-in-done" role="status">${escape(sent.message)}</p>
+      ${sent.outbox ? `<div class="dev-outbox"><p class="sign-in-note">Local test server: no email leaves this computer. Read it in the local outbox.</p>${option('Open local outbox', 'open-outbox', '', { className: 'btn wide' })}</div>` : ''}
+      <p class="sign-in-switch">${option('Send another link', 'auth-mode', 'forgot', { className: 'link-button' })}</p>`
+    : `<p class="sign-in-note">Enter the email you use for Rounds. We will send a link to choose a new password.</p>
+      <form id="forgot-form" class="sign-in-form" novalidate>
+        <div class="field"><label for="forgot-email">Email</label><input id="forgot-email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required value="${escape(typed)}"></div>
+        ${state.signInError ? `<p class="form-error" role="alert">${escape(state.signInError)}</p>` : ''}
+        <button class="btn btn-primary wide" type="submit"${state.busy ? ' disabled' : ''}>Send reset link</button>
+      </form>`;
+  return `<section class="sign-in" aria-labelledby="sign-in-title">
+    <h1 id="sign-in-title">Reset your password</h1>
+    ${body}
+    <p class="sign-in-switch">${option('Back to sign in', 'auth-mode', '', { className: 'link-button' })}</p>
+  </section>`;
+}
+
+function resetScreen() {
+  return `<section class="sign-in" aria-labelledby="sign-in-title">
+    <h1 id="sign-in-title">Choose a new password</h1>
+    <p class="sign-in-note">Every device signed in to this account will be signed out.</p>
+    <form id="reset-form" class="sign-in-form" novalidate>
+      <div class="field"><label for="reset-password">New password</label><input id="reset-password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-hint">At least 8 characters.</p></div>
+      ${state.signInError ? `<p class="form-error" role="alert">${escape(state.signInError)}</p>` : ''}
+      <button class="btn btn-primary wide" type="submit"${state.busy ? ' disabled' : ''}>Save new password</button>
+    </form>
+    <p class="sign-in-switch">${option('Ask for a new link', 'auth-mode', 'forgot', { className: 'link-button' })} · ${option('Back to sign in', 'auth-mode', '', { className: 'link-button' })}</p>
+  </section>`;
+}
+
+function setAuthMode(mode) {
+  Object.assign(state, { authMode: mode || null, signInError: '', authNotice: '', forgotSent: null, signUp: false });
+  if (mode !== 'reset') state.resetToken = null;
+  render();
+}
+
+async function sendForgot(form) {
+  const email = String(new FormData(form).get('email') ?? '').trim();
+  state.signInName = email;
+  state.busy = true;
+  render();
+  try {
+    state.forgotSent = await request('/password/forgot', { method: 'POST', token: null, body: { email } });
+    state.signInError = '';
+  } catch (error) {
+    state.signInError = error.message;
+  }
+  state.busy = false;
+  render();
+}
+
+async function sendReset(form) {
+  const password = String(new FormData(form).get('password') ?? '');
+  state.busy = true;
+  render();
+  try {
+    const done = await request('/password/reset', { method: 'POST', token: null, body: { token: state.resetToken, password } });
+    Object.assign(state, { authMode: null, resetToken: null, signInName: done.email, signUp: false });
+    showSignIn();
+    state.authNotice = 'Password changed. Every device was signed out. Sign in with your new password.';
+    render();
+  } catch (error) {
+    Object.assign(state, { busy: false, signInError: error.message });
+    render();
+  }
+}
+
+// Local test server only: the emails Rounds would have sent, with their links.
+async function openOutbox() {
+  let outbox;
+  try { outbox = await request('/dev/outbox', { token: null }); } catch (error) { return toast(error.message, 'warning'); }
+  const own = link => typeof link === 'string' && link.startsWith(`${location.origin}/#`);
+  const rows = outbox.messages.map(message => `<li class="outbox-item"><p><strong>${escape(message.subject)}</strong></p><p class="muted">To ${escape(message.to)}, ${escape(new Date(message.sentAt).toLocaleTimeString())}</p>
+    ${message.links.filter(own).map(link => `<a class="btn btn-small outbox-link" href="${escape(link)}">Open the link in this email</a>`).join('')}</li>`).join('');
+  openDialog('Local outbox', `<p class="fine-print">${escape(outbox.note)}</p>${rows ? `<ul class="outbox-list">${rows}</ul>` : '<p>No emails yet.</p>'}`);
+}
+
+// Links from Rounds emails: #reset=<token> opens the new-password form; #verify=<token> confirms the email once the
+// browser is signed in to that account. Each is taken out of the address bar at once.
+function takeAccountLinks() {
+  const match = /^#(reset|verify)=([A-Za-z0-9_-]{1,64})$/.exec(location.hash);
+  if (!match) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (dialog.open) dialog.close();
+  const [, kind, value] = match;
+  if (kind === 'reset') Object.assign(state, { resetToken: value, authMode: 'reset', signInError: '', authNotice: '', forgotSent: null });
+  else {
+    state.verifyToken = value;
+    try { sessionStorage.setItem('rounds:verify', value); } catch { /* Kept in memory instead. */ }
+  }
+  return kind;
+}
+
+async function confirmEmailLink() {
+  try { state.verifyToken ??= sessionStorage.getItem('rounds:verify'); } catch { /* Kept in memory instead. */ }
+  if (!state.verifyToken || !hosted()) return;
+  const token = state.verifyToken;
+  state.verifyToken = null;
+  try { sessionStorage.removeItem('rounds:verify'); } catch { /* Nothing stored. */ }
+  try {
+    state.account = await request('/account/verify-email', { method: 'POST', token: null, body: { token } });
+    toast('Your email is confirmed.');
+  } catch (error) {
+    toast(error.message, 'warning');
+  }
+}
+
+// An emailed link opened in a tab that already has Rounds open.
+function accountLinkArrived() {
+  const kind = takeAccountLinks();
+  if (kind === 'reset') showSignIn();
+  else if (kind === 'verify') {
+    if (hosted() && !state.signIn) confirmEmailLink().then(render);
+    else render();
+  }
 }
 
 function demoButton() {
@@ -523,9 +651,11 @@ async function signIn(form) {
   render();
   try {
     const account = await request(signUp ? '/signup' : '/login', { method: 'POST', token: null, body });
-    Object.assign(state, { signIn: false, signInError: '', busy: false, signUp: false, account });
+    Object.assign(state, { signIn: false, signInError: '', busy: false, signUp: false, authNotice: '', account });
     applyAccountSettings();
+    if (signUp && state.options?.email) toast('Account created. We emailed you a link to confirm your address.');
     await acceptInvite();
+    await confirmEmailLink();
     loadWorkspace();
   } catch (error) {
     showSignIn(error.message);
@@ -608,7 +738,7 @@ async function acceptInvite() {
 
 async function start({ picked = false, fresh = false } = {}) {
   if (!picked) {
-    if (!fresh) { takeLinks(); takeClaimLink(); }
+    if (!fresh) { takeAccountLinks(); takeLinks(); takeClaimLink(); }
     const [options, bars, account, payOptions] = await Promise.all([
       request('/sign-in-options', { token: null }).catch(() => null),
       request('/bars', { token: null }).catch(() => []),
@@ -617,7 +747,8 @@ async function start({ picked = false, fresh = false } = {}) {
     ]);
     state.options = options;
     state.payOptions = payOptions ?? { provider: 'simulator', methods: ['simulated'] };
-    if (demoStored() && options?.demo && !state.invite) return enterDemo();
+    try { state.verifyToken ??= sessionStorage.getItem('rounds:verify'); } catch { /* Kept in memory instead. */ }
+    if (demoStored() && options?.demo && !state.invite && !state.resetToken && !state.verifyToken) return enterDemo();
     if (!options?.demo) try { sessionStorage.removeItem('rounds:demo'); } catch { /* Nothing stored. */ }
     if (squareOn()) {
       const pill = document.querySelector('.mode-pill');
@@ -626,6 +757,9 @@ async function start({ picked = false, fresh = false } = {}) {
       if (foot) foot.textContent = 'Square sandbox: test cards only, no real money. Simulated POS.';
     }
     state.bars = Array.isArray(bars) ? bars : [];
+    // A reset link opens its form first, before any bar picker. A confirmation link goes straight to sign-in too.
+    if ((state.resetToken || state.verifyToken) && options?.signUp) state.venueId ??= 'small-victories';
+    if (state.resetToken && options?.signUp) return showSignIn();
     const signedOut = account instanceof Error && account.code === 'SIGN_IN_REQUIRED';
     state.account = account instanceof Error ? null : account;
     applyAccountSettings();
@@ -644,6 +778,7 @@ async function start({ picked = false, fresh = false } = {}) {
   } else if (!state.account) return showSignIn(state.signInError);
   state.signInError = '';
   await acceptInvite();
+  await confirmEmailLink();
   loadWorkspace();
 }
 
@@ -1682,6 +1817,7 @@ function accountPage() {
     <form id="password-form" class="account-card stack">
       <h2>Sign-in and security</h2>
       <p class="muted">Signs in with ${ways.length ? ways.join(', ') : 'Google or Apple'}.</p>
+      ${emailStatus(account)}
       ${account.hasPassword ? '<div class="field"><label for="current-password">Current password</label><input id="current-password" name="current" type="password" autocomplete="current-password" required></div>' : ''}
       ${account.hasPassword || account.email ? `<div class="field"><label for="new-password">${account.hasPassword ? 'New password' : 'Add a password'}</label><input id="new-password" name="next" type="password" autocomplete="new-password" minlength="8" required><p class="field-hint">At least 8 characters. Other devices are signed out.</p></div>
       <button class="btn" type="submit"${state.busy ? ' disabled' : ''}>${account.hasPassword ? 'Change password' : 'Add password'}</button>` : ''}
@@ -1689,6 +1825,18 @@ function accountPage() {
     </form>
     <div class="account-card danger-zone"><h2>Delete account</h2><p class="muted">Removes your sign-in, settings and any staff access. Past orders stay in the bar’s records as receipts.</p>${option('Delete my account', 'delete-account', '', { className: 'btn btn-danger' })}</div>
   </section>`;
+}
+
+// Verified or not, and a way to get a new link. Google and Apple accounts arrive verified.
+function emailStatus(account) {
+  if (!account.email) return '';
+  const badge = account.emailVerified ? '<span class="badge badge-verified">Verified</span>' : '<span class="badge badge-unverified">Not verified</span>';
+  const note = account.emailVerified ? '' : state.options?.email
+    ? '<p class="muted">Open the link we emailed you to confirm it. A bar owner can add you to the staff by email only once it is confirmed.</p>'
+    : '<p class="muted">Email is not set up on this server yet, so no confirmation link can be sent.</p>';
+  const actions = !account.emailVerified && state.options?.email
+    ? `<div class="email-actions">${option('Resend link', 'resend-verification', '', { className: 'btn', disabled: state.busy })}${state.options?.outbox ? option('Open local outbox', 'open-outbox', '', { className: 'btn btn-quiet' }) : ''}</div>` : '';
+  return `<div class="account-row email-status"><div><strong>Email</strong><p class="email-line"><span>${escape(account.email)}</span> ${badge}</p>${note}</div>${actions}</div>`;
 }
 
 async function accountCall(path, body, success) {
@@ -2147,7 +2295,10 @@ const actionHandlers = {
   'start-demo': enterDemo,
   'exit-demo': exitDemo,
   'change-bar': () => { state.pickBar = true; state.barSearch = ''; render(); },
-  'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
+  'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; state.authNotice = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
+  'auth-mode': setAuthMode,
+  'open-outbox': openOutbox,
+  'resend-verification': () => accountCall('/account/resend-verification', {}, state.options?.outbox ? 'New link sent. This test server keeps it in the local outbox.' : 'New link sent. Check your email.'),
   'copy-invite': async () => {
     try { await navigator.clipboard.writeText(state.inviteLink.link); toast('Invite link copied.'); }
     catch { $('.invite-link input')?.select(); toast('Select the link and copy it.', 'warning'); }
@@ -2282,6 +2433,8 @@ document.addEventListener('keydown', event => {
 
 document.addEventListener('submit', event => {
   if (event.target.id === 'sign-in-form') { event.preventDefault(); if (!state.busy) signIn(event.target); return; }
+  if (event.target.id === 'forgot-form') { event.preventDefault(); if (!state.busy) sendForgot(event.target); return; }
+  if (event.target.id === 'reset-form') { event.preventDefault(); if (!state.busy) sendReset(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
   if (event.target.id === 'checkout-form') {
     event.preventDefault();
@@ -2337,7 +2490,7 @@ document.addEventListener('submit', event => {
 $('#close-dialog').addEventListener('click', () => dialog.close());
 window.addEventListener('offline', () => { setConnection(false); render(); });
 // The app already open on the bar tablet when the camera app hands it a pickup link.
-window.addEventListener('hashchange', () => { takeClaimLink(); consumeClaimLink(); });
+window.addEventListener('hashchange', () => { accountLinkArrived(); takeClaimLink(); consumeClaimLink(); });
 window.addEventListener('online', () => refresh({ forceRender: true }));
 document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 3500);
