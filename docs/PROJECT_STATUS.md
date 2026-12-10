@@ -35,7 +35,7 @@ Tests added: `test/tabs.test.mjs` (15: cap, raise, tip and close rules, capture 
 
 Mutation checks (each broke a test, then restored): cap removed; cap computed at 15%; late raise not released; double-close guard removed; add allowed on a closed tab; old hold kept after a raise; auto-close ignoring the guest's tip.
 
-**Not verified:** Square `UpdatePayment` against the real sandbox (the adapter is tested against the in-repo fake Square only; Apple Pay and Google Pay may not allow lowering an amount, in which case the capture stays unknown and blocked for a manager); Web Push delivery to real browsers (payload encryption and VAPID signatures are verified in tests; iPhone needs the app on the Home Screen). The stand-alone demo pages run the same clock but send no push.
+**Verified against the real Square sandbox (2026-12-10):** a tab opened on a $60.00 card hold (sandbox test nonce `cnon:card-nonce-ok`), one drink, closed at the 25% default: Square's own record shows the payment `COMPLETED` with `approved_money` 6000 and `total_money` 1543, Rounds shows `capture_confirmed`, and reconciliation has no errors. **Not verified:** lowering an Apple Pay or Google Pay hold (Square may refuse; the capture then stays unknown and blocked for a manager, and ends declined if the hold lapses); Web Push delivery to real browsers (payload encryption and VAPID signatures are verified in tests; iPhone needs the app on the Home Screen). The stand-alone demo pages run the same clock but send no push.
 
 ## Ring logo (2026-12-10)
 
