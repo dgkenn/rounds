@@ -14,20 +14,25 @@ Makes the branded walkthrough of one round (guest orders, bartender claims and h
 
 Smoother and slower than the GIF above, rendered one exact frame at a time at 30 fps.
 
-1. `node scripts/demo-video/record2.mjs <work-dir> <logo-dir>` drives the same two phones and writes `<work-dir>/edit.json` plus screenshots in `<work-dir>/rec/`. The edit list is a timeline. It holds:
+1. `node scripts/demo-video/record2.mjs <work-dir> <logo-dir>` drives three separate devices, each its own browser context and demo session: Maya's phone (guest), the bar phone (Sam, bartender) and Jordan's phone (manager). The workspace tabs and the demo scanner are hidden, so each device shows only its own app. It writes `<work-dir>/edit.json` plus screenshots in `<work-dir>/rec/`. The edit list is a timeline. It holds:
    - screen changes, each with a crossfade length;
    - in-phone scrolls captured frame by frame;
    - typing, one character at a time;
-   - every tap position;
+   - every tap position, and focus points to push in on without a tap;
    - camera moves and push-ins;
-   - headlines, and the progress steps.
-2. `node scripts/demo-video/compose3.mjs <work-dir> <logo-dir> [workers]` renders 1920x1080 JPEG frames to `<work-dir>/out3/`. It runs about 100 s on 4 workers, for about 2,450 frames. To preview a few frames only, set `FRAMES=0,300,900`. The film has:
-   - phone mockups that glide between shots;
+   - headlines, scene cards between people, and the progress steps.
+
+   The bartender scans the guest's QR with the bar phone's real camera path ("Scan pickup QR"). Chromium's fake camera plays `<work-dir>/cam.y4m`, a clip of Maya's phone held up to the camera. That clip is rendered after the order is placed, from a screenshot of her real pickup ticket. The app's own scanner decodes it and opens "QR matched this order".
+2. `node scripts/demo-video/compose3.mjs <work-dir> <logo-dir> [workers]` renders 1920x1080 JPEG frames to `<work-dir>/out3/`. It takes about 2 to 3 minutes on 4 workers for about 3,000 frames. To preview a few frames only, set `FRAMES=0,300,900`. The film has:
+   - a phone mockup per person, each with a coloured rim and a name tag ("Maya's phone", "Bar phone", "Jordan's phone");
+   - a person chip by the headline (for example "Sam · Bartender"), and a full-screen scene card at every switch between people;
+   - a push-in on every tap: the phone zooms in from about 1.15 s before the tap and pans between taps that come close together;
+   - the scan, with the guest's phone held toward the bar phone, a beam, corner brackets and a sweep on her QR, then "✓ Scanned";
    - a finger that travels, presses and ripples;
    - word-by-word headlines and a role-coloured glow;
    - the neon sign's intro and outro.
 3. Encode:
-   - MP4: `ffmpeg -framerate 30 -i out3/%05d.jpg -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart rounds-demo.mp4` (about 15 MB, 82 s).
+   - MP4: `ffmpeg -framerate 30 -i out3/%05d.jpg -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart rounds-demo.mp4` (about 15 to 20 MB, 101 s).
    - GIF: `fps=15,scale=800:450`, `palettegen=max_colors=200:stats_mode=diff`, then `paletteuse=dither=none:diff_mode=rectangle` (about 22 MB, under Gmail's 25 MB limit).
 
 ## Short value-proposition GIF (`scenes.mjs`)
