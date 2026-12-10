@@ -419,6 +419,8 @@ export function openRoundsDb(path) {
     CREATE TRIGGER IF NOT EXISTS immutable_tab_request BEFORE UPDATE OF key, tab_id, kind, hold_key, client_key, params, created_at ON tab_operations
       BEGIN SELECT RAISE(ABORT, 'payment request is immutable'); END;
   `);
+  // A drink was refused for want of room: the guest has been asked to approve a bigger hold. Cleared when one is confirmed.
+  addColumn('tabs', 'room_requested_at', 'INTEGER');
   // Snapshot triggers are rebuilt so they always cover columns added by migrations.
   transaction(db, () => db.exec(`
     DROP TRIGGER IF EXISTS immutable_line_snapshot;

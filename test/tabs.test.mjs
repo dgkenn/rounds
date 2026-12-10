@@ -103,6 +103,32 @@ test('T1: a drink goes on only if the tab at a 25% tip still fits in the confirm
   assert.equal(after.money.subtotal, 4400);
 });
 
+test('over the hold: the refused drink asks the guest on their phone to approve more room, and a bigger hold clears the ask', async (t) => {
+  const sent = [];
+  const fetchImpl = async (url, init) => { sent.push({ url, init }); return { status: 201 }; };
+  const { service } = setup(t, { push: { fetchImpl, subject: 'https://rounds.example' } });
+  const ua = createECDH('prime256v1');
+  ua.generateKeys();
+  service.subscribePush(guest, { endpoint: 'https://fcm.googleapis.com/fcm/send/room', keys: { p256dh: ua.getPublicKey().toString('base64url'), auth: Buffer.alloc(16, 7).toString('base64url') } });
+  const tab = await service.openTab(guest, open());
+  for (let i = 0; i < 4; i += 1) service.addTabLine(bartender, tab.id, drink());
+  assert.equal(service.getTab(guest, tab.id).roomRequested, false);
+  // The bartender is told the guest has been asked; the message names no amount.
+  assert.throws(() => service.addTabLine(bartender, tab.id, drink()), (error) => error.code === 'tab_limit' && /asked the guest/.test(error.message) && !/\$/.test(error.message));
+  assert.equal(service.getTab(guest, tab.id).roomRequested, true);
+  assert.equal(service.getTab(bartender, tab.id).roomRequested, true);
+  await service.flushNotices();
+  assert.equal(sent.length, 1);
+  // A second refused drink does not ping the guest again.
+  assert.throws(() => service.addTabLine(bartender, tab.id, drink()), code('tab_limit'));
+  await service.flushNotices();
+  assert.equal(sent.length, 1);
+  const raised = await service.raiseTabHold(guest, tab.id, { amount: 10000, idempotencyKey: randomUUID() });
+  assert.equal(raised.roomRequested, false);
+  service.addTabLine(bartender, tab.id, drink());
+  assert.equal(service.getTab(guest, tab.id).drinks, 5);
+});
+
 test('raising the limit places a new hold, releases the old one, and frees room for drinks', async (t) => {
   const { service, paths } = setup(t);
   const tab = await service.openTab(guest, open());

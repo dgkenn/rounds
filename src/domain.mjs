@@ -954,7 +954,7 @@ export class RoundsService {
       lines: lines.map((line) => ({ id: line.id, itemId: line.item_id, name: line.name, unitPrice: line.unit_price, modifier: line.modifier,
         addedAt: line.added_at, removed: line.removed_at !== null, ...(staff && { addedBy: line.added_by, removedBy: line.removed_by }) })),
       drinks: live.length, money, tipBps: tab.tip_bps, tipChosen: tab.tip_bps !== null, autoTipBps: tabTipBps,
-      closeRequested: tab.close_requested_at !== null, headroom: tab.state === 'open' ? Math.max(0, tab.hold_amount - atCap.total) : 0,
+      closeRequested: tab.close_requested_at !== null, roomRequested: tab.room_requested_at !== null, headroom: tab.state === 'open' ? Math.max(0, tab.hold_amount - atCap.total) : 0,
       noticeAt: tab.notice_at, autoCloseAt: tab.auto_close_at, closingNotice: tab.notified_at !== null,
       ...(actor.role === 'customer' && tab.state === 'open' && { claimToken: tab.claim_token }),
       order: order && { id: order.id, paymentState: order.payment_state, total: JSON.parse(order.money).total },
@@ -1055,7 +1055,28 @@ export class RoundsService {
     return this.getTab(actor, id);
   }
 
+  // Best-effort guest notices sent outside a request's transaction. Tests wait for them with flushNotices().
+  #notices = new Set();
+  #notifyLater(venueId, customerId, payload) {
+    const notice = this.#notifyGuest(venueId, customerId, payload).catch(() => {}).finally(() => this.#notices.delete(notice));
+    this.#notices.add(notice);
+  }
+  async flushNotices() { await Promise.allSettled([...this.#notices]); }
+
   addTabLine(actor, id, request) {
+    try { return this.#addTabLine(actor, id, request); } catch (error) {
+      // Over the hold: ask the guest, once, to approve more room on their phone. The drink itself stays refused.
+      if (error.code === 'tab_limit') {
+        const asked = this.#db.prepare(`UPDATE tabs SET room_requested_at = ? WHERE id = ? AND state = 'open' AND room_requested_at IS NULL`).run(Date.now(), id);
+        const tab = asked.changes ? this.#tab(id) : null;
+        if (tab) this.#notifyLater(tab.venue_id, tab.customer_id, { title: 'Your tab needs more room',
+          body: 'Your bartender can’t add the next drink yet. Open Rounds to approve a bigger hold.', url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab` });
+      }
+      throw error;
+    }
+  }
+
+  #addTabLine(actor, id, request) {
     requireActor(actor, this.#staff, 'bartender', 'manager');
     expectInput(request);
     expectEligible(request.eligible);
@@ -1085,7 +1106,7 @@ export class RoundsService {
       // The cap (T1): the whole tab after this drink, at the highest tip a tab allows, must fit in the confirmed hold.
       const projected = this.#tabMoney([...lines, { unit_price: item.price, removed_at: null }], tabTipBps, taxBps);
       requireCondition(projected.total <= tab.hold_amount, 409, 'tab_limit',
-        `This drink would take the tab past its $${(tab.hold_amount / 100).toFixed(2)} limit. Ask the guest to raise the limit on their phone.`);
+        'This drink doesn’t fit in the hold on the guest’s card. We’ve asked the guest to approve more room on their phone.');
       this.#db.prepare(`INSERT INTO tab_lines(id, tab_id, position, client_key, item_id, name, unit_price, prep_seconds, modifier,
         external_item_id, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), tab.id, lines.length,
         idempotencyKey, item.id, item.name, item.price, item.prepSeconds, modifier, item.externalId ?? null, actor.id, Date.now());
@@ -1270,7 +1291,7 @@ export class RoundsService {
     if (tab.state === 'open' && amount > tab.hold_amount) {
       // The bigger hold replaces the old one, which is released (decision 2).
       const previous = tab.hold_key;
-      this.#advanceTab(tab, { hold_key: op.key, hold_amount: amount }, 'tab.hold_raised', 'payment-worker', { from: tab.hold_amount, to: amount });
+      this.#advanceTab(tab, { hold_key: op.key, hold_amount: amount, room_requested_at: null }, 'tab.hold_raised', 'payment-worker', { from: tab.hold_amount, to: amount });
       return this.#newTabRelease(tab, previous);
     }
     // Confirmed after the tab closed or was superseded (T9): nothing may ever be captured from it.

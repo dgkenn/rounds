@@ -2,6 +2,14 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Demo no longer bounces to sign-in; tabs ask the guest for room (2026-12-10)
+
+- **Demo bounce.** Demo sessions live only in memory and are wiped whenever the server restarts, deploys or wakes from sleep. A phone that still held an old demo token got 401 and was sent to the sign-in screen, so the app flashed and vanished. Now a demo 401 drops the stored demo tokens and starts a fresh demo world (up to three tries, then a message). New browser test in `test/browser/demo-mode.spec.mjs`; it failed before the fix.
+- **No dollar amount on the hold (user request; a deliberate copy change).** Guests now read "A hold is placed on your card" and "Open a tab", and no hold amount appears on the guest's open-tab screens. The browser assertions that named "$60" were changed for this reason, and new ones check that no `$` appears there. Bartenders and managers still see the limit.
+- **Over the hold.** When a drink doesn't fit, the bartender's button reads "Ask guest for room". The drink stays refused (the 25% rule is unchanged). The server marks the tab `room_requested_at` once and sends the guest a push: "Your tab needs more room". The guest's tab shows "Approve more room": one tap places a bigger hold (the old one plus the larger of $40 and the venue's starting hold, up to $500) that replaces the old one, and then the drink goes on. A guest whose tab is nearly full sees the same button before the bartender has to ask. The bartender sees "Waiting for guest".
+  - Tests: `test/tabs.test.mjs` "over the hold…" (request recorded once, push sent, raise clears it, drink added after); `test/browser/tabs.spec.mjs` full flow on two phones.
+- **Next:** the tab strategy (automatic top-ups on a saved card, à la carte, POS-linked tabs) is a proposal awaiting the user's decision in `docs/superpowers/specs/2026-12-10-tab-strategy-design.md`.
+
 ## Hosted settings fixed and checked live (2026-12-10)
 
 - **The cause of the failed deploys.** The Google, Apple and Litestream settings had first been added to a separate Render static site, not the app's web service. Once they were moved to the web service, its deploys failed for two reasons:

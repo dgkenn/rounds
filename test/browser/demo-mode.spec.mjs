@@ -87,3 +87,28 @@ test('the sign lights letter by letter: a random letter of the logo buzzes every
   }));
   expect(flickered.length).toBeGreaterThan(0);
 });
+
+// The server forgets demo sessions on every deploy, restart and sleep. A browser holding an old demo token must open a fresh
+// demo session, not bounce to the sign-in screen (it used to loop there: each "Try demo mode" reused the dead token).
+test('a demo token the server has forgotten opens a fresh demo session instead of bouncing to sign-in', async ({ page }) => {
+  await page.goto(`${address}/?venue=small-victories`);
+  await page.getByRole('button', { name: 'Try demo mode' }).click();
+  await page.getByRole('button', { name: /Order rounds in the app/ }).click();
+  await expect(page.locator('.mode-pill')).toHaveText('Demo');
+  // What a restart does to this browser: every saved demo token is now unknown to the server.
+  await page.evaluate(async () => {
+    const { update } = await import('/storage.js');
+    for (const key of ['demo-session:customer', 'demo-session:manager', 'demo-session:bartender:bartender-a']) {
+      await update(key, (saved) => saved && { ...saved, token: 'forgotten-by-the-server-0123456789abcdef0123' });
+    }
+  });
+  await page.reload();
+  await expect(page.locator('.mode-pill')).toHaveText('Demo');
+  await page.waitForTimeout(2500);
+  await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Customer', exact: true })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Bartender', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Scan pickup QR' })).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toHaveCount(0);
+});

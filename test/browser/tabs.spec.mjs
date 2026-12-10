@@ -31,13 +31,15 @@ test('a guest opens a tab, the bartender rings drinks on and closes it at the gu
   };
   const guest = await phone();
   await guest.getByRole('button', { name: 'Tab', exact: true }).click();
-  await expect(guest.getByText('We hold $60.00 on your card.')).toBeVisible();
+  await expect(guest.getByText('A hold is placed on your card. You pay only for what you drink.')).toBeVisible();
+  await expect(guest.locator('.tab-start')).not.toContainText('$');
   await shot(guest, '1-guest-start');
-  await guest.getByRole('button', { name: 'Open a tab · $60.00 hold' }).click();
+  await guest.getByRole('button', { name: 'Open a tab', exact: true }).click();
   await guest.getByLabel('First name').fill('Maya');
   await guest.getByLabel('Last name').fill('Chen');
   await shot(guest, '2-guest-open-dialog');
-  await guest.getByRole('button', { name: 'Hold $60.00 and open tab' }).click();
+  await expect(guest.locator('dialog[open]')).not.toContainText('$60');
+  await guest.getByRole('button', { name: 'Open tab', exact: true }).click();
   await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible();
   await expect(guest.locator('#tab-qr img')).toBeVisible();
   await shot(guest, '3-guest-tab-open');
@@ -89,16 +91,17 @@ test('a guest who walks out is closed at 25%, and a manager sets the tab hold', 
   const guest = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   await guest.goto(address);
   await guest.getByRole('button', { name: 'Tab', exact: true }).click();
-  await guest.getByRole('button', { name: 'Open a tab · $80.00 hold' }).click();
+  await guest.getByRole('button', { name: 'Open a tab', exact: true }).click();
   await guest.getByLabel('First name').fill('Sam');
   await guest.getByLabel('Last name').fill('Lee');
-  await guest.getByRole('button', { name: 'Hold $80.00 and open tab' }).click();
+  await guest.getByRole('button', { name: 'Open tab', exact: true }).click();
   await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible();
   const bar = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
   await bar.goto(address);
   await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
   await bar.getByRole('button', { name: /^Tabs/ }).click();
   await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await expect(bar.getByText(/on a \$80\.00 limit/)).toBeVisible();
   await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
   await bar.getByLabel('Find a drink to add').fill('vodka soda');
   await bar.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
@@ -136,4 +139,52 @@ test('a drink whose answer was lost is retried with the same key, so the tab get
   expect(bodies[1].idempotencyKey).toBe(bodies[0].idempotencyKey);
   const [tab] = app.service.listTabs({ venueId: 'small-victories', id: 'manager-a', role: 'manager' });
   expect(tab.lines.filter(line => !line.removed)).toHaveLength(1);
+});
+
+test('over the hold, the guest is asked on their phone, approves more room in one tap, and the bartender adds the drink', async ({ browser }) => {
+  const errors = [];
+  const phone = async (width) => {
+    const page = await (await browser.newContext({ viewport: { width, height: 900 } })).newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(address);
+    return page;
+  };
+  const guest = await phone(390);
+  await guest.getByRole('button', { name: 'Tab', exact: true }).click();
+  await guest.getByRole('button', { name: 'Open a tab', exact: true }).click();
+  await guest.getByLabel('First name').fill('Ana');
+  await guest.getByLabel('Last name').fill('Ruiz');
+  await guest.getByRole('button', { name: 'Open tab', exact: true }).click();
+  await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible();
+  const bar = await phone(1280);
+  await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await bar.getByRole('button', { name: /^Tabs/ }).click();
+  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
+  // Four $11 drinks fit in the $60 hold at a 25% tip; the fifth does not.
+  for (let added = 1; added <= 4; added += 1) {
+    await bar.getByLabel('Find a drink to add').fill('vodka soda');
+    await bar.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
+    await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toHaveCount(added);
+  }
+  await bar.getByLabel('Find a drink to add').fill('vodka soda');
+  await bar.getByRole('button', { name: 'Ask the guest for room for Vodka soda' }).click();
+  await expect(bar.getByText('We’ve asked the guest to approve more room on their phone.').first()).toBeVisible();
+  await expect(bar.getByText('Waiting for guest')).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toHaveCount(4);
+  // The guest sees the ask (no amounts) and approves a bigger hold.
+  await expect(guest.getByText('Your bartender needs more room on your tab to add your next drink.')).toBeVisible({ timeout: 15_000 });
+  await expect(guest.locator('.receipt')).not.toContainText('limit');
+  await shot(guest, '9-guest-room-ask');
+  await guest.getByRole('button', { name: 'Approve more room' }).click();
+  await expect(guest.locator('dialog[open]')).not.toContainText('$');
+  await shot(guest, '10-guest-room-dialog');
+  await guest.locator('dialog[open]').getByRole('button', { name: 'Approve more room' }).click();
+  await expect(guest.getByText('Done. Your bartender can keep pouring.')).toBeVisible();
+  await expect(guest.getByText(/needs more room/)).toHaveCount(0);
+  // The bartender's screen picks up the bigger hold on its next refresh.
+  await bar.getByLabel('Find a drink to add').fill('vodka soda');
+  await bar.getByRole('button', { name: 'Add Vodka soda to the tab' }).click({ timeout: 15_000 });
+  await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toHaveCount(5);
+  expect(errors).toEqual([]);
 });

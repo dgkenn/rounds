@@ -22,10 +22,10 @@ try {
   await expect(guest.getByRole('heading', { name: 'How are you drinking tonight?' })).toBeVisible({ timeout: 30_000 });
   await shot(guest, '1-guest-choice'); step('choice screen');
   await guest.getByRole('button', { name: /Start a tab/ }).click();
-  await guest.getByRole('button', { name: /Open a tab · \$/ }).click();
+  await guest.getByRole('button', { name: 'Open a tab', exact: true }).click();
   await guest.getByLabel('First name').fill('Live');
   await guest.getByLabel('Last name').fill(last);
-  await guest.getByRole('button', { name: /^Hold \$[\d.]+ and open tab$/ }).click();
+  await guest.getByRole('button', { name: 'Open tab', exact: true }).click();
   await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(guest.locator('#tab-qr img')).toBeVisible();
   await shot(guest, '2-guest-tab-open'); step('guest opened a tab with a QR');
