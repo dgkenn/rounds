@@ -47,6 +47,14 @@ const outboxSlice = (rows) => {
 const paymentLeaseMs = 60 * 1000;
 // Demonstration pricing: Rounds takes a flat 99 cents per order from the guest, shown as its own line. The venue pays no per-order fee.
 const pricing = Object.freeze({ taxBps: 625, customerFee: 99, merchantFee: 0 });
+// When a bar uses its own Square account, Square splits Rounds' share off each payment as an application fee, after taking its
+// processing from the whole payment. Rounds leaves 5% of its fee with the bar to cover that processing, so the bar never pays for
+// Rounds' fee (user decision, 2026-12-10). Square caps the fee at 60% of a payment under $5, 90% above.
+const processingAllowanceBps = 500;
+export function roundsShare(total) {
+  const share = pricing.customerFee - Math.ceil((pricing.customerFee * processingAllowanceBps) / 10000);
+  return Math.max(0, Math.min(share, Math.floor((total * (total < 500 ? 6000 : 9000)) / 10000)));
+}
 const isBoolean = (value) => typeof value === 'boolean';
 // simulator: per-order outbox. toast_closeout: nightly verified close-out. The others are reserved and unsupported.
 const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 'checkmate']);
@@ -636,11 +644,32 @@ export class RoundsService {
     this.#event(order.venue_id, order.id, type, actorId, order.version + 1, detail);
   }
 
+  // Money still on its way on this venue's payment account: holds not yet captured or released, open tabs, saved cards, pending or
+  // unknown operations and unsettled refunds. Those must finish on the account that started them, so the bar's Square account
+  // cannot be switched or disconnected meanwhile.
+  moneyInFlight(venueId) {
+    const one = (sql) => Boolean(this.#db.prepare(sql).get(venueId));
+    return one(`SELECT 1 FROM orders WHERE venue_id = ? AND payment_state IN (${unresolvedPayments}, 'authorization_confirmed') LIMIT 1`)
+      || one(`SELECT 1 FROM payment_operations AS op JOIN orders ON orders.id = op.order_id WHERE orders.venue_id = ? AND op.state IN ('pending','unknown') LIMIT 1`)
+      || one(`SELECT 1 FROM tabs WHERE venue_id = ? AND state IN ('opening','open') LIMIT 1`)
+      || one(`SELECT 1 FROM tab_operations AS op JOIN tabs ON tabs.id = op.tab_id WHERE tabs.venue_id = ? AND op.state IN ('pending','unknown') LIMIT 1`)
+      || one(`SELECT 1 FROM tab_cards JOIN tabs ON tabs.id = tab_cards.tab_id WHERE tabs.venue_id = ? AND tab_cards.state IN ('saving','saved','removing') LIMIT 1`);
+  }
+
+  // A bar that uses its own Square account must have connected it before a guest's card is held.
+  #requirePaymentsReady(venueId) {
+    requireCondition(!this.payments.ready || this.payments.ready(venueId), 409, 'payments_not_connected',
+      'This bar hasn’t finished setting up card payments yet. Order at the bar for now.');
+  }
+
   #newPayment(order, kind, specifics = {}, clientKey = null, operationDate = null) {
+    if (kind === 'authorize') this.#requirePaymentsReady(order.venue_id);
     const key = randomUUID();
     const now = Date.now();
+    const total = JSON.parse(order.money).total;
     const params = { venueId: order.venue_id, orderId: order.id, providerId: order.provider_id,
-      currency: order.currency, amount: JSON.parse(order.money).total, requestedAt: now, ...specifics };
+      currency: order.currency, amount: total, requestedAt: now,
+      ...(['authorize', 'capture'].includes(kind) ? { appFee: roundsShare(total) } : {}), ...specifics };
     this.#db.prepare(`INSERT INTO payment_operations(key, order_id, kind, client_key, params, next_attempt_at, created_at, business_date)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(key, order.id, kind, clientKey, JSON.stringify(params), now, now, operationDate);
     return key;
@@ -908,7 +937,11 @@ export class RoundsService {
       requireCondition(reservation === 0, 409, 'refund_pending', 'Resolve the current refund before starting another.');
       this.#advance(order, { payment_state: 'refund_requested', fulfillment: order.fulfillment === 'served' ? 'served' : 'held' },
         'refund_requested', actor.id, { amount });
-      return this.#newPayment(order, 'refund', { amount }, idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
+      // A full refund gives the guest everything back, so Rounds returns its share with the refund that completes it; a partial
+      // refund (a drink) is the bar's alone.
+      const total = JSON.parse(order.money).total;
+      const appFee = order.refunded + amount === total ? Math.min(roundsShare(total), amount) : 0;
+      return this.#newPayment(order, 'refund', { amount, appFee }, idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
     });
     await this.#processPayment(key);
     // A declined refund is an answer the manager must see, on the first call and on every replay of its key.
@@ -964,10 +997,11 @@ export class RoundsService {
   // order always agree.
   // A hold on the guest's saved card (card) is placed without them: it carries the card, never a payment token.
   #newTabHold(tab, amount, payment, clientKey, card = null) {
+    this.#requirePaymentsReady(tab.venue_id);
     const key = randomUUID();
     const now = Date.now();
     const expiresAt = tab.auto_close_at + tabHoldBuffer;
-    const params = { venueId: tab.venue_id, orderId: randomUUID(), tabId: tab.id, currency: 'USD', amount, requestedAt: now, expiresAt,
+    const params = { venueId: tab.venue_id, orderId: randomUUID(), tabId: tab.id, currency: 'USD', amount, appFee: roundsShare(amount), requestedAt: now, expiresAt,
       holdMinutes: Math.ceil((expiresAt - now) / 60000),
       ...(card ? { method: 'card_on_file', cardId: card.card_id, customerRef: card.customer_ref, merchantInitiated: true }
         : { ...(payment ? { method: payment.method } : {}), ...(this.payments.requiresSource ? { sourceId: payment.sourceId } : {}) }) };
@@ -1962,7 +1996,7 @@ export class RoundsService {
     const money = (cents) => `$${(cents / 100).toFixed(2)}`;
     for (const target of this.#auditTargets(venueId, dueOnly, limit, all)) {
       let record;
-      try { record = await this.payments.inspect(target.providerId); } catch { failed += 1; continue; }
+      try { record = await this.payments.inspect(target.providerId, target.owner.venueId); } catch { failed += 1; continue; }
       if (this.#closed) break;
       const { expect } = target;
       const problems = [];

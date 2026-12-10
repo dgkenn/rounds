@@ -232,23 +232,29 @@ test('Square: if a tab hold that could not be lowered then expires, the capture 
 
 test('live payments start only on purpose and fully configured; the sandbox never falls back silently', async (t) => {
   const { squareSettings } = await import('../src/payments/square-provider.mjs');
-  const prod = { SQUARE_ACCESS_TOKEN: 'p', SQUARE_LOCATION_ID: 'L', SQUARE_APPLICATION_ID: 'sq0idp-x', SQUARE_WEBHOOK_SIGNATURE_KEY: 'k' };
+  // Rule changed 2026-12-10 (user decision): live money goes only to bars that connected their own Square account, so live needs the
+  // application secret and ROUNDS_TOKEN_KEY, and refuses a direct access token. Full cases: test/square-connect.test.mjs.
+  const prod = { SQUARE_APPLICATION_ID: 'sq0idp-x', SQUARE_APPLICATION_SECRET: 's', SQUARE_WEBHOOK_SIGNATURE_KEY: 'k', ROUNDS_TOKEN_KEY: 'a'.repeat(64) };
   assert.equal(squareSettings({}), null);
   assert.equal(squareSettings({ SQUARE_SANDBOX_ACCESS_TOKEN: 's', SQUARE_SANDBOX_LOCATION_ID: 'L', SQUARE_SANDBOX_APPLICATION_ID: 'a' }).environment, 'sandbox');
   assert.throws(() => squareSettings(prod), /ROUNDS_LIVE_PAYMENTS is not on/);
   assert.throws(() => squareSettings({ ...prod, ROUNDS_LIVE_PAYMENTS: 'yes' }), /exactly "on"/);
-  assert.throws(() => squareSettings({ ROUNDS_LIVE_PAYMENTS: 'on', SQUARE_ACCESS_TOKEN: 'p' }), /SQUARE_LOCATION_ID, SQUARE_APPLICATION_ID, SQUARE_WEBHOOK_SIGNATURE_KEY/);
+  assert.throws(() => squareSettings({ ROUNDS_LIVE_PAYMENTS: 'on', SQUARE_APPLICATION_ID: 'x' }), /SQUARE_APPLICATION_SECRET, SQUARE_WEBHOOK_SIGNATURE_KEY, ROUNDS_TOKEN_KEY/);
+  assert.throws(() => squareSettings({ ...prod, SQUARE_ACCESS_TOKEN: 'p', ROUNDS_LIVE_PAYMENTS: 'on' }), /each bar’s own connected Square account/);
   assert.equal(squareSettings({ ...prod, ROUNDS_LIVE_PAYMENTS: 'on' }).environment, 'production');
 
   const { createApplication } = await import('../src/server.mjs');
   const { hashPassword } = await import('../src/accounts.mjs');
   const owner = { username: 'owner-test', passwordHash: await hashPassword('correct horse 42') };
-  const square = { environment: 'production', accessToken: 'test-only-token', locationId: 'LOC1', applicationId: 'sq0idp-test', webhookSignatureKey: 'k' };
+  const square = { environment: 'production', platform: true, applicationId: 'sq0idp-test', applicationSecret: 'test-only-secret', tokenKey: Buffer.alloc(32, 7),
+    webhookSignatureKey: 'k' };
   const folder = mkdtempSync(join(tmpdir(), 'rounds-live-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   await assert.rejects(createApplication({ dataDir: folder, workerInterval: 0, square }), /public host and the owner/);
   await assert.rejects(createApplication({ dataDir: folder, workerInterval: 0, square, owner, publicHost: 'rounds.example' }), /replicated storage/);
   await assert.rejects(createApplication({ dataDir: folder, workerInterval: 0, square: { ...square, webhookSignatureKey: null }, owner, publicHost: 'rounds.example', durableStorage: true }), /SQUARE_WEBHOOK_SIGNATURE_KEY/);
+  await assert.rejects(createApplication({ dataDir: folder, workerInterval: 0, square: { environment: 'production', accessToken: 't', locationId: 'L', applicationId: 'sq0idp-test', webhookSignatureKey: 'k' },
+    owner, publicHost: 'rounds.example', durableStorage: true }), /each bar’s own connected Square account/);
   const app = await createApplication({ dataDir: folder, workerInterval: 0, square, owner, publicHost: 'rounds.example', durableStorage: true });
   const url = await app.listen(0);
   t.after(() => app.close());

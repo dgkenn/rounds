@@ -37,6 +37,9 @@ const ROUTES = [
   ['POST', '/api/simulator/toast/enter'], ['POST', '/api/demo/patron'], ['GET', '/api/push/key'], ['POST', '/api/push/subscribe'],
   ['GET', '/api/tabs'], ['POST', '/api/tabs'], ['GET', '/api/tabs/:id'], ['GET', '/api/tabs/:id/qr'],
   ...['drinks', 'remove', 'tip', 'raise', 'close', 'card'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
+  // A bar's own Square account: managers of that venue only; the callback is spent by its single-use state (test/square-connect.test.mjs).
+  ['GET', '/api/square/connection'], ['POST', '/api/square/connect'], ['POST', '/api/square/location'], ['POST', '/api/square/disconnect'],
+  ['GET', '/api/square/oauth/callback'],
   ['GET', '/api/orders/:id'], ['GET', '/api/orders/:id/qr'],
   ...['claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume'].map((action) => ['POST', `/api/orders/:id/${action}`]),
 ];

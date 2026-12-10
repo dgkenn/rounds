@@ -614,6 +614,25 @@ async function confirmEmailLink() {
   }
 }
 
+// Back from Square's approval page: #square=<result>. Shown once, then taken out of the address bar.
+const squareResults = {
+  connected: ['Square is connected. Guests now pay the bar directly.', ''],
+  denied: ['Square wasn’t connected: the request was declined in Square.', 'warning'],
+  invalid_state: ['That Square link expired. Start again from Card payments.', 'warning'],
+  money_in_flight: ['Finish open tabs and pending payments before switching Square accounts.', 'warning'],
+  wrong_manager: ['Sign in as the manager who started connecting Square, then try again.', 'warning'],
+  no_card_location: ['That Square account has no active US location that can take cards.', 'warning'],
+};
+function takeSquareResult() {
+  const match = /^#square=([a-z_]{1,40})$/.exec(location.hash);
+  if (!match) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  const [message, type] = squareResults[match[1]] ?? ['Square didn’t finish connecting. Try again.', 'warning'];
+  state.squareConnection = null;
+  state.managerView = 'staff';
+  setTimeout(() => toast(message, type), 0);
+}
+
 // An emailed link opened in a tab that already has Rounds open.
 function accountLinkArrived() {
   const kind = takeAccountLinks();
@@ -793,7 +812,7 @@ async function acceptInvite() {
 
 async function start({ picked = false, fresh = false } = {}) {
   if (!picked) {
-    if (!fresh) { takeAccountLinks(); takeLinks(); takeClaimLink(); }
+    if (!fresh) { takeAccountLinks(); takeSquareResult(); takeLinks(); takeClaimLink(); }
     const [options, bars, account, payOptions] = await Promise.all([
       request('/sign-in-options', { token: null }).catch(() => null),
       request('/bars', { token: null }).catch(() => []),
@@ -1229,7 +1248,7 @@ function managerWorkspace() {
     ['Orders & refunds', 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView && !staffView],
     ['Menu availability', 'manager-view', 'menu', menuView],
     ['Sync & event log', 'manager-view', 'activity', activity],
-    ...(hosted() ? [['Staff & bar QR', 'manager-view', 'staff', staffView]] : []),
+    ...(hosted() ? [[state.payOptions?.platform ? 'Payments, staff & QR' : 'Staff & bar QR', 'manager-view', 'staff', staffView]] : []),
   ], 'Manager views');
   const metricGrid = metrics && overview ? `<div class="metric-grid manager-metrics">${metric('Orders', metrics.orders)}${metric('Charged', money(metrics.captured), 'lime')}${metric('Refunded', money(metrics.refunded))}${metric('Waiting for POS', metrics.pendingPos, metrics.pendingPos ? 'amber' : '')}${metric('Payments to check', metrics.uncertainPayments, metrics.uncertainPayments ? 'amber' : '')}${metric('Books', metrics.ledgerBalance ? money(metrics.ledgerBalance) : 'Balanced', metrics.ledgerBalance ? 'amber' : '')}</div>` : '';
   const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : refundPanel();
@@ -1237,12 +1256,34 @@ function managerWorkspace() {
 }
 
 // Owner: invite staff by link, see who is on the team, remove people. Every manager: the QR to put on the bar.
+// The bar's own Square account: guests' payments go straight to the bar. Shown only when the server connects bars to Square.
+function squarePanel() {
+  if (!state.payOptions?.platform) return '';
+  const square = state.squareConnection;
+  const heading = panelHeading('Card payments');
+  if (!square) return `<section class="panel">${heading}<div class="panel-body"><p>Loading…</p></div></section>`;
+  if (!square.connected) {
+    const revoked = square.state === 'revoked';
+    return `<section class="panel">${heading}<div class="panel-body stack"><p>${revoked ? 'Rounds was removed in Square, so guests can’t pay by card here. Connect again to take payments.'
+      : 'Connect the bar’s Square account. Guests then pay the bar directly, and Square deposits the money in the bar’s account as usual.'}</p>
+      ${option('Connect Square', 'square-connect', '', { className: 'btn btn-primary', disabled: prohibited() })}</div></section>`;
+  }
+  const choose = square.locations.length > 1
+    ? `<form id="square-location-form" class="invite-form"><div class="field"><label for="square-location">Location that takes Rounds orders</label><select id="square-location" name="locationId">${square.locationId ? '' : '<option value="">Choose a location</option>'}${square.locations.map(place => `<option value="${escape(place.id)}"${place.id === square.locationId ? ' selected' : ''}>${escape(place.name)}</option>`).join('')}</select></div><button class="btn"${prohibited() ? ' disabled' : ''}>Save</button></form>`
+    : `<p>Location: <strong>${escape(square.locationName ?? '')}</strong></p>`;
+  const waiting = square.locationId ? '' : '<p class="form-error">Choose a location before guests can pay.</p>';
+  const problem = square.problem ? '<p class="fine-print">Square needs attention: Rounds couldn’t renew access. It keeps working for now; the owner has been told.</p>' : '';
+  return `<section class="panel">${heading}<div class="panel-body stack"><p>Connected to <strong>${escape(square.businessName ?? 'your Square account')}</strong>${square.environment === 'sandbox' ? ' (Square sandbox: test cards only)' : ''}.</p>
+    ${choose}${waiting}${problem}${square.applePay === 'verified' ? '<p class="fine-print">Apple Pay is ready.</p>' : ''}
+    ${option('Disconnect Square', 'square-disconnect', '', { className: 'btn btn-small btn-danger', disabled: prohibited() })}</div></section>`;
+}
+
 function staffPanel() {
   const venueName = state.options?.venues?.[state.venueId] ?? 'this bar';
   const qr = `<section class="panel">${panelHeading('Bar QR')}<div class="panel-body bar-qr">${state.venueQr
     ? `<img src="${escape(state.venueQr)}" alt="QR code that opens Rounds at ${escape(venueName)}"><div class="stack"><p>Print this and put it on the bar. Guests scan it with their phone camera to open the ${escape(venueName)} menu and sign in.</p><a class="btn" href="${escape(state.venueQr)}" download="${escape(state.venueId)}-bar-qr.svg">Download QR</a></div>`
     : '<p>Loading the QR…</p>'}</div></section>`;
-  if (!state.account?.owner) return `<div class="stack">${qr}<section class="panel">${panelHeading('Staff')}<div class="panel-body"><p>Only the owner can invite or remove staff.</p></div></section></div>`;
+  if (!state.account?.owner) return `<div class="stack">${squarePanel()}${qr}<section class="panel">${panelHeading('Staff')}<div class="panel-body"><p>Only the owner can invite or remove staff.</p></div></section></div>`;
   const admin = state.staffAdmin;
   const roleName = role => role === 'manager' ? 'Manager' : 'Bartender';
   const members = admin?.members ?? [];
@@ -1258,7 +1299,7 @@ function staffPanel() {
   const grant = `<form id="grant-form" class="invite-form"><div class="field"><label for="grant-email">Their Rounds email</label><input id="grant-email" name="email" type="email" required autocomplete="off"></div>
       <div class="field"><label for="grant-role">Role</label><select id="grant-role" name="role"><option value="bartender">Bartender</option><option value="manager">Manager</option></select></div>
       <button class="btn"${prohibited() ? ' disabled' : ''}>Add to staff</button></form>`;
-  return `<div class="manager-layout">
+  return `<div class="manager-layout">${squarePanel()}
     <section class="panel">${panelHeading('Invite staff')}<div class="panel-body stack">${form}${link}<h3>Already on Rounds?</h3><p class="fine-print">If they made their own account, add them by email.</p>${grant}</div></section>
     <section class="panel">${panelHeading('Team', chip(`${members.length} ${members.length === 1 ? 'person' : 'people'}`))}<div class="panel-body stack">${memberRows}${inviteRows ? `<h3>Pending invites</h3>${inviteRows}` : ''}</div></section>
   </div>${qr}`;
@@ -1402,6 +1443,7 @@ async function loadExtras({ redraw = true } = {}) {
     if (state.managerView === 'staff') {
       if (!state.venueQr) changes.venueQr = URL.createObjectURL(await request('/venue-qr', { format: 'blob' }));
       if (state.account?.owner) changes.staffAdmin = await request('/staff');
+      if (state.payOptions?.platform) changes.squareConnection = await request('/square/connection');
     }
     if (!state.bridge && state.managerView !== 'staff') changes.bridge = await request('/bridge/status');
     if (state.managerView === 'menu') changes.menuSource = await request('/menu/source');
@@ -1507,7 +1549,6 @@ function sheetView(sheet) {
   return `<div class="sheet stack">${lines}
     <div class="price-lines">${totalRow('Subtotal', money(sheet.subtotal))}${totalRow(sheet.taxRates?.length > 1 ? `Tax at ${sheet.taxRates.map(rate => `${escape(rate / 100)}%`).join(' and ')} (rate changed tonight)` : `Tax at ${escape(sheet.taxBps / 100)}%`, money(sheet.expectedTax))}${totalRow('Tips', money(sheet.tips))}${totalRow('Orders', String(sheet.orderCount))}</div>
     ${tips ? `<div class="stack"><h4>Tips by bartender</h4><div class="price-lines">${tips}</div></div>` : ''}
-    ${sheet.excludedCustomerFees ? `<p class="fine-print">Rounds service fees of ${money(sheet.excludedCustomerFees)} stay out of Toast.</p>` : ''}
     ${sheet.excludedOrders.length ? `<p class="fine-print">${count(sheet.excludedOrders.length, 'order')} fully refunded tonight ${sheet.excludedOrders.length === 1 ? 'is' : 'are'} left off the sheet.</p>` : ''}
     ${refunds ? `<div class="stack"><h4>Refunds (not entered in Toast)</h4><p class="fine-print">Listed for the accountant. Do not refund these in Toast.</p><div class="price-lines">${refunds}</div></div>` : ''}
     ${carried ? `<div class="stack"><h4>Carried forward from earlier nights</h4><ul class="carried-list">${carried}</ul></div>` : ''}</div>`;
@@ -1838,7 +1879,8 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
   walletRequests = [];
   try {
     const Square = await loadSquare();
-    const payments = Square.payments(state.payOptions.applicationId, state.payOptions.locationId);
+    // With connected bars each bar takes payments at its own Square location.
+    const payments = Square.payments(state.payOptions.applicationId, state.payOptions.locations?.[state.venueId] ?? state.payOptions.locationId);
     const card = await payments.card({ style: {
       '.input-container': { borderColor: '#34457A', borderRadius: '6px' }, '.input-container.is-focus': { borderColor: '#5CE1E6' },
       // Square draws its field on white, so the typed text is dark ink.
@@ -2779,6 +2821,12 @@ const actionHandlers = {
   },
   'share-invite': () => navigator.share?.({ title: 'Join the Rounds team', text: `You're invited to work on Rounds at ${state.options?.venues?.[state.venueId] ?? 'the bar'}.`, url: state.inviteLink.link }).catch(() => {}),
   'invite-revoke': id => staffCall('/staff/invites/revoke', { id }, 'Invite withdrawn. That link no longer works.'),
+  // Square's own page asks the bar owner to sign in and approve; Square sends the browser back to #square=<result>.
+  'square-connect': () => perform(async () => { location.assign((await request('/square/connect', { method: 'POST', body: {} })).url); }),
+  'square-disconnect': () => openDialog('Disconnect Square', `<form class="stack"><p>Disconnect the bar’s Square account? Guests won’t be able to pay by card in Rounds until it’s connected again. Open tabs and pending payments must finish first.</p><button class="btn btn-danger">Disconnect</button></form>`, () => {
+    dialog.close();
+    return perform(async () => { state.squareConnection = await request('/square/disconnect', { method: 'POST', body: {} }); }, 'Square disconnected.');
+  }),
   'staff-remove': id => {
     const member = state.staffAdmin?.members.find(person => person.id === id);
     if (!member) return;
@@ -2968,6 +3016,12 @@ document.addEventListener('submit', event => {
     accountCall('/account/password', { current: String(form.get('current') ?? ''), next: String(form.get('next') ?? '') }, 'Password saved. Other devices were signed out.');
     return;
   }
+  if (event.target.id === 'square-location-form') {
+    event.preventDefault();
+    const locationId = String(new FormData(event.target).get('locationId') ?? '');
+    if (!locationId) return;
+    return perform(async () => { state.squareConnection = await request('/square/location', { method: 'POST', body: { locationId } }); }, 'Location saved.');
+  }
   if (event.target.id === 'grant-form') {
     event.preventDefault();
     const fields = new FormData(event.target);
@@ -3008,7 +3062,7 @@ document.addEventListener('submit', event => {
 $('#close-dialog').addEventListener('click', () => dialog.close());
 window.addEventListener('offline', () => { setConnection(false); render(); });
 // The app already open on the bar tablet when the camera app hands it a pickup link.
-window.addEventListener('hashchange', () => { accountLinkArrived(); takeClaimLink(); consumeClaimLink(); });
+window.addEventListener('hashchange', () => { accountLinkArrived(); takeSquareResult(); takeClaimLink(); consumeClaimLink(); });
 window.addEventListener('online', () => refresh({ forceRender: true }));
 document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 3500);

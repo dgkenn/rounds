@@ -2,6 +2,19 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Each bar's own Square account; Rounds' fee split off (2026-12-10)
+
+User decisions: the fee goes to the user's Square account and the rest to the bar; the bar must not pay anything because of Rounds' fee; managers are not shown the fee; the bar keeps Square's normal online card rate on its own share. Design: `docs/superpowers/specs/2026-12-10-square-connect-fee-split-design.md`.
+
+- **Connect:** Manager → Payments, staff & QR → Connect Square (Square OAuth, code flow). `src/payments/square-connect.mjs`: single-use 10-minute state bound to the venue and manager; tokens encrypted with AES-256-GCM (`ROUNDS_TOKEN_KEY`, venue bound in); active USD card locations only; Apple Pay registered for the bar with its token; renewal every 7 days, reported after 8; disconnect, location change or account switch refused while money is in flight (`moneyInFlight`); `oauth.authorization.revoked` webhook stops the bar's payments at once.
+- **Payments:** `SquarePayments` takes `connections`: each venue's operations use only its own token and location; a bar that is not connected is refused before anything reaches Square (`payments_not_connected`).
+- **Fee:** `roundsShare(total)` = 94¢ (99¢ less 5% for Square's processing on it), at most 60% under $5. Sent as `app_fee_money` on holds and captures; a tab closing below its hold lowers amount and fee in one UpdatePayment; the refund that completes a full refund returns Rounds' share; partial refunds are the bar's. Stored in the operation's parameters, so a retry sends the same fee. The internal ledger still books the 99¢ fee line as before; Square's own reports show the 94/5 split.
+- **Removed:** the close-out sheet's "Rounds service fees … stay out of Toast" line (managers are not shown the fee).
+- **Rule change (user decision):** live mode now needs `SQUARE_APPLICATION_SECRET` and `ROUNDS_TOKEN_KEY` and refuses a direct `SQUARE_ACCESS_TOKEN`/`SQUARE_LOCATION_ID`. The two assertions in `test/square-provider.test.mjs` that pinned the old live settings were changed for this reason; nothing else was weakened.
+- **Tests:** `test/square-connect.test.mjs` (9): fee arithmetic; settings; the whole connect → pay → capture → partial and full refund → disconnect path over HTTP against a fake Square with two Square accounts; tab hold and lowered capture; revocation over a signed webhook; state expiry, single use and manager binding; tokens not movable between venues; renewal; per-venue isolation. `test/fake-square.mjs` gained OAuth, multiple accounts and app fees.
+- **Mutation checks (caught):** no app fee; no "not connected" check; reusable state; venue not bound into the encryption; fee taken on a partial refund; any manager may finish; account switch with money in flight. Survived (harmless): dropping the separate fee-reset check when a tab is lowered, because the fee is always sent with the lowered amount.
+- **Not verified:** a real Square sandbox OAuth connection (needs `SQUARE_SANDBOX_APPLICATION_SECRET`, the redirect URL in the console, and a second sandbox seller account to act as the bar), real `app_fee_money` deposits, Square's response to `app_fee_money` on UpdatePayment for a lowered tab, and the Apple Pay domain registration API.
+
 ## Square webhooks and Apple Pay domain checked live (2026-12-10)
 
 The user registered the sandbox webhook subscription and the Apple Pay sandbox domain; both settings are on Render.

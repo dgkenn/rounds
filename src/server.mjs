@@ -13,6 +13,7 @@ import { Identity, normalEmail, ownerId, rememberSeconds } from './identity.mjs'
 import { createMailer, resetEmail, verificationEmail } from './email.mjs';
 import { barDirectory } from './bars.mjs';
 import { SquarePayments, squareSettings } from './payments/square-provider.mjs';
+import { SquareConnections, SquareConnectError } from './payments/square-connect.mjs';
 import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
 import { businessDate } from './bridge/business-date.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
@@ -112,6 +113,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   if (live && (!publicHost || !owner)) throw new Error('Live payments need the public host and the owner sign-in.');
   if (live && !durableStorage) throw new Error('Live payments need replicated storage (LITESTREAM_BUCKET and its settings).');
   if (live && !square.webhookSignatureKey) throw new Error('Live payments need SQUARE_WEBHOOK_SIGNATURE_KEY.');
+  if (live && !square.platform) throw new Error('Live payments go to each bar’s own connected Square account (SQUARE_APPLICATION_SECRET).');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
     throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
   }
@@ -125,12 +127,20 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const toast = openToast(dataDir);
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
   const identity = owner ? new Identity(sessions.db, { owner, venues }) : null;
+  // Each bar's own Square account (square-connect.mjs), when the Square app's secret is set. Square sends the manager back to the
+  // public host after they approve; tests pass square.redirectUrl.
+  const squareReturn = square?.redirectUrl ?? (publicHost ? `https://${publicHost}/api/square/oauth/callback` : null);
+  if (square?.platform && !squareReturn) throw new Error('Connecting bars to Square needs the public host.');
+  const connections = square?.platform ? new SquareConnections({ environment: square.environment, applicationId: square.applicationId,
+    applicationSecret: square.applicationSecret, tokenKey: square.tokenKey, redirectUrl: squareReturn, domain: publicHost,
+    dbPath: resolve(dataDir, 'square-journal.sqlite'), ...(square.fetchImpl && { fetchImpl: square.fetchImpl }) }) : null;
   const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black, bigTip,
     ...(identity && { staff: identity }),
     // Bar-close notices go out only from the hosted app, signed for its public address.
     ...(publicHost && { push: { fetchImpl: fetch, subject: `https://${publicHost}` } }),
     // Square sandbox (test cards only) when its three settings are present; otherwise the labelled simulator.
-    ...(square && { payments: () => new SquarePayments({ environment: square.environment, accessToken: square.accessToken, locationId: square.locationId,
+    ...(square && { payments: () => new SquarePayments({ environment: square.environment,
+      ...(connections ? { connections } : { accessToken: square.accessToken, locationId: square.locationId }),
       journalPath: resolve(dataDir, 'square-journal.sqlite'), ...(square.fetchImpl && { fetchImpl: square.fetchImpl }) }) }) });
   // Demo mode (demo: true, ROUNDS_DEMO=on): anyone can try every view without an account. It is a separate world:
   // its own databases under data/demo (wiped at each start), simulated payments and Toast, the local Bartender A/B
@@ -145,8 +155,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     demoWorld = { toast: demoToast, sessions: new SessionStore(resolve(demoDir, 'sessions.sqlite')),
       service: new RoundsService({ dbPath: resolve(demoDir, 'rounds.sqlite'), providerPath: resolve(demoDir, 'provider.sqlite'), toast: demoToast.adapter, black, bigTip }) };
   }
+  // With connected bars each venue pays at its own Square location (not secret: Square's page needs it in the browser).
+  const barLocations = () => Object.fromEntries(Object.keys(venues).map((id) => [id, connections.status(id)]).filter(([, status]) => status.connected && status.locationId)
+    .map(([id, status]) => [id, status.locationId]));
   const paymentOptions = square
-    ? { provider: service.payments.kind, live, label: service.payments.label, applicationId: square.applicationId, locationId: square.locationId,
+    ? { provider: service.payments.kind, live, label: service.payments.label, applicationId: square.applicationId, locationId: square.locationId ?? null,
+      platform: Boolean(connections),
       sdk: live ? 'https://web.squarecdn.com/v1/square.js' : 'https://sandbox.web.squarecdn.com/v1/square.js', methods: ['card', 'apple_pay', 'google_pay'] }
     : { provider: 'simulator', label: service.payments.label, methods: ['simulated'] };
   // Square's secure card field and wallets load from Square, Google Pay and Cardinal (3-D Secure); allowed only when Square is on,
@@ -201,6 +215,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     return activeTick;
   };
   const timer = workerInterval > 0 ? setInterval(tick, workerInterval) : null;
+  // Square tokens are renewed every 7 days; checked hourly (and soon after start).
+  const renewSquare = () => connections?.refreshDue().catch((error) => console.error('Square token renewal skipped', { error: error?.message }));
+  const squareTimer = connections && workerInterval > 0 ? setInterval(renewSquare, 3600_000) : null;
+  squareTimer?.unref?.();
+  if (connections && workerInterval > 0) setTimeout(renewSquare, 30_000).unref?.();
   timer?.unref();
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -269,10 +288,29 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             url: `https://${publicHost}/api/webhooks/square` })) throw fail(403, 'BAD_SIGNATURE', 'Signature check failed.');
           let event;
           try { event = JSON.parse(body.toString('utf8')); } catch { throw fail(400, 'INVALID_JSON', 'Request contains invalid JSON.'); }
+          // The bar removed Rounds in its Square dashboard: stop using that account at once.
+          if (connections && event?.type === 'oauth.authorization.revoked') {
+            return json(200, { data: { revoked: connections.knowsMerchant(event.merchant_id) ? connections.revokedByMerchant(event.merchant_id) : 0 } });
+          }
           // Another Square account's events are not ours to record.
           const location = event?.data?.object?.payment?.location_id ?? event?.data?.object?.refund?.location_id ?? event?.data?.object?.dispute?.location_id;
-          if (location && location !== square.locationId) return json(200, { data: { ignored: true } });
+          if (location && (connections ? !connections.venueForLocation(location) : location !== square.locationId)) return json(200, { data: { ignored: true } });
           return json(200, { data: service.recordProviderEvent(event) });
+        }
+        if (req.method === 'GET' && path === '/api/square/oauth/callback') {
+          if (!connections) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          const query = new URL(req.url, 'http://local').searchParams;
+          const back = (result) => { res.writeHead(303, { Location: `/#square=${result}`, 'Cache-Control': 'no-store' }); res.end(); };
+          if (query.get('error')) return back(query.get('error') === 'access_denied' ? 'denied' : 'failed');
+          const cookieUser = identity ? identity.sessionUser(readCookie(req.headers.cookie, 'rounds_account')) : null;
+          try {
+            await connections.complete({ state: query.get('state'), code: query.get('code'), userId: cookieUser,
+              outstanding: (venueId) => service.moneyInFlight(venueId) });
+            return back('connected');
+          } catch (error) {
+            if (error instanceof SquareConnectError) return back(error.code);
+            throw error;
+          }
         }
         const accountToken = readCookie(req.headers.cookie, 'rounds_account');
         const signedIn = identity ? identity.sessionUser(accountToken) : null;
@@ -292,7 +330,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), demo: Boolean(demoWorld), venues,
             email: Boolean(identity) && mailer.configured, outbox: Boolean(identity && mailer.outbox) } });
         }
-        if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: paymentOptions });
+        if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: connections ? { ...paymentOptions, locations: barLocations() } : paymentOptions });
         // The bar picker, before sign-in: bars on Rounds first, the rest greyed out.
         if (req.method === 'GET' && path === '/api/bars') return json(200, { data: barDirectory() });
         if (req.method === 'POST' && path === '/api/login') {
@@ -457,6 +495,30 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const requireOwner = () => {
           if (demoWorking || !identity || signedIn !== ownerId || actor.role !== 'manager') throw fail(403, 'OWNER_REQUIRED', 'Only the owner can manage staff.');
         };
+        if (path.startsWith('/api/square/')) {
+          if (demoWorking || !connections) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
+          const outstanding = (venueId) => service.moneyInFlight(venueId);
+          try {
+            if (req.method === 'GET' && path === '/api/square/connection') return json(200, { data: { ...connections.status(actor.venueId), environment: connections.environment } });
+            if (req.method === 'POST' && path === '/api/square/connect') {
+              await bodyOf(req);
+              return json(200, { data: { url: connections.startUrl({ venueId: actor.venueId, userId: signedIn ?? actor.id }) } });
+            }
+            if (req.method === 'POST' && path === '/api/square/location') {
+              const body = await bodyOf(req);
+              return json(200, { data: connections.chooseLocation(actor.venueId, body.locationId, { outstanding }) });
+            }
+            if (req.method === 'POST' && path === '/api/square/disconnect') {
+              await bodyOf(req);
+              return json(200, { data: await connections.disconnect(actor.venueId, { outstanding }) });
+            }
+          } catch (error) {
+            if (error instanceof SquareConnectError) throw fail(error.status, error.code, error.message);
+            throw error;
+          }
+          throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+        }
         if (req.method === 'GET' && path === '/api/staff/directory') {
           if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
           return json(200, { data: identity && !demoWorking ? identity.directory(actor.venueId)
@@ -645,12 +707,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     server, service, sessions, mailer,
     async listen(port = 4317) { await new Promise((accept, reject) => { server.once('error', reject); server.listen(port, host, accept); }); await tick(); return `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`; },
     toastMode: toast.mode,
-    async close() { if (timer) clearInterval(timer); if (server.listening) await new Promise(resolve => {
+    async close() { if (timer) clearInterval(timer); if (squareTimer) clearInterval(squareTimer); if (server.listening) await new Promise(resolve => {
       server.close(resolve);
       // A browser may hold spare connections that never carry a request; give in-flight requests a second, then drop the rest.
       server.closeIdleConnections();
       setTimeout(() => server.closeAllConnections(), 1000).unref();
-    }); await activeTick; sessions.close(); service.close(); toast.simulator?.close();
+    }); await activeTick; sessions.close(); service.close(); connections?.close(); toast.simulator?.close();
       if (demoWorld) { demoWorld.sessions.close(); demoWorld.service.close(); demoWorld.toast.simulator?.close(); } },
   };
 }
