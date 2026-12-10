@@ -2,6 +2,8 @@
 // environment: ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH (the .p8 file). Never prints the key or the token.
 //   node scripts/asc.mjs team <bundle id>   prints the Team ID the bundle ID is registered under
 //   node scripts/asc.mjs app <bundle id>    fails with a clear message if App Store Connect has no app for it
+//   node scripts/asc.mjs capabilities <bundle id>   turns on Push Notifications and Associated Domains for the
+//                                                   App ID when they are off (App.entitlements needs both)
 import { readFileSync } from 'node:fs';
 import { createPrivateKey, sign } from 'node:crypto';
 
@@ -35,4 +37,21 @@ if (command === 'team') {
   const found = await get(`/v1/apps?filter[bundleId]=${encodeURIComponent(bundleId)}&limit=5`);
   if (!found.data.some((row) => row.attributes.bundleId === bundleId)) stop(`App Store Connect has no app for ${bundleId}. Create it under Apps, then New App.`);
   console.log('App record found.');
+} else if (command === 'capabilities') {
+  const found = await get(`/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=5`);
+  const match = found.data.find((row) => row.attributes.identifier === bundleId);
+  if (!match) stop(`The bundle ID ${bundleId} is not registered. Add it in the developer portal under Identifiers.`);
+  const current = await get(`/v1/bundleIds/${match.id}/bundleIdCapabilities?limit=200`);
+  const on = new Set(current.data.map((row) => row.attributes.capabilityType));
+  for (const [type, label] of [['PUSH_NOTIFICATIONS', 'Push Notifications'], ['ASSOCIATED_DOMAINS', 'Associated Domains']]) {
+    if (on.has(type)) continue;
+    const response = await fetch('https://api.appstoreconnect.apple.com/v1/bundleIdCapabilities', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: { type: 'bundleIdCapabilities', attributes: { capabilityType: type }, relationships: { bundleId: { data: { type: 'bundleIds', id: match.id } } } } })
+    });
+    if (response.ok || response.status === 409) { console.log(`${label} turned on for ${bundleId}.`); continue; }
+    stop(`Could not turn on ${label} for ${bundleId} (${response.status}). Tick it on the App ID in the developer portal (Identifiers), or give the API key Admin access.`);
+  }
+  console.log('Capabilities ready.');
 } else stop('Unknown command.');

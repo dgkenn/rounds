@@ -4,7 +4,9 @@
   "webDir": "www",
   "server": {
     "url": "https://roundsdrinks.onrender.com",
-    "allowNavigation": ["roundsdrinks.onrender.com"],
+    "allowNavigation": [
+      "roundsdrinks.onrender.com"
+    ],
     "errorPath": "index.html"
   },
   "ios": {
@@ -14,7 +16,17 @@
     "scheme": "Rounds"
   },
   "plugins": {
-    "SplashScreen": { "launchShowDuration": 600, "backgroundColor": "#0b1026", "showSpinner": false },
-    "StatusBar": { "style": "DARK", "overlaysWebView": true }
+    "SplashScreen": {
+      "launchShowDuration": 600,
+      "backgroundColor": "#0b1026",
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "overlaysWebView": true
+    },
+    "PushNotifications": {
+      "presentationOptions": []
+    }
   }
 }

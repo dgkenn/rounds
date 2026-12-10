@@ -16,6 +16,16 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         return configuration
     }
 
+    // Capacitor's PushNotifications plugin waits for these. With SwiftUI owning the app, iOS gives the device token
+    // only to this delegate, so it is passed on here.
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+    }
+
     func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?

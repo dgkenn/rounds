@@ -68,6 +68,7 @@ jobs:
         run: |
           echo "TEAM_ID=$(node scripts/asc.mjs team "$BUNDLE_ID")" >> "$GITHUB_ENV"
           node scripts/asc.mjs app "$BUNDLE_ID"
+          node scripts/asc.mjs capabilities "$BUNDLE_ID"
 
       - name: Archive, sign and upload to TestFlight
         if: env.HAS_KEY == 'true'
