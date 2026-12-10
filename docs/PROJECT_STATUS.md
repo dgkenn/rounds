@@ -36,6 +36,7 @@ The user registered the sandbox webhook subscription and the Apple Pay sandbox d
 - **Apple Pay domain file.** Set `APPLE_PAY_DOMAIN_ASSOCIATION` to the file from Square's Developer Console; it is served at `/.well-known/apple-developer-merchantid-domain-association`. Test in `test/http.test.mjs`.
 - **Apple sign-in is on** on the hosted app, with a new key set directly from the uploaded `.p8` (never printed). The sign-in button redirects to Apple with the right Services ID and return URL. **Not verified:** a completed Apple sign-in with a real Apple ID.
 - **Not verified:** Apple Pay and saved cards in a real browser against Square (needs the sandbox domain registered), live cards.
+
 ## Load-test fixes: smaller polled screens and more pickup words (2026-12-10)
 
 Fixes for bottlenecks 1–4 in [LOAD_TEST.md](LOAD_TEST.md#after-the-fixes-for-bottlenecks-14-2026-12-10), with before/after numbers there.
