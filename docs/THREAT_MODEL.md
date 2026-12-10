@@ -26,7 +26,7 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 | 3 | Low | `GET /api/menu` trusts a stale staff session token | tenant-isolation, **fixed** 2026-12-10 |
 | 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | rate-limits, **fixed** 2026-12-10 (HSTS, `__Host-` cookie with a transition, Permissions-Policy) |
 | 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | review only |
-| 15 | Low | The hosted server also answers loopback `Host` names | review only |
+| 15 | Low | The hosted server also answers loopback `Host` names | rate-limits, **fixed** 2026-12-10 |
 | 16 | Low / verify | `X-Forwarded-For` last-hop rule is assumed, not verified on Render | review only |
 | 17 | Low | Sign-up reveals which emails have accounts | review only |
 | 18–22 | Info | See "Informational" below | review only |
@@ -173,6 +173,12 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
   Such a request is treated as non-public: the address for lockouts becomes the socket (the proxy) and links use `http://127.0.0.1`.
 - Exploit: needs a path through Render's edge with a loopback Host, which Render should not route; listed as defence in depth.
 - Fix: when `publicHost` is set, accept only `publicHost` (keep a loopback-only health check if Render needs one).
+- **Fixed 2026-12-10.** With `publicHost` set, every other `Host` gets 403 `HOST_DENIED`, loopback names included. One exception:
+  `GET /api/health` with a loopback `Host` from a loopback socket (a probe from inside the container). Render's health check path is
+  left empty (README), so Render only checks that the port is open; if one is ever set, it must send the public host name or it will
+  get 403. Tests that sent `Host` through `fetch()` (a forbidden header, silently dropped) had been passing through the loopback
+  loophole; they now send it with node:http (`test/hosted-fetch.mjs`). Test: rate-limits (pages, API reads and writes, OAuth start
+  refused for three loopback names; container health answered; a foreign name refused).
 
 ### 16. Low / verify: forwarded address rule
 

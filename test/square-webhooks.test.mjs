@@ -8,6 +8,7 @@ import { RoundsService } from '../src/domain.mjs';
 import { SquarePayments } from '../src/payments/square-provider.mjs';
 import { verifySquareSignature } from '../src/square-webhooks.mjs';
 import { fakeSquare } from './fake-square.mjs';
+import { hostedFetch } from './hosted-fetch.mjs';
 
 // Square's side of the money: webhooks (refunds and chargebacks made outside Rounds) and the audit that compares each
 // payment with Square's own record. Neither may ever move money or change an order's payment state.
@@ -124,7 +125,7 @@ test('the webhook route: signed events are recorded, unsigned ones refused, and 
   const app = await createApplication({ dataDir: folder, workerInterval: 0, owner, publicHost: 'rounds.example', square: { ...settings, webhookSignatureKey: 'k1' } });
   const url = await app.listen(0);
   t.after(async () => { await app.close(); rmSync(folder, { recursive: true, force: true }); });
-  const send = (body, signature) => fetch(`${url}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json',
+  const send = (body, signature) => hostedFetch(`${url}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json',
     ...(signature && { 'x-square-hmacsha256-signature': signature }) }, body });
   const body = JSON.stringify({ event_id: randomUUID(), type: 'payment.updated', data: { object: { payment: { id: 'unknown-payment', location_id: 'LOC1' } } } });
   const sign = (text, key = 'k1') => createHmac('sha256', key).update(`https://rounds.example/api/webhooks/square${text}`).digest('base64');
@@ -140,5 +141,5 @@ test('the webhook route: signed events are recorded, unsigned ones refused, and 
   const plain = await createApplication({ dataDir: mkdtempSync(join(tmpdir(), 'rounds-webhook-none-')), workerInterval: 0, owner, publicHost: 'rounds.example', square: settings });
   const plainUrl = await plain.listen(0);
   t.after(() => plain.close());
-  assert.equal((await fetch(`${plainUrl}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json' }, body })).status, 404);
+  assert.equal((await hostedFetch(`${plainUrl}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json' }, body })).status, 404);
 });

@@ -280,7 +280,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     try {
       const expectedHosts = new Set([`127.0.0.1:${server.address()?.port}`, `localhost:${server.address()?.port}`, `[::1]:${server.address()?.port}`]);
       const isPublic = Boolean(publicHost) && req.headers.host === publicHost;
-      if (!expectedHosts.has(req.headers.host) && !isPublic) throw fail(403, 'HOST_DENIED', 'Use the Rounds address.');
+      // Hosted, only the public name is answered (security finding 15); a loopback name only for a health check made from inside
+      // the container itself. Render's own health check is left unset (README), so it only checks that the port is open.
+      const containerHealth = req.method === 'GET' && req.url === '/api/health' && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      if (publicHost ? !isPublic && !(containerHealth && expectedHosts.has(req.headers.host)) : !expectedHosts.has(req.headers.host)) throw fail(403, 'HOST_DENIED', 'Use the Rounds address.');
       const origin = req.headers.origin;
       const siteOrigin = isPublic ? `https://${publicHost}` : `http://${req.headers.host}`;
       // Google and Apple send the guest back from their own sites; those two answers are checked by their one-time state instead.

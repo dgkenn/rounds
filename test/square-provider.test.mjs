@@ -8,6 +8,7 @@ import { RoundsService } from '../src/domain.mjs';
 import { SquarePayments } from '../src/payments/square-provider.mjs';
 
 import { fakeSquare } from './fake-square.mjs';
+import { hostedFetch } from './hosted-fetch.mjs';
 
 const venueId = 'small-victories';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
@@ -259,11 +260,11 @@ test('live payments start only on purpose and fully configured; the sandbox neve
   const url = await app.listen(0);
   t.after(() => app.close());
   const headers = { Host: 'rounds.example' };
-  const health = await (await fetch(`${url}/api/health`, { headers })).json();
+  const health = await (await hostedFetch(`${url}/api/health`, { headers })).json();
   assert.deepEqual([health.data.mode, health.data.productionEnabled], ['live', true]);
-  const options = (await (await fetch(`${url}/api/payment-options`, { headers })).json()).data;
+  const options = (await (await hostedFetch(`${url}/api/payment-options`, { headers })).json()).data;
   assert.deepEqual([options.provider, options.live, options.sdk], ['square_live', true, 'https://web.squarecdn.com/v1/square.js']);
-  const csp = (await fetch(url, { headers })).headers.get('content-security-policy');
+  const csp = (await hostedFetch(url, { headers })).headers.get('content-security-policy');
   assert.match(csp, /https:\/\/web\.squarecdn\.com/);
   assert.doesNotMatch(csp, /sandbox/, 'a live page never allows sandbox hosts');
 });

@@ -287,6 +287,37 @@ test('hosted: the app tells browsers to use https only; the local app does not',
   assert.equal((await local.call('/api/health')).headers['strict-transport-security'], undefined);
 });
 
+// Finding 15: with a public host set, the server listens on every interface. A loopback Host name used to be accepted and
+// treated as the local app (lockouts by the proxy's socket address, http links). Only a health check from inside the
+// container itself may still use one.
+test('hosted: only the public host name is answered; loopback names get a health check from the container and nothing else', async (t) => {
+  const { app, call } = await start(t, { publicHost });
+  const port = app.server.address().port;
+  const raw = (host, path, method = 'GET', body) => new Promise((accept, reject) => {
+    const request = httpRequest({ host: '127.0.0.1', port, path, method, headers: { Host: host, ...(body ? { 'Content-Type': 'application/json' } : {}) } }, (response) => {
+      let text = '';
+      response.on('data', (chunk) => { text += chunk; });
+      response.on('end', () => { let parsed = text; try { parsed = JSON.parse(text); } catch { /* page */ } accept({ status: response.statusCode, body: parsed }); });
+    });
+    request.on('error', reject);
+    request.end(body);
+  });
+  for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]) {
+    for (const [path, method, body] of [['/', 'GET'], ['/api/bars', 'GET'], ['/api/sign-in-options', 'GET'], ['/auth/google/start', 'GET'],
+      ['/api/login', 'POST', JSON.stringify({ username: owner.username, password: owner.password })], ['/api/session', 'POST', '{}']]) {
+      const answer = await raw(host, path, method, body);
+      assert.equal(answer.status, 403, `${method} ${path} with Host ${host}`);
+      assert.equal(answer.body.error.code, 'HOST_DENIED');
+    }
+    const health = await raw(host, '/api/health');
+    assert.equal(health.status, 200, `health with Host ${host}`);
+    assert.equal(health.body.data.mode, 'simulation');
+  }
+  assert.equal((await raw('evil.example', '/api/health')).status, 403);
+  assert.equal((await call('/api/health')).status, 200);
+  assert.equal((await call('/api/bars')).status, 200);
+});
+
 // Finding 13: the hosted account cookie carries the __Host- prefix, so no other host (or plain http) can set or shadow it.
 test('hosted: the account cookie is __Host-rounds_account; an old rounds_account cookie still works once and is moved over', async (t) => {
   const { call, cookieOf, signUp } = await start(t, { publicHost });
