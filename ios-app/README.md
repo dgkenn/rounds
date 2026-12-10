@@ -4,7 +4,7 @@ A native iPhone app (Capacitor 9) that shows the live Rounds site, https://round
 
 - **Sign in with Apple** with the system sheet: Face ID, Hide My Email. The site starts the sign-in, the app's `RoundsApple` plugin (`ios/App/App/CapacitorView.swift`) shows Apple's sheet, and the server exchanges Apple's code for the app's bundle ID (`POST /auth/apple/native/start` and `/finish`, `src/server.mjs`).
 - **Haptics:** the phone taps when the site shows a confirmation, warning or error.
-- **Status bar, splash screen and app icon** in the Rounds look (`scripts/make-icons.mjs` renders them from `public/icon.svg`).
+- **Status bar, splash screen and app icon** in the Rounds look (`scripts/make-icons.mjs` draws them as the lit neon sign from the site header; the icon has "Rounds" in script across the top left).
 - **Camera** for QR scanning, through the site's own scanner. The app has the camera permission text.
 
 Inside the app the site leaves out what cannot work in an app's web view:
@@ -37,7 +37,7 @@ Errors show as annotations on the commit's check run. Before the first upload, t
 cd ios-app
 npm ci
 npx cap sync ios                  # copies capacitor.config.json and the plugins into ios/
-node scripts/make-icons.mjs       # from the repository root: app icon and splash
+node scripts/make-icons.mjs       # from the repository root: app icon and splash (--preview=<dir> shows the masked icon at home-screen sizes)
 ```
 
 On a Mac, `npx cap open ios` opens the project in Xcode.

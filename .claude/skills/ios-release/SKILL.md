@@ -16,7 +16,7 @@ AGENTS.md and the rounds-dev skill still apply: the app is a shell around the ho
 | Native code | `ios-app/ios/App/App/CapacitorView.swift` | `RoundsBridgeViewController.capacitorDidLoad` registers local plugins with `bridge?.registerPluginInstance` |
 | Web side of native calls | `public/app.js` | `nativeApp`, `native(plugin, method, args)` → `window.Capacitor.nativePromise`. The app hides Google sign-in and Apple Pay / Google Pay |
 | Native Sign in with Apple | `src/oauth.mjs` `finishNative`, `src/server.mjs` `/auth/apple/native/start` and `/finish` | client_id and token `aud` are the bundle ID (`APPLE_BUNDLE_ID`, default `com.roundsdrinks.app`); nonce and binder cookie checked |
-| Icons and splash | `ios-app/scripts/make-icons.mjs` | Renders from `public/icon.svg`; icon must have no alpha |
+| Icons and splash | `ios-app/scripts/make-icons.mjs` | Draws the header's lit sign (styles copied from `public/styles.css` `.logo-*`): "Rounds" script top left on the icon, the whole sign on the splash. Icon must have no alpha; the splash sign stays inside the middle 46% because the launch screen crops the square to the phone |
 | App Store Connect checks | `ios-app/scripts/asc.mjs` | `team <bundleId>` prints the Team ID; `app <bundleId>` checks the app record. Errors become `::error` annotations |
 | Cloud Mac build | `.github/workflows/ios.yml` | `macos-26`. Always compiles for the simulator unsigned; with secrets it archives, signs automatically and uploads |
 | Store pages | `public/privacy.html`, `public/support.html` | Required by App Review; `{{SUPPORT_CONTACT}}` filled from `ROUNDS_SUPPORT_EMAIL` |
@@ -38,7 +38,7 @@ Signing is Xcode automatic signing with the App Store Connect API key (`-allowPr
    - Adding a Capacitor plugin: `cd ios-app && npm install @capacitor/<name>@<major matching core>`, then `npx cap sync ios` and commit `package-lock.json` and the SPM changes in `ios/App/CapApp-SPM/Package.swift`.
    - New permission (camera, location, ...): add its usage string to `Info.plist`, or the upload is rejected.
    - New capability (push, associated domains): add it to `App.entitlements` and enable it on the App ID in the developer portal. Automatic signing then regenerates the profile.
-4. Icons: `node ios-app/scripts/make-icons.mjs`, then Read the PNG and look at it.
+4. Icons: `node ios-app/scripts/make-icons.mjs --preview=$SCRATCH/icon`, then Read `icon-preview.png` (masked, 512/180/120/60 px) and the 1024 icon. A CSS glow inside a scaled SVG group is scaled too: divide its size by the scale (the script's `mugK`). Takes about a minute (big blurs).
 5. You cannot run Xcode here. The simulator compile in CI is the check for Swift. Read Swift diffs carefully (optionals, main-thread UI, `@objc` names that JS calls).
 
 ## 3. Build and release
