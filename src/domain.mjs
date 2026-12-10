@@ -76,6 +76,7 @@ const issueReasons = new Set(['customer_absent', 'item_unavailable', 'unable_to_
 const backoff =(attempt) => Math.min(60_000, 1000 * 2 ** Math.min(6, attempt - 1)) + Math.floor(Math.random() * 250);
 import { centsAtRate } from './money.mjs';
 const activePayments = new Set(['capture_requested', 'capture_outcome_unknown', 'capture_confirmed']);
+const auditInterval = 10 * 60_000;
 const capturedPayments = new Set(['capture_confirmed', 'partially_refunded', 'fully_refunded', 'refund_requested', 'refund_outcome_unknown']);
 
 export class DomainError extends Error {
@@ -1565,6 +1566,148 @@ export class RoundsService {
   async tick({ force = false } = {}) {
     await this.#runWork(force);
     await this.#reverifyCloseouts(force);
+    // Compare with the payment provider's own records: what a webhook flagged at once, everything else every ten minutes.
+    const sweep = force || Date.now() - this.#lastAudit >= auditInterval;
+    if (sweep) this.#lastAudit = Date.now();
+    try { await this.auditProvider({ dueOnly: !sweep }); } catch (error) { console.error('Provider audit skipped', { error: error?.message }); }
+  }
+
+  #lastAudit = 0;
+
+  // ---- The provider's own records: Square webhooks and the payment audit ----------------------------------------------
+  // Neither ever moves money or changes an order's payment state. A webhook records refunds and disputes made outside
+  // Rounds and asks the worker to read Square again; the audit compares each payment with Square's record and reports.
+
+  #paymentOwner(providerId) {
+    if (typeof providerId !== 'string' || !providerId) return null;
+    const order = this.#db.prepare('SELECT id, venue_id FROM orders WHERE provider_id = ?').get(providerId);
+    if (order) return { orderId: order.id, venueId: order.venue_id, tabId: null };
+    const hold = this.#db.prepare(`SELECT op.tab_id, tabs.venue_id FROM tab_operations AS op JOIN tabs ON tabs.id = op.tab_id
+      WHERE op.provider_id = ? AND op.kind = 'authorize'`).get(providerId);
+    return hold ? { orderId: null, tabId: hold.tab_id, venueId: hold.venue_id } : null;
+  }
+
+  // A verified Square webhook (server.mjs checks the signature). Each event id is handled once.
+  recordProviderEvent(event) {
+    requireCondition(event && typeof event.event_id === 'string' && event.event_id.length <= 200 && typeof event.type === 'string',
+      422, 'invalid_event', 'Not a payment provider event.');
+    return transaction(this.#db, () => {
+      if (this.#db.prepare('SELECT 1 FROM provider_events WHERE event_id = ?').get(event.event_id)) return { duplicate: true };
+      const object = event.data?.object ?? {};
+      const now = Date.now();
+      const cents = (money) => (Number.isSafeInteger(money?.amount) && money.amount >= 0 ? money.amount : 0);
+      let paymentId = null;
+      let objectId = null;
+      if (event.type.startsWith('payment.')) { paymentId = object.payment?.id ?? null; objectId = paymentId; }
+      const owner = () => this.#paymentOwner(paymentId);
+      if (event.type.startsWith('refund.') && object.refund?.id && object.refund.payment_id) {
+        const refund = object.refund;
+        paymentId = refund.payment_id;
+        objectId = refund.id;
+        this.#db.prepare(`INSERT INTO provider_refunds(id, payment_id, order_id, amount, status, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET amount = excluded.amount, status = excluded.status, updated_at = excluded.updated_at`)
+          .run(refund.id, paymentId, owner()?.orderId ?? null, cents(refund.amount_money), String(refund.status ?? 'UNKNOWN'), now);
+      }
+      if (event.type.startsWith('dispute.')) {
+        const dispute = object.dispute ?? {};
+        const id = dispute.id ?? dispute.dispute_id;
+        paymentId = dispute.disputed_payment?.payment_id ?? dispute.payment_id ?? null;
+        objectId = id ?? null;
+        if (id && paymentId) {
+          const found = owner();
+          this.#db.prepare(`INSERT INTO disputes(id, payment_id, order_id, venue_id, state, amount, reason, due_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET state = excluded.state, amount = excluded.amount, reason = excluded.reason, due_at = excluded.due_at, updated_at = excluded.updated_at`)
+            .run(String(id), paymentId, found?.orderId ?? null, found?.venueId ?? null, String(dispute.state ?? 'UNKNOWN'), cents(dispute.amount_money),
+              dispute.reason ? String(dispute.reason).slice(0, 100) : null, dispute.due_at ? String(dispute.due_at).slice(0, 40) : null, now);
+        }
+      }
+      const found = owner();
+      this.#db.prepare('INSERT INTO provider_events(event_id, type, object_id, order_id, received_at) VALUES (?, ?, ?, ?, ?)')
+        .run(event.event_id, event.type.slice(0, 80), objectId, found?.orderId ?? null, now);
+      if (found) {
+        // Read Square again soon: re-check any operation still waiting on this payment, and audit it on the next tick.
+        if (found.orderId) this.#db.prepare(`UPDATE payment_operations SET next_attempt_at = MIN(next_attempt_at, ?) WHERE order_id = ? AND state IN ('pending','unknown')`).run(now, found.orderId);
+        this.#db.prepare(`UPDATE tab_operations SET next_attempt_at = MIN(next_attempt_at, ?) WHERE provider_id = ? AND state IN ('pending','unknown')`).run(now, paymentId);
+        this.#markAudit(paymentId, found, now);
+        this.#event(found.venueId, found.orderId, `provider.${event.type.slice(0, 60)}`, 'square-webhook', null, { objectId, ...(found.tabId && { tabId: found.tabId }) });
+      }
+      return { duplicate: false, matched: Boolean(found) };
+    });
+  }
+
+  #markAudit(providerId, owner, dueAt) {
+    this.#db.prepare(`INSERT INTO provider_audits(provider_id, venue_id, order_id, tab_id, checked_at, due_at) VALUES (?, ?, ?, ?, 0, ?)
+      ON CONFLICT(provider_id) DO UPDATE SET due_at = excluded.due_at`).run(providerId, owner.venueId, owner.orderId, owner.tabId, dueAt);
+  }
+
+  // What Square's record should say for each payment Rounds knows, given its state right now. null: in flux, check later.
+  #auditTargets(venueId, dueOnly, limit, all = false) {
+    const now = Date.now();
+    const pending = new Set(this.#db.prepare(`SELECT DISTINCT order_id FROM payment_operations WHERE state IN ('pending','unknown')`).all().map((row) => row.order_id));
+    const audits = new Map(this.#db.prepare('SELECT * FROM provider_audits WHERE (? IS NULL OR venue_id = ?)').all(venueId, venueId).map((row) => [row.provider_id, row]));
+    const stale = (id, changedAt) => {
+      const audit = audits.get(id);
+      if (all) return true;
+      if (dueOnly) return Boolean(audit?.due_at && audit.due_at <= now);
+      return !audit || (audit.due_at && audit.due_at <= now) || audit.checked_at < changedAt || now - audit.checked_at > 6 * 3600_000;
+    };
+    const targets = [];
+    for (const order of this.#db.prepare(`SELECT * FROM orders WHERE provider_id IS NOT NULL AND (? IS NULL OR venue_id = ?)
+      AND updated_at > ? ORDER BY updated_at DESC`).all(venueId, venueId, now - 30 * 86400_000)) {
+      if (pending.has(order.id) || !stale(order.provider_id, order.updated_at)) continue;
+      const total = JSON.parse(order.money).total;
+      let expect = null;
+      if (order.payment_state === 'authorization_confirmed') expect = { status: ['APPROVED'], amount: order.tab_id ? null : total };
+      else if (capturedPayments.has(order.payment_state)) expect = { status: ['COMPLETED'], amount: total, refunded: order.refunded };
+      else if (['voided', 'authorization_expired', 'capture_failed'].includes(order.payment_state)) expect = { status: ['CANCELED', 'FAILED'] };
+      if (expect) targets.push({ providerId: order.provider_id, owner: { venueId: order.venue_id, orderId: order.id, tabId: order.tab_id }, reference: order.id, expect });
+    }
+    for (const hold of this.#db.prepare(`SELECT op.*, tabs.venue_id, tabs.state AS tab_state, tabs.hold_key, tabs.updated_at AS tab_updated FROM tab_operations AS op
+      JOIN tabs ON tabs.id = op.tab_id WHERE op.kind = 'authorize' AND op.state = 'succeeded' AND op.provider_id IS NOT NULL AND (? IS NULL OR tabs.venue_id = ?)
+      AND tabs.updated_at > ?`).all(venueId, venueId, now - 30 * 86400_000)) {
+      if (this.#db.prepare('SELECT 1 FROM orders WHERE provider_id = ?').get(hold.provider_id) || !stale(hold.provider_id, hold.tab_updated)) continue;
+      const release = this.#db.prepare(`SELECT state FROM tab_operations WHERE hold_key = ? AND kind = 'void'`).get(hold.key);
+      const params = JSON.parse(hold.params);
+      let expect = null;
+      if (release?.state === 'succeeded') expect = { status: ['CANCELED'] };
+      else if (!release && ['opening', 'open'].includes(hold.tab_state) && hold.hold_key === hold.key) expect = { status: ['APPROVED'], amount: params.amount };
+      if (expect) targets.push({ providerId: hold.provider_id, owner: { venueId: hold.venue_id, orderId: null, tabId: hold.tab_id }, reference: params.orderId, expect });
+    }
+    return targets.slice(0, limit);
+  }
+
+  async auditProvider({ venueId = null, dueOnly = false, limit = 40, all = false } = {}) {
+    if (!this.payments?.inspect || this.payments.kind === 'simulator') return { checked: 0, mismatches: 0, failed: 0 };
+    let checked = 0, mismatches = 0, failed = 0;
+    const money = (cents) => `$${(cents / 100).toFixed(2)}`;
+    for (const target of this.#auditTargets(venueId, dueOnly, limit, all)) {
+      let record;
+      try { record = await this.payments.inspect(target.providerId); } catch { failed += 1; continue; }
+      if (this.#closed) break;
+      const { expect } = target;
+      const problems = [];
+      if (!record) problems.push('Square has no such payment');
+      else {
+        if (record.referenceId !== target.reference) problems.push('it belongs to another order');
+        if (!expect.status.includes(record.status)) problems.push(`Square says ${record.status}, Rounds expects ${expect.status.join(' or ')}`);
+        if (expect.amount != null && record.amount !== expect.amount) problems.push(`Square has ${money(record.amount ?? 0)}, Rounds ${money(expect.amount)}`);
+        if (expect.refunded != null && record.refunded !== expect.refunded) problems.push(`Square refunded ${money(record.refunded)}, Rounds ${money(expect.refunded)}`);
+      }
+      checked += 1;
+      if (problems.length) mismatches += 1;
+      this.#db.prepare(`INSERT INTO provider_audits(provider_id, venue_id, order_id, tab_id, checked_at, due_at, status, finding, detail) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
+        ON CONFLICT(provider_id) DO UPDATE SET venue_id = excluded.venue_id, order_id = excluded.order_id, tab_id = excluded.tab_id, checked_at = excluded.checked_at,
+        due_at = NULL, status = excluded.status, finding = excluded.finding, detail = excluded.detail`)
+        .run(target.providerId, target.owner.venueId, target.owner.orderId, target.owner.tabId, Date.now(), record?.status ?? null,
+          problems.length ? 'provider_record_mismatch' : null, problems.length ? problems.join('; ') : null);
+    }
+    return { checked, mismatches, failed };
+  }
+
+  // Manager: compare every recent payment with Square now.
+  async checkProviderNow(actor) {
+    requireActor(actor, this.#staff, 'manager');
+    return this.auditProvider({ venueId: actor.venueId, limit: 500, all: true });
   }
 
   // Close-outs: issue a sheet, the manager rings it into Toast, Rounds reads Toast back and verifies.
@@ -1867,6 +2010,7 @@ export class RoundsService {
     const finding = (severity, code, message, orderId) => findings.push({ severity, code, message, ...(orderId && { orderId }) });
     // A tab hold has no order of its own until it is captured, so its findings name the tab.
     const tabFinding = (severity, code, message, tabId) => findings.push({ severity, code, message, tabId });
+    this.#disputeFindings(venueId, orders, finding);
     const orderById = new Map(orders.map((order) => [order.id, order]));
     const operationByKey = new Map(operations.map((op) => [op.key, op]));
     const outboxByKey = new Map(outbox.map((op) => [op.key, op]));
@@ -1874,7 +2018,7 @@ export class RoundsService {
     // With a real provider (Square sandbox) the simulator holds no payment records, so only the local journal, ledger and POS
     // checks apply here; the payments are checked against Square's own dashboard for now.
     const simulatedPayments = this.payments.kind === 'simulator';
-    if (!simulatedPayments) finding('warning', 'provider_not_reconciled', `${this.payments.label}: payments are not compared with the provider’s records here yet.`);
+    if (!simulatedPayments) this.#providerFindings(venueId, orders, finding, tabFinding);
     const evidenceByKey = new Map(effects.map((effect) => [effect.key, effect]));
     const ledgerByKey = new Map();
     for (const posting of ledger) {
@@ -2031,6 +2175,36 @@ export class RoundsService {
       if (!orderById.has(id) && !tabHoldOrders.has(id)) finding('error', 'orphan_provider_order', 'A simulator order has no local record.', id);
     }
     return findings;
+  }
+
+  // Square's side, from the audit and from webhooks: mismatches are errors; payments not compared recently are a warning.
+  #providerFindings(venueId, orders, finding, tabFinding) {
+    const audits = this.#db.prepare('SELECT * FROM provider_audits WHERE venue_id = ?').all(venueId);
+    for (const audit of audits.filter((row) => row.finding)) {
+      const message = `Square’s record differs from Rounds: ${audit.detail}. Review it in Square.`;
+      if (audit.order_id) finding('error', audit.finding, message, audit.order_id); else tabFinding('error', audit.finding, message, audit.tab_id);
+    }
+    const checked = new Map(audits.map((row) => [row.provider_id, row.checked_at]));
+    const unchecked = orders.filter((order) => order.provider_id && !(checked.get(order.provider_id) > 0) && order.payment_state !== 'authorization_requested').length;
+    if (unchecked) finding('warning', 'provider_audit_pending', `${unchecked} payment${unchecked === 1 ? ' has' : 's have'} not been compared with Square yet. Use Check with Square, or wait for the next check.`);
+    // Refunds made in Square's dashboard: Square shows more refunded than Rounds recorded.
+    const refunded = this.#db.prepare(`SELECT order_id, SUM(amount) AS total FROM provider_refunds WHERE status = 'COMPLETED' AND order_id IS NOT NULL GROUP BY order_id`).all();
+    const byId = new Map(orders.map((order) => [order.id, order]));
+    for (const row of refunded) {
+      const order = byId.get(row.order_id);
+      if (order && row.total > order.refunded && !this.#db.prepare(`SELECT 1 FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND state IN ('pending','unknown')`).get(order.id)) {
+        finding('error', 'refund_outside_rounds', `Square shows $${(row.total / 100).toFixed(2)} refunded but Rounds recorded $${(order.refunded / 100).toFixed(2)}. Someone refunded in Square directly: record it with the bar and check the guest’s order.`, order.id);
+      }
+    }
+  }
+
+  // Chargebacks: an open dispute is a warning with its deadline; a lost or accepted one means the bank took the money back.
+  #disputeFindings(venueId, orders, finding) {
+    for (const dispute of this.#db.prepare('SELECT * FROM disputes WHERE venue_id = ?').all(venueId)) {
+      const amount = `$${(dispute.amount / 100).toFixed(2)}`;
+      if (['LOST', 'ACCEPTED'].includes(dispute.state)) finding('error', 'dispute_lost', `A ${amount} chargeback was ${dispute.state.toLowerCase()}: the bank took the money back.`, dispute.order_id);
+      else if (dispute.state !== 'WON') finding('warning', 'payment_disputed', `The guest disputed ${amount} (${dispute.reason ?? 'no reason given'}). Respond in Square${dispute.due_at ? ` by ${dispute.due_at.slice(0, 10)}` : ''}.`, dispute.order_id);
+    }
   }
 
   // Refunds are never rung into Toast (spec §6). Listing them lets the accountant reconcile Toast gross against Rounds net.

@@ -86,6 +86,7 @@ export function createDemoApi() {
         mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
       return { data: { entered: true, checkGuid: entered.guid } };
     }
+    if (method === 'POST' && path === '/api/provider/check') return { data: await service.checkProviderNow(actor) };
     if (method === 'POST' && path === '/api/demo/patron') {
       if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
       return { status: 201, data: await demoPatron(service, actor.venueId) };

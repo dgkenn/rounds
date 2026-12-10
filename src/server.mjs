@@ -4,6 +4,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
 import { demoPatron } from './demo-patron.mjs';
+import { rawBody, verifySquareSignature } from './square-webhooks.mjs';
 import { RoundsService, guestConfig, venues } from './domain.mjs';
 import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
@@ -93,8 +94,14 @@ async function formOf(req) {
 // With the owner sign-in on, guests and staff have accounts too (identity.mjs): guests sign up with email, Google or Apple,
 // and staff join through the owner's invite links. oauth: { google, apple } settings (oauth.mjs), plus fetchImpl for tests.
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
-  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false } = {}) {
+  owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, durableStorage = false } = {}) {
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
+  // Live payments (user approval 2026-12-10, docs/superpowers/plans/2026-12-10-production-readiness.md) start only with every
+  // safety net in place: the owner sign-in on a public https host, replicated storage, and signed Square webhooks.
+  const live = square?.environment === 'production';
+  if (live && (!publicHost || !owner)) throw new Error('Live payments need the public host and the owner sign-in.');
+  if (live && !durableStorage) throw new Error('Live payments need replicated storage (LITESTREAM_BUCKET and its settings).');
+  if (live && !square.webhookSignatureKey) throw new Error('Live payments need SQUARE_WEBHOOK_SIGNATURE_KEY.');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
     throw new Error('The owner sign-in needs a username and a password hash from npm run owner:hash.');
   }
@@ -110,7 +117,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     // Bar-close notices go out only from the hosted app, signed for its public address.
     ...(publicHost && { push: { fetchImpl: fetch, subject: `https://${publicHost}` } }),
     // Square sandbox (test cards only) when its three settings are present; otherwise the labelled simulator.
-    ...(square && { payments: () => new SquarePayments({ ...square, journalPath: resolve(dataDir, 'square-journal.sqlite') }) }) });
+    ...(square && { payments: () => new SquarePayments({ environment: square.environment, accessToken: square.accessToken, locationId: square.locationId,
+      journalPath: resolve(dataDir, 'square-journal.sqlite'), ...(square.fetchImpl && { fetchImpl: square.fetchImpl }) }) }) });
   // Demo mode (demo: true, ROUNDS_DEMO=on): anyone can try every view without an account. It is a separate world:
   // its own databases under data/demo (wiped at each start), simulated payments and Toast, the local Bartender A/B
   // and Manager, and its own sessions. A demo session is never looked up in the real session store, and a real one
@@ -125,14 +133,16 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       service: new RoundsService({ dbPath: resolve(demoDir, 'rounds.sqlite'), providerPath: resolve(demoDir, 'provider.sqlite'), toast: demoToast.adapter, black, bigTip }) };
   }
   const paymentOptions = square
-    ? { provider: 'square_sandbox', label: service.payments.label, applicationId: square.applicationId, locationId: square.locationId,
-      sdk: 'https://sandbox.web.squarecdn.com/v1/square.js', methods: ['card', 'apple_pay', 'google_pay'] }
+    ? { provider: service.payments.kind, live, label: service.payments.label, applicationId: square.applicationId, locationId: square.locationId,
+      sdk: live ? 'https://web.squarecdn.com/v1/square.js' : 'https://sandbox.web.squarecdn.com/v1/square.js', methods: ['card', 'apple_pay', 'google_pay'] }
     : { provider: 'simulator', label: service.payments.label, methods: ['simulated'] };
-  // Square's secure card field and wallets load from Square, Google Pay and Cardinal (3-D Secure); allowed only when Square is on.
+  // Square's secure card field and wallets load from Square, Google Pay and Cardinal (3-D Secure); allowed only when Square is on,
+  // and only the hosts of the environment in use (sandbox hosts are never allowed on a live server, nor live hosts on a sandbox one).
+  const squareHost = live ? 'squareup.com' : 'squareupsandbox.com';
   const squareCsp = square ? {
-    script: ' https://sandbox.web.squarecdn.com https://*.squarecdn.com https://js.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com',
-    connect: ' https://pci-connect.squareupsandbox.com https://*.squarecdn.com https://*.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com https://o160250.ingest.sentry.io',
-    frame: ' https://*.squarecdn.com https://*.squareupsandbox.com https://pay.google.com https://*.cardinalcommerce.com',
+    script: ` https://${live ? 'web' : 'sandbox.web'}.squarecdn.com https://*.squarecdn.com https://js.${squareHost} https://pay.google.com https://*.cardinalcommerce.com`,
+    connect: ` https://pci-connect.${squareHost} https://*.squarecdn.com https://*.${squareHost} https://pay.google.com https://*.cardinalcommerce.com https://o160250.ingest.sentry.io`,
+    frame: ` https://*.squarecdn.com https://*.${squareHost} https://pay.google.com https://*.cardinalcommerce.com`,
     // Square's card field loads its own font from this CloudFront host.
     style: ' https://*.squarecdn.com', font: ' https://*.squarecdn.com https://d1g145x70srn7h.cloudfront.net', img: ' https:',
   } : { script: '', connect: '', frame: '', style: '', font: '', img: '' };
@@ -204,7 +214,21 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (++count.hits > rateLimit) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.'); }
         }
         if (limits.size > 1000) for (const [key, value] of limits) if (value.until < now) limits.delete(key);
-        if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode, productionEnabled: false, toastMode: toast.mode } });
+        if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode: live ? 'live' : mode, productionEnabled: live, toastMode: toast.mode } });
+        // Square webhooks: only with a signature key and a public https address (the signed URL). Refunds, disputes and payment
+        // changes are recorded and re-checked; a webhook never captures, voids or refunds anything.
+        if (req.method === 'POST' && path === '/api/webhooks/square') {
+          if (!square?.webhookSignatureKey || !publicHost) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          const body = await rawBody(req);
+          if (!verifySquareSignature({ body, signature: req.headers['x-square-hmacsha256-signature'], key: square.webhookSignatureKey,
+            url: `https://${publicHost}/api/webhooks/square` })) throw fail(403, 'BAD_SIGNATURE', 'Signature check failed.');
+          let event;
+          try { event = JSON.parse(body.toString('utf8')); } catch { throw fail(400, 'INVALID_JSON', 'Request contains invalid JSON.'); }
+          // Another Square account's events are not ours to record.
+          const location = event?.data?.object?.payment?.location_id ?? event?.data?.object?.refund?.location_id ?? event?.data?.object?.dispute?.location_id;
+          if (location && location !== square.locationId) return json(200, { data: { ignored: true } });
+          return json(200, { data: service.recordProviderEvent(event) });
+        }
         const accountToken = readCookie(req.headers.cookie, 'rounds_account');
         const signedIn = identity ? identity.sessionUser(accountToken) : null;
         const address = isPublic ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() || req.socket.remoteAddress : req.socket.remoteAddress;
@@ -362,6 +386,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/orders') return json(201, { data: await svc.checkout(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: svc.setItemAvailability(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/config') return json(200, { data: svc.updateConfig(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/provider/check') { await bodyOf(req); return json(200, { data: await svc.checkProviderNow(actor) }); }
         if (req.method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
           await bodyOf(req);
           if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
@@ -528,9 +553,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // Demo only: ROUNDS_BIG_TIP=demo flags tips of 25% or more to the guest and the bartender.
     bigTip: process.env.ROUNDS_BIG_TIP === 'demo' ? { minTipBps: 2500 } : null,
     // ROUNDS_DEMO=on adds the "Try the demo" button: every view, no account, in a separate simulated world.
-    demo: process.env.ROUNDS_DEMO === 'on' });
+    demo: process.env.ROUNDS_DEMO === 'on',
+    // Replicated storage (Litestream to R2, deploy/start.sh). Required before live payments can start.
+    durableStorage: Boolean(process.env.LITESTREAM_BUCKET) });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
-  console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
+  console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square?.environment === 'production' ? 'LIVE PAYMENTS — real cards are charged through Square.' : square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
   if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);
   console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');
   let closing = false;

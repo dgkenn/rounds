@@ -358,6 +358,46 @@ export function openRoundsDb(path) {
       name TEXT PRIMARY KEY,
       value TEXT NOT NULL
     ) STRICT;
+    -- Square webhooks (each event stored once) and what they told us. A webhook never moves money or changes an order's state:
+    -- it records refunds and disputes made outside Rounds and asks the worker to read Square again.
+    CREATE TABLE IF NOT EXISTS provider_events (
+      event_id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      object_id TEXT,
+      order_id TEXT,
+      received_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS provider_refunds (
+      id TEXT PRIMARY KEY,
+      payment_id TEXT NOT NULL,
+      order_id TEXT,
+      amount INTEGER NOT NULL CHECK(amount >= 0),
+      status TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS disputes (
+      id TEXT PRIMARY KEY,
+      payment_id TEXT NOT NULL,
+      order_id TEXT,
+      venue_id TEXT,
+      state TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK(amount >= 0),
+      reason TEXT,
+      due_at TEXT,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    -- The last time each payment was compared with the provider's own record, and what differed (NULL: nothing).
+    CREATE TABLE IF NOT EXISTS provider_audits (
+      provider_id TEXT PRIMARY KEY,
+      venue_id TEXT NOT NULL,
+      order_id TEXT,
+      tab_id TEXT,
+      checked_at INTEGER NOT NULL,
+      due_at INTEGER,
+      status TEXT,
+      finding TEXT,
+      detail TEXT
+    ) STRICT;
     CREATE TRIGGER IF NOT EXISTS immutable_tab_snapshot BEFORE UPDATE OF id, venue_id, customer_id, customer_name, customer_first_name, customer_last_name, open_key, open_request, word, claim_token, business_date, created_at ON tabs
       BEGIN SELECT RAISE(ABORT, 'tab snapshot is immutable'); END;
     CREATE TRIGGER IF NOT EXISTS settled_tab BEFORE UPDATE ON tabs

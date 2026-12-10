@@ -548,6 +548,14 @@ async function signIn(form) {
   }
 }
 
+// The header pill and footer always say whether money is real: Live (real cards charged) or Sandbox (test cards only).
+function showPaymentMode() {
+  const pill = document.querySelector('.mode-pill');
+  const foot = document.querySelector('.footer span:last-child');
+  if (pill) { pill.textContent = liveOn() ? 'Live' : 'Sandbox'; pill.title = payNote(); pill.classList.toggle('is-live', liveOn()); }
+  if (foot) foot.textContent = liveOn() ? 'Live payments through Square: real cards are charged.' : 'Square sandbox: test cards only, no real money. Simulated POS.';
+}
+
 function demoLabels(on) {
   const pill = document.querySelector('.mode-pill');
   const foot = document.querySelector('.footer span:last-child');
@@ -555,8 +563,7 @@ function demoLabels(on) {
     if (pill) { pill.textContent = 'Demo'; pill.title = 'Demo mode: pretend orders, no account, no real money'; }
     if (foot) foot.textContent = 'Demo mode: pretend orders and payments. Nothing here is real.';
   } else if (squareOn()) {
-    if (pill) { pill.textContent = 'Sandbox'; pill.title = 'Square sandbox: test cards only, no real money'; }
-    if (foot) foot.textContent = 'Square sandbox: test cards only, no real money. Simulated POS.';
+    showPaymentMode();
   } else {
     if (pill) { pill.textContent = 'Simulation'; pill.removeAttribute('title'); }
     if (foot) foot.textContent = 'Simulated payments and POS. No real charges.';
@@ -638,12 +645,7 @@ async function start({ picked = false, fresh = false } = {}) {
     state.payOptions = payOptions ?? { provider: 'simulator', methods: ['simulated'] };
     if (demoStored() && options?.demo && !state.invite) return enterDemo();
     if (!options?.demo) try { sessionStorage.removeItem('rounds:demo'); } catch { /* Nothing stored. */ }
-    if (squareOn()) {
-      const pill = document.querySelector('.mode-pill');
-      if (pill) { pill.textContent = 'Sandbox'; pill.title = 'Square sandbox: test cards only, no real money'; }
-      const foot = document.querySelector('.footer span:last-child');
-      if (foot) foot.textContent = 'Square sandbox: test cards only, no real money. Simulated POS.';
-    }
+    if (squareOn()) showPaymentMode();
     state.bars = Array.isArray(bars) ? bars : [];
     const signedOut = account instanceof Error && account.code === 'SIGN_IN_REQUIRED';
     state.account = account instanceof Error ? null : account;
@@ -1137,7 +1139,7 @@ function integrationPanel(dashboard) {
   const reconciliation = dashboard?.reconciliation ?? [];
   return `<section class="panel">${panelHeading('Integrations & reconciliation')}<div class="panel-body stack">
     ${integrations.length ? integrations.map(item => `<div class="list-row"><div><strong>${escape(item.name)}</strong><p>${escape(item.detail)}</p></div>${chip(human(item.state))}</div>`).join('') : '<p class="fine-print">Integration status is unavailable.</p>'}
-    <div class="reconcile-action"><p>Compare simulator records with the local ledger and review unresolved operations.</p>${option('Run reconciliation', 'reconcile', '', { className: 'btn btn-primary', disabled: prohibited() })}</div>
+    <div class="reconcile-action"><p>${squareOn() ? 'Compare every recent payment with Square’s own records, and review unresolved operations.' : 'Compare simulator records with the local ledger and review unresolved operations.'}</p>${squareOn() ? option('Check with Square', 'provider-check', '', { className: 'btn btn-primary', disabled: prohibited() }) : option('Run reconciliation', 'reconcile', '', { className: 'btn btn-primary', disabled: prohibited() })}</div>
     ${reconciliation.length ? `<div class="stack issues">${reconciliation.map(issue => `<div class="issue"><div>${chip(human(issue.severity ?? 'Review'), 'warning')}<strong>${escape(human(issue.code))}</strong></div><p>${escape(issue.message)}</p>${issue.orderId ? `<p class="id-text">${escape(issue.orderId)}</p>` : ''}</div>`).join('')}</div>` : '<p class="fine-print">Settlement remains unverified.</p>'}</div></section>`;
 }
 
@@ -1528,7 +1530,7 @@ function checkoutPage() {
     <div class="checkout-grid">
       <div class="account-card stack" id="checkout-summary">${checkoutSummary()}</div>
       <form id="checkout-form" class="account-card stack" novalidate>${payPicker()}
-        <p class="fine-print">${squareOn() ? 'Your card is held, not charged, until a bartender checks your ID and claims the round. Square sandbox: test cards only, no real money.' : 'Placing the order records a simulated hold. The simulated charge happens only when a bartender checks your ID and claims the round.'} Final prices are set when the order is placed.</p>
+        <p class="fine-print">${squareOn() ? `Your card is held, not charged, until a bartender checks your ID and claims the round. ${payNote()}` : 'Placing the order records a simulated hold. The simulated charge happens only when a bartender checks your ID and claims the round.'} Final prices are set when the order is placed.</p>
         <p class="form-error" id="pay-error" role="alert" hidden></p>
         <button class="btn btn-primary wide" id="pay-submit"${checkoutBlocked() ? ' disabled' : ''}>${submitLabel(total)}</button><div id="google-pay-button" hidden></div>
       </form>
@@ -1565,7 +1567,9 @@ async function placeRound(payment) {
 
 // ---- Paying: Square's Web Payments SDK (sandbox) or the labelled simulator ---------------------------------------------
 // Card numbers are typed into Square's own secure field (an iframe from Square); Rounds receives only a one-time token.
-const squareOn = () => state.payOptions?.provider === 'square_sandbox';
+const squareOn = () => ['square_sandbox', 'square_live'].includes(state.payOptions?.provider);
+const liveOn = () => state.payOptions?.provider === 'square_live' && state.payOptions?.live === true;
+const payNote = () => (liveOn() ? 'Live payment: your card is really charged.' : 'Square sandbox: test cards only, no real money.');
 const payLabels = { card: 'Card', apple_pay: 'Apple Pay', google_pay: 'Google Pay', venmo: 'Venmo', simulated: 'Demo payment' };
 const payIcons = {
   card: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2.5 9.5h19" stroke="currentColor" stroke-width="2.4"/><path d="M6 15h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
@@ -1725,7 +1729,7 @@ function accountPage() {
   const tips = tipOptions.map(bps => `<label class="chip-choice"><input type="radio" name="defaultTipBps" value="${bps}"${settings.defaultTipBps === bps ? ' checked' : ''}><span>${bps ? `${bps / 100}%` : 'No tip'}</span></label>`).join('');
   const pays = ['card', 'apple_pay', 'google_pay', 'venmo'].map(method => `<label class="pay-tile${method === 'venmo' ? ' is-off' : ''}"><input type="radio" name="payMethod" value="${method}"${settings.payMethod === method ? ' checked' : ''}${method === 'venmo' ? ' disabled' : ''}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${method === 'venmo' ? '<span class="pay-note">Coming soon</span>' : ''}</label>`).join('');
   const bars = (state.bars ?? []).filter(bar => bar.onRounds).map(bar => `<option value="${escape(bar.id)}"${settings.homeVenue === bar.id ? ' selected' : ''}>${escape(bar.name)}</option>`).join('');
-  const provider = squareOn() ? 'Square sandbox: test cards only, no real money.' : 'Simulated payments: no card is asked for and no money moves.';
+  const provider = squareOn() ? payNote() : 'Simulated payments: no card is asked for and no money moves.';
   return `<section class="account-page">${head}
     <form id="account-form" class="account-card stack">
       <h2>Profile and ordering</h2>
@@ -1848,7 +1852,7 @@ function orderDialog(order, action) {
     const scanToken = state.scanToken;
     const unavailable = claim ? [...new Set(order.items.filter(line => state.menu.find(item => item.id === line.itemId)?.available === false).map(line => line.name))] : [];
     const warning = unavailable.length ? `<p class="inline-warning">Marked unavailable on the menu: ${unavailable.map(escape).join(', ')}. Confirm you can make it before claiming.</p>` : '';
-    openDialog(claim ? 'Check eligibility & claim' : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label><p class="fine-print">${claim ? `Claiming ${squareOn() ? 'captures the guest’s held payment (Square sandbox)' : 'attempts a simulated capture'}. Prepare the order after the capture is confirmed.` : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary">${claim ? (squareOn() ? 'Claim & capture payment' : 'Claim & capture demo payment') : 'Mark handed off'}</button></form>`, form => {
+    openDialog(claim ? 'Check eligibility & claim' : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label><p class="fine-print">${claim ? `Claiming ${squareOn() ? `captures the guest’s held payment${liveOn() ? ' (real money)' : ' (Square sandbox)'}` : 'attempts a simulated capture'}. Prepare the order after the capture is confirmed.` : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary">${claim ? (squareOn() ? 'Claim & capture payment' : 'Claim & capture demo payment') : 'Mark handed off'}</button></form>`, form => {
       dialog.close();
       return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? claimOutcome(result) : 'Handoff recorded.');
     });
@@ -2295,7 +2299,7 @@ function customerTab() {
       <ul class="tab-points"><li>We hold ${money(hold)} on your card. You pay only for what you drink.</li><li>When you’re done, pick a tip here and close out with your bartender.</li><li>Still open after last call? It closes by itself with a ${tabCapBps() / 100}% tip.</li></ul>
       ${option(`Open a tab · ${money(hold)} hold`, 'open-tab', '', { className: 'btn btn-primary wide', disabled: prohibited() || !tabsOn() || Boolean(state.config?.paused) })}
       ${tabsOn() ? '' : '<p class="fine-print">This bar isn’t running tabs right now.</p>'}
-      <p class="fine-print">${squareOn() ? 'Square sandbox: test cards only, no real money.' : 'Simulated hold. No money moves.'}</p></div></section>`;
+      <p class="fine-print">${squareOn() ? payNote() : 'Simulated hold. No money moves.'}</p></div></section>`;
   }
   const spoken = `${say(tab.word)}${tab.lastName ? `, ${tab.lastName}` : ''}`;
   if (tab.state === 'opening') {
@@ -2321,7 +2325,7 @@ function customerTab() {
       ${tab.raise?.state === 'failed' ? '<p class="inline-warning">Your card didn’t approve the higher limit. Your tab keeps its current limit.</p>' : ''}
       <section class="tab-close"><h3>Done for the night?</h3><p class="fine-print">Pick a tip, then close out with your bartender. Picking a tip doesn’t charge you; your bartender closes the tab.</p><div class="tip-grid">${tips}</div>
       ${tab.tipChosen ? `<p class="inline-success">Ready to close with a ${tab.tipBps / 100}% tip: ${money(tab.money.total)}. Let your bartender know.</p>` : ''}</section>
-      <p class="fine-print">${squareOn() ? 'Held on your card (Square sandbox), charged when the tab closes.' : 'Simulated hold. No money moves.'}</p></div></aside></div>`;
+      <p class="fine-print">${squareOn() ? `Held on your card${liveOn() ? '' : ' (Square sandbox)'}, charged when the tab closes.` : 'Simulated hold. No money moves.'}</p></div></aside></div>`;
 }
 
 const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -2587,6 +2591,14 @@ const actionHandlers = {
   'verify-closeout': id => extraAction(`closeouts/${id}/verify`, {}, result => result.state === 'verified' ? 'Toast matches the close-out.' : 'Toast differs from the close-out. Review the findings.'),
   'waive-closeout': waiveCloseout,
   reconcile: () => managerAction('reconcile', {}, 'Reconciliation refreshed.'),
+  'provider-check': () => perform(async () => {
+    const check = await request('/provider/check', { method: 'POST', body: {} });
+    const dashboard = await request('/reconcile', { method: 'POST', body: {} });
+    if (dashboard?.metrics) { state.dashboard = dashboard; await write(accountKey('dashboard'), dashboard); }
+    return check;
+  }, check => check.failed ? `Square didn’t answer for ${check.failed} payment${check.failed === 1 ? '' : 's'}. Try again shortly.`
+    : check.mismatches ? `${check.mismatches} payment${check.mismatches === 1 ? '' : 's'} differ from Square. Review the findings.`
+    : `Checked ${check.checked} payment${check.checked === 1 ? '' : 's'}: all match Square.`),
 };
 
 document.addEventListener('click', event => {

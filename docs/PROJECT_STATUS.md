@@ -2,6 +2,17 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Live Square mode, webhooks and the Square audit (2026-12-10)
+
+Approved by the user on 2026-12-10 (production-readiness items 1–3; plan in `docs/superpowers/plans/2026-12-10-production-readiness.md`). AGENTS.md updated to record the approval.
+
+- **Live mode is built but off.** It starts only with `ROUNDS_LIVE_PAYMENTS=on`, production Square keys, `SQUARE_WEBHOOK_SIGNATURE_KEY`, replicated storage and the owner sign-in on a public host. Production keys without the switch, or the switch with anything missing, refuse to start. Only the production host `connect.squareup.com` is used in live mode; the CSP and the Web Payments SDK follow the mode. The header pill reads Live or Sandbox.
+- **Webhooks** (`POST /api/webhooks/square`): Square's HMAC-SHA256 over URL + body, compared in constant time; 403 otherwise; 404 when no key is set. Events from another location are ignored, the same event twice is recorded once. Refunds and disputes are stored in `provider_refunds` and `disputes`. A webhook never captures, releases or changes an order: it only records and asks for an earlier audit.
+- **Square audit**: every 10 minutes (and at once for a payment a webhook named), Rounds reads each payment from the last 30 days back from Square and compares status, amount, refunds and order reference. Findings: `provider_record_mismatch` and `refund_outside_rounds` (errors), `dispute_lost` (error), `payment_disputed` and `provider_audit_pending` (warnings). Managers get **Check with Square**, which re-reads every recent payment.
+- **Rule change, recorded:** the old test "the reconciliation report says payments are not compared with Square yet" asserted the blanket `provider_not_reconciled` warning. That warning no longer exists because the comparison now happens; the test was replaced by one that the audited report is clean.
+- **Tests:** `test/square-webhooks.test.mjs` (6) and 2 new live-gating tests in `test/square-provider.test.mjs`, against an in-memory Square (`test/fake-square.mjs`). Mutation checks: accepting any signature fails 2 tests; making a refund outside Rounds a warning fails 1; a manager check that skips already-audited payments fails 1.
+- **Not verified:** a real production payment (never run by us); real Square webhook deliveries (needs the subscription in the Dashboard); disputes only against the fake Square.
+
 ## Lit sign, demo scan, tab-or-order choice, and the tab review fixes (2026-12-10)
 
 - **Logo:** brighter, like a lit bar sign (white-hot tubes, wider bloom, a solid amber beer). It never sits still: the beer fills in crude steps, holds, is drunk and refills every 7 s; about every third pour it overflows and a drip runs down the glass; every 1.4–5 s one random letter of "Rounds" buzzes (`flickerLogo` in app.js). Reduced motion shows the still, lit sign. Service-worker cache `rounds-shell-v18`.
@@ -120,7 +131,7 @@ Limitation: the container had Chromium build 1243, not the build the project's P
   - sign out other devices
   - delete account
 - **21+.** Email sign-ups confirm they are 21 or older. Google and Apple accounts confirm it once, before their first round.
-- **Reconciliation with Square.** The simulator holds no payment records, so the payment cross-checks are skipped and a `provider_not_reconciled` warning is shown. The stand-in POS accepts a sale without its own capture record. Rounds still sends a POS sale only after a confirmed capture.
+- **Reconciliation with Square.** Superseded on 2026-12-10: Rounds now reads Square's records back (see "Live Square mode, webhooks and the Square audit"). The stand-in POS accepts a sale without its own capture record. Rounds still sends a POS sale only after a confirmed capture.
 - **Tests.**
   - 10 unit tests in `test/square-provider.test.mjs`, using an in-memory Square: hold and capture, decline, lost response then the same key, outage during capture, void, pending refund, record mismatch, reused key, and server options and CSP.
   - 2 HTTP tests for settings and payment options.

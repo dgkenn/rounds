@@ -79,6 +79,7 @@ p { text-wrap: pretty; }
 .role-button:hover:not(:disabled) { color: var(--text); }
 .role-button.current { color: var(--text); border-bottom-color: var(--amber); }
 .mode-pill { display: flex; align-items: center; padding: 4px 10px; border: 1px solid #6E5722; border-radius: var(--r-control); color: var(--warning); font-size: .8rem; font-weight: 600; white-space: nowrap; }
+.mode-pill.is-live { border-color: var(--danger, #E5484D); color: #FFB4B4; }
 .shell { max-width: 1328px; min-height: calc(100dvh - 170px); margin: 0 auto; padding: 24px 28px 56px; }
 .footer { max-width: 1272px; margin: auto; padding: 20px 0 max(28px, env(safe-area-inset-bottom)); border-top: 1px solid var(--grain); display: flex; justify-content: space-between; gap: 12px; color: var(--faint); font-size: .8rem; }
 

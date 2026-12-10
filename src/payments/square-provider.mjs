@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { ProviderRetry } from './provider.mjs';
 
-// Square (sandbox only) behind the payment port. The browser's Web Payments SDK turns a card, Apple Pay or Google Pay into a
+// Square behind the payment port: the sandbox (test cards) by default, or live payments only when the server is started
+// with ROUNDS_LIVE_PAYMENTS=on and production credentials (see squareSettings and createApplication's start-up checks). The browser's Web Payments SDK turns a card, Apple Pay or Google Pay into a
 // one-time token (sourceId); card numbers never reach Rounds. Each operation key is Square's idempotency key, so a retry
 // after a lost response returns the original payment instead of making a new one.
 //
@@ -10,7 +11,7 @@ import { ProviderRetry } from './provider.mjs';
 // Network errors, timeouts, 5xx, 429 and anything unexpected throw ProviderRetry: the operation stays visibly unknown
 // and blocked, and is retried with the same key. Only a decline Square states explicitly becomes 'declined'.
 
-const host = 'https://connect.squareupsandbox.com';
+const hosts = { sandbox: 'https://connect.squareupsandbox.com', production: 'https://connect.squareup.com' };
 const version = '2026-11-18'; // Same API version as the sandbox contract scaffold (src/square.mjs).
 // How long Square keeps an uncaptured hold before cancelling it by itself. Rounds voids unclaimed rounds after 30 minutes.
 const holdDuration = 'PT6H';
@@ -22,22 +23,46 @@ const declineReasons = new Map([
   ['TRANSACTION_LIMIT', 'card_declined'], ['PAYMENT_LIMIT_EXCEEDED', 'card_declined'], ['CARD_NOT_SUPPORTED', 'card_declined'],
 ]);
 
+// Sandbox: SQUARE_SANDBOX_ACCESS_TOKEN, _LOCATION_ID, _APPLICATION_ID (optional _WEBHOOK_SIGNATURE_KEY).
+// Live (real money): ROUNDS_LIVE_PAYMENTS=on AND SQUARE_ACCESS_TOKEN, SQUARE_LOCATION_ID, SQUARE_APPLICATION_ID and
+// SQUARE_WEBHOOK_SIGNATURE_KEY. Production credentials without the switch, or the switch without all four, refuse to start:
+// a half-configured server must never quietly fall back to the sandbox or run live without its safety nets.
 export function squareSettings(env = process.env) {
+  const live = env.ROUNDS_LIVE_PAYMENTS === 'on';
+  const production = ['SQUARE_ACCESS_TOKEN', 'SQUARE_LOCATION_ID', 'SQUARE_APPLICATION_ID', 'SQUARE_WEBHOOK_SIGNATURE_KEY'];
+  const present = production.filter((name) => env[name]);
+  if (env.ROUNDS_LIVE_PAYMENTS && !live) throw new Error('ROUNDS_LIVE_PAYMENTS must be exactly "on" or unset.');
+  if (present.length && !live) throw new Error('Production Square credentials are set but ROUNDS_LIVE_PAYMENTS is not on. Remove them, or turn live payments on deliberately.');
+  if (live) {
+    const missing = production.filter((name) => !env[name]);
+    if (missing.length) throw new Error(`Live payments need ${missing.join(', ')}.`);
+    return { environment: 'production', accessToken: env.SQUARE_ACCESS_TOKEN, locationId: env.SQUARE_LOCATION_ID, applicationId: env.SQUARE_APPLICATION_ID,
+      webhookSignatureKey: env.SQUARE_WEBHOOK_SIGNATURE_KEY };
+  }
   const { SQUARE_SANDBOX_ACCESS_TOKEN: accessToken, SQUARE_SANDBOX_LOCATION_ID: locationId, SQUARE_SANDBOX_APPLICATION_ID: applicationId } = env;
-  return accessToken && locationId && applicationId ? { accessToken, locationId, applicationId } : null;
+  return accessToken && locationId && applicationId
+    ? { environment: 'sandbox', accessToken, locationId, applicationId, webhookSignatureKey: env.SQUARE_SANDBOX_WEBHOOK_SIGNATURE_KEY ?? null }
+    : null;
 }
 
 export class SquarePayments {
-  kind = 'square_sandbox';
-  label = 'Square sandbox — test cards only, no real money';
+  kind;
+  label;
+  live;
   requiresSource = true;
   #db;
+  #host;
   #accessToken;
   #locationId;
   #fetch;
 
-  constructor({ accessToken, locationId, journalPath, fetchImpl = fetch }) {
-    if (!accessToken || !/^[A-Za-z0-9_-]{1,64}$/.test(locationId ?? '')) throw new Error('Square sandbox needs an access token and a location ID.');
+  constructor({ environment = 'sandbox', accessToken, locationId, journalPath, fetchImpl = fetch }) {
+    if (!Object.hasOwn(hosts, environment)) throw new Error('Square environment must be sandbox or production.');
+    if (!accessToken || !/^[A-Za-z0-9_-]{1,64}$/.test(locationId ?? '')) throw new Error('Square needs an access token and a location ID.');
+    this.live = environment === 'production';
+    this.kind = this.live ? 'square_live' : 'square_sandbox';
+    this.label = this.live ? 'Square — LIVE payments, real cards are charged' : 'Square sandbox — test cards only, no real money';
+    this.#host = hosts[environment];
     this.#accessToken = accessToken;
     this.#locationId = locationId;
     this.#fetch = fetchImpl;
@@ -51,7 +76,7 @@ export class SquarePayments {
   async #call(path, method = 'GET', body) {
     let response;
     try {
-      response = await this.#fetch(`${host}${path}`, {
+      response = await this.#fetch(`${this.#host}${path}`, {
         method, redirect: 'error', signal: AbortSignal.timeout(12_000),
         headers: { Authorization: `Bearer ${this.#accessToken}`, 'Square-Version': version, 'Content-Type': 'application/json', Accept: 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -92,7 +117,7 @@ export class SquarePayments {
         amount_money: { amount: params.amount, currency: params.currency }, autocomplete: false, delay_action: 'CANCEL',
         // A bar tab's hold must last until the tab auto-closes; ordinary rounds keep the six-hour safety window.
         delay_duration: Number.isSafeInteger(params.holdMinutes) && params.holdMinutes > 0 ? `PT${params.holdMinutes}M` : holdDuration,
-        note: 'Rounds order (sandbox)',
+        note: this.live ? 'Rounds order' : 'Rounds order (sandbox)',
       });
       // A decline still creates a payment record (status FAILED); keep its id so lookup can read it.
       if (reply.body?.payment?.id) this.#remember(key, kind, this.#checkPayment(reply.body.payment, params).id);
@@ -141,6 +166,16 @@ export class SquarePayments {
   #reason(body) {
     const code = body?.errors?.[0]?.code;
     return declineReasons.get(code) ?? 'payment_declined';
+  }
+
+  // Square's own record of one payment, for reconciliation (read-only). null when Square has no such payment.
+  async inspect(providerId) {
+    const reply = await this.#call(`/v2/payments/${encodeURIComponent(providerId)}`);
+    if (reply.status === 404) return null;
+    const payment = reply.body?.payment;
+    if (!reply.ok || !payment?.id) throw new ProviderRetry('square_lookup_failed');
+    return { id: payment.id, status: payment.status, amount: payment.total_money?.amount ?? null, currency: payment.total_money?.currency ?? null,
+      refunded: payment.refunded_money?.amount ?? 0, locationId: payment.location_id, referenceId: payment.reference_id ?? null };
   }
 
   async lookup(key, params, kind) {
