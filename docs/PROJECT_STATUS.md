@@ -36,6 +36,42 @@ The user registered the sandbox webhook subscription and the Apple Pay sandbox d
 - **Not verified:** a drill against the real R2 replica (no credentials here, never contacted), a real full disk (ENOSPC) or host loss on Render, restore time at production size, Square-mode data through the drill, a kill inside SQLite's own commit (SQLite's guarantee, not exercised). The plan's "Square journal in the main database" part of item 4 is not done.
 - **Re-run (2026-12-10, Linux cloud container, Node 24.23.0):** `npm test` 295 tests: 292 pass, 0 fail, 2 todo (security findings 7 and 8), 1 skipped (the Litestream round trip, which passes with `LITESTREAM_BIN` set: 4 of 4). Before this change: 277 pass, 2 todo.
 
+## Monitoring and alerts (2026-12-10, plan item 6)
+
+- **What.** An operator hears about money trouble without watching the dashboard.
+  - `GET /api/ops/status` for an uptime monitor, only with `ROUNDS_OPS_TOKEN` (32+ characters; else 404). Needs `Authorization: Bearer <token>`, compared in constant time (403 otherwise). 200 while no check fails, 503 when one does. Check names, states, counts and ages only.
+  - `src/alerts.mjs`: checks once a minute after the worker's pass, plus a watchdog. It covers payments unknown for over 10 minutes or pending for over 30, stuck tab holds, captures declined in the last 24 hours, blocked or slow POS sync, close-out discrepancies and failed Toast reads, chargebacks (new or changed), reconciliation errors (the dashboard's own report, via `RoundsService.opsSnapshot()`) and a stalled worker.
+  - An alert goes out when a condition opens, again when something new joins it, every 6 hours while it stays open, and once when it clears. State is kept in `ops_alerts` in `rounds.sqlite`, so a restart is quiet.
+  - Delivery: `ROUNDS_ALERT_WEBHOOK_URL` (https; Slack/Discord `{ text, content }`, one post per pass, 5 s timeout, retried after 15 minutes), plus Web Push to the venue's managers. Managers turn this on under Overview → **Alerts on this phone**. Push subscriptions now carry a role, so a manager's own guest phone never gets alerts.
+  - `createAlerts({ extraChecks })` takes more checks (for the Square connection later).
+  - Runbook: [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#monitoring-and-alerts). README step 9.
+- **Tests first:** `test/ops-alerts.test.mjs` (11).
+  - 404 without the token, the token required and compared in full, and a manager session refused.
+  - 503 for a capture whose response was lost (simulator fault), once it is 11 minutes old; no guest name, ids, claim token or amounts in the status.
+  - Open, then quiet, then a reminder at 6 hours, then resolved.
+  - A restart does not re-fire, and keeps the reminder schedule.
+  - A failing or hanging webhook is retried after 15 minutes, never on every pass.
+  - Capture failure, blocked POS, a chargeback that changes, and reconciliation errors each alert. A lost chargeback is reported once.
+  - Extra checks, including one that throws.
+  - Stalled worker.
+  - Manager-only push.
+  - `test/tenant-isolation.test.mjs` lists the new route.
+- **Mutation checks** (each turned tests red; all restored):
+  - the bearer check accepting any token;
+  - reminders ignoring the 6-hour schedule;
+  - stored alert state ignored, as after a restart;
+  - the 10-minute threshold removed;
+  - a failed webhook treated as delivered;
+  - status rows leaking alert text;
+  - guest subscriptions reaching managers. This one first survived, because the former-manager filter hid it. A test for a manager's own guest phone was added, and then it failed as it should.
+- **Test counts:** `npm test` 290: 288 pass, 0 fail, 2 todo (security findings 7 and 8). Browser specs `app.spec.mjs` and `tabs.spec.mjs` 8 of 8 (Chromium 1243 through a temporary config).
+- **Not verified:**
+  - a real Slack or Discord webhook (only a fake fetch);
+  - a real uptime monitor against the hosted app;
+  - manager Web Push on a real phone (the button shows only where push is configured, so there is no local screenshot);
+  - alert timing under a real stalled worker (simulated with the clock).
+  - The status runs the reconciliation report on each request, which is fine for one bar and untested at scale.
+
 ## Logo holds on a full mug (2026-12-10)
 
 - The user picked the frame with a full mug as "the" logo. The beer now pours once at load and stays full: no draining, no overflow drip, no pop lines. The ring trace, the mug drop and the written word still play at load, and a letter still buzzes now and then (a deliberate neon touch). Test: `demo-mode.spec.mjs` checks the mug is full at 3 s and 8 s, when the old loop had drained it; it failed on the old logo.

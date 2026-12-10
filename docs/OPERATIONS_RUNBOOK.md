@@ -48,3 +48,40 @@ Support commands are read-only: `npm run bridge -- health`, `validate-config`, `
 ## Fallback
 
 Pause digital intake and continue ordering through the venue's conventional process. Keep unresolved paid/uncertain orders visible and resolve before further action. For a true venue pilot, write a separate merchant-approved incident procedure, contact tree, rollback, refund and customer communication policy first.
+
+## Monitoring and alerts
+
+Rounds can tell an operator about money trouble without anyone watching the dashboard (`src/alerts.mjs`). Both parts are off until their setting is present. Tests: `test/ops-alerts.test.mjs`.
+
+### Uptime monitor: `ROUNDS_OPS_TOKEN`
+
+1. Make a token: `openssl rand -hex 32` (32 characters at least; a shorter one stops the server at start). Treat it as a secret: set it only in the host's environment (Render → Environment), never in git or chat.
+2. Point an uptime monitor (Better Stack, UptimeRobot or similar) at `https://<host>/api/ops/status`, method GET, with the request header `Authorization: Bearer <token>`. Check that your monitor's plan lets you set a request header. Every 1 to 5 minutes is enough. Alert on any status other than 200.
+3. Check it by hand: `curl -s -H "Authorization: Bearer $ROUNDS_OPS_TOKEN" https://<host>/api/ops/status`.
+
+The answer is `{ "data": { "ok", "checkedAt", "checks": [{ "name", "state", "count", "oldestMinutes"? }] } }`: **200** while no check is `fail`, **503** when one is. `warn` checks (chargebacks, capture failures, POS sync, close-outs) keep it at 200 but still send alerts. It holds no guest data, order numbers or amounts. Without the token the route answers 404; a wrong or missing token, 403. A monitor that times out (rather than getting 503) means the server itself is down or asleep: on Render's free plan an instance sleeps when idle, and the monitor's requests also keep it awake.
+
+### Alert messages: `ROUNDS_ALERT_WEBHOOK_URL`
+
+- **Slack:** create an app with *Incoming Webhooks*, add one to the channel, and copy its `https://hooks.slack.com/services/...` address. **Discord:** Channel settings → Integrations → Webhooks → New webhook → Copy webhook URL. Set the address as `ROUNDS_ALERT_WEBHOOK_URL` (https only; it is a secret, since anyone with it can post to the channel).
+- Rounds checks once a minute, after the background worker's pass (and from a separate one-minute watchdog, so a stuck worker is still reported). One message per check covers everything that changed: **ALERT** when a condition opens, **UPDATED** when something new joins it (another stuck payment, a chargeback that changed state), **STILL OPEN** every 6 hours while it lasts, and **RESOLVED** once it clears. A post that fails or takes over 5 seconds is tried again 15 minutes later, never on every pass. What has been sent is kept in `rounds.sqlite` (table `ops_alerts`), so a restart or deploy does not repeat open alerts.
+- Without the webhook, alerts are still tracked and written to the server log as one line each (`Rounds alert open: payments_unknown:small-victories`).
+- **Managers' phones:** on the hosted app, Manager → Overview → **Alerts on this phone** → allow notifications. That venue's alerts then arrive by Web Push as well (best effort; on iPhone, add Rounds to the Home Screen first). People who are no longer managers stop getting them. One browser holds one push subscription, so a phone that turns on manager alerts stops getting a guest's last-call notice on that browser.
+- Alert text carries venue names, order numbers, amounts and dates. It never carries guest names or ids, claim tokens, card data or keys.
+
+### What each alert means and what to do first
+
+General rule: never charge again, refund, or edit the database to make an alert go away. Unknown stays unknown until the provider's own record settles it.
+
+| Check (`name`) | Opens when | State | First steps |
+| --- | --- | --- | --- |
+| `worker` | The background worker has not finished a pass for 5 minutes. | fail | Payments are not being re-checked and tabs are not auto-closing. Look at the log for "Recovery worker failed" or a hung provider call; restart the service. Work is persisted and resumes after a restart. |
+| `payments_unknown` | A payment operation (hold, capture, release, refund) has had an unknown outcome for over 10 minutes. | fail | Do not serve, charge again or refund. Find the order by its number in Manager → Orders & refunds, and the payment in Square's dashboard by amount and time. Rounds keeps asking with the same request; once Square answers, the alert clears. If Square is down, pause new orders (Manager → Overview). See [INCIDENT_RESPONSE.md](INCIDENT_RESPONSE.md). |
+| `payments_pending` | A payment request has waited over 30 minutes without being sent. | fail | The worker cannot reach the provider. Check Square's status page and the log for errors; check the worker alert. |
+| `tab_operations` | A tab hold or release is unknown for over 10 minutes or pending over 30. | fail | No drink goes on that tab until it clears. Check the hold in Square. Do not close the tab by hand. |
+| `capture_failures` | A capture was declined in the last 24 hours (stays open for 24 hours). | warn | Nothing was charged. A normal round was not made. A **bar tab** was already served: contact the guest or settle it in Square, and record what was done. |
+| `pos_outbox` | A POS sale or refund is blocked, or still retrying after 30 minutes. | warn | Guests have paid. Do not ring the orders into the POS by hand until the Sync & event log shows whether the POS has them. Fix the POS connection; blocked rows need review. |
+| `closeouts` | A nightly Toast close-out does not match Toast, or could not be checked. | warn | Manager → Close out: fix the check in Toast and **Verify now**, or **Waive…** with a written reason (section above). |
+| `disputes` | A chargeback is open, or one changed in the last week. | warn | Respond in Square → Disputes before the due date in the alert. A lost one means the bank took the money back; tell the bar's owner. |
+| `reconciliation` | The reconciliation report has an error (or could not run). | fail | Manager → Overview → run reconciliation (or **Check with Square**) and read each finding ([RECONCILIATION.md](RECONCILIATION.md)). Preserve the databases; escalate to whoever owns the money. |
+| others | Checks added through `extraChecks` (for example the Square connection). | as set | Follow the alert's own text. |
