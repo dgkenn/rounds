@@ -10,6 +10,7 @@ import { roundsShare } from '../src/domain.mjs';
 import { SquareConnections, refreshEvery, tokenKey } from '../src/payments/square-connect.mjs';
 import { SquarePayments, squareSettings } from '../src/payments/square-provider.mjs';
 import { fakeSquare } from './fake-square.mjs';
+import { hostedFetch } from './hosted-fetch.mjs';
 
 // Each bar's own Square account, with Rounds' fee split off: docs/superpowers/specs/2026-12-10-square-connect-fee-split-design.md.
 
@@ -223,7 +224,7 @@ test('revocation over a signed webhook, on the public host', async (t) => {
   t.after(() => connections.close());
   const state = new URL(connections.startUrl({ venueId: 'small-victories', userId: 'manager-x' })).searchParams.get('state');
   await connections.complete({ state, code: 'code-bar' });
-  const send = (body, key = 'k1') => fetch(`${url}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json',
+  const send = (body, key = 'k1') => hostedFetch(`${url}/api/webhooks/square`, { method: 'POST', headers: { Host: 'rounds.example', 'Content-Type': 'application/json',
     'x-square-hmacsha256-signature': createHmac('sha256', key).update(`https://rounds.example/api/webhooks/square${body}`).digest('base64') }, body });
   const forged = JSON.stringify({ merchant_id: 'MERCHANT-BAR', type: 'oauth.authorization.revoked', event_id: randomUUID() });
   assert.equal((await send(forged, 'wrong')).status, 403);
