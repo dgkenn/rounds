@@ -25,7 +25,7 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 | 8 | Low | One demo visitor can break the shared demo for everyone | rate-limits, todo |
 | 3 | Low | `GET /api/menu` trusts a stale staff session token | tenant-isolation, **fixed** 2026-12-10 |
 | 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | rate-limits, **fixed** 2026-12-10 (HSTS, `__Host-` cookie with a transition, Permissions-Policy) |
-| 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | review only |
+| 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | browser sign-in spec, **fixed** 2026-12-10 |
 | 15 | Low | The hosted server also answers loopback `Host` names | rate-limits, **fixed** 2026-12-10 |
 | 16 | Low / verify | `X-Forwarded-For` last-hop rule is assumed, not verified on Render | rate-limits; rule **configurable** 2026-12-10, Render behaviour **still unverified** |
 | 17 | Low | Sign-up reveals which emails have accounts | review only |
@@ -166,6 +166,15 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 - Exploit: on a shared bar tablet, the next person with devtools reads the previous manager's cached dashboard. API access itself
   ends with the cookie.
 - Fix: delete the `rounds-local-v1` database and `rounds:*` storage keys on sign-out and on account switch.
+- **Fixed 2026-12-10.** Sign-out and account deletion empty the IndexedDB workspace (sessions, orders, dashboards, QR codes, cached
+  menu) and remove every `rounds:*` key in localStorage and sessionStorage except `rounds:venue` (the bar this device is at). A page
+  that loads signed out, or a sign-in that ends mid-use, empties the IndexedDB workspace too, so a browser-session sign-in that ended
+  when the browser closed leaves nothing behind. One exception, required by the retry rule: a checkout or refund whose outcome is not
+  known keeps its pending request and key (the basket is cut down to just that), so a retry after signing back in reuses the original
+  operation. Tests: `test/browser/sign-in.spec.mjs` (sign-out keeps only the two pending entries; a cookie-less reload leaves an
+  empty store). Not covered: a poll already in flight at the moment of sign-out could write one entry back; the next signed-out
+  load removes it. Another account signing in without a sign-out in between (both cookies valid) is not wiped; entries are keyed by
+  account and actor, so the app never shows them, but devtools can.
 
 ### 15. Low: the hosted server answers loopback Host names too
 

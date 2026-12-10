@@ -1,4 +1,4 @@
-import { hasDurableStorage, read, update, write } from './storage.js';
+import { forget, hasDurableStorage, read, update, write } from './storage.js';
 
 const $ = selector => document.querySelector(selector);
 const roles = { customer: 'Customer', bartender: 'Bartender', manager: 'Manager' };
@@ -17,6 +17,7 @@ const timestamp = value => {
 };
 const count = (quantity, noun) => `${quantity} ${noun}${quantity === 1 ? '' : 's'}`;
 const basketDefault = { items: [], tipBps: 2000, firstName: '', lastName: '', pending: null };
+const defaultTipBps = basketDefault.tipBps;
 const content = $('#content');
 const dialog = $('#dialog');
 
@@ -239,7 +240,7 @@ async function loadWorkspace() {
   } catch (error) {
     if (version !== workspaceVersion) return;
     if (state.demo && error.status === 401) return renewDemo();
-    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn('Your sign-in has ended. Sign in again.');
+    if (error.code === 'SIGN_IN_REQUIRED') { showSignIn('Your sign-in has ended. Sign in again.'); return forgetWorkspace(); }
     if (error.status === 0 || error.status >= 500) setConnection(false);
     state.loading = false;
     render();
@@ -348,7 +349,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     state.revalidated = false;
     rerender = true;
     if (state.demo && error.status === 401) return renewDemo();
-    if (error.code === 'SIGN_IN_REQUIRED') return showSignIn('Your sign-in has ended. Sign in again.');
+    if (error.code === 'SIGN_IN_REQUIRED') { showSignIn('Your sign-in has ended. Sign in again.'); return forgetWorkspace(); }
     if (error.status === 401) {
       state.sessionExpired = true;
       rerender = true;
@@ -771,6 +772,25 @@ function exitDemo() {
 async function signOut() {
   try { await request('/logout', { method: 'POST', body: {}, token: null }); } catch { /* The cookie expires on its own. */ }
   showSignIn();
+  await forgetWorkspace({ preferences: true });
+}
+
+// Shared devices (security finding 14): on sign-out, and whenever the app finds itself signed out, forget the last person's
+// workspace: sessions, orders, dashboards, QR codes and the cached menu. Only unfinished payment work stays (a checkout or a
+// refund whose outcome is not known), cut down to what its retry needs, so the retry still reuses its original key.
+// preferences: also this person's stored choices (role, tab view); the bar this device is at stays.
+async function forgetWorkspace({ preferences = false } = {}) {
+  basketDefault.tipBps = defaultTipBps;
+  Object.assign(state, { orders: [], dashboard: null, basket: { ...basketDefault }, refunds: {}, closeouts: null, closeoutDraft: null, menuSource: null });
+  await forget((key, value) => {
+    if (key.startsWith('basket:') && value?.pending) return { ...basketDefault, pending: value.pending };
+    if (key.startsWith('refunds:') && value && Object.keys(value).length) return value;
+    return undefined;
+  }).catch(() => { /* Nothing stored, or storage is unavailable. */ });
+  if (!preferences) return;
+  for (const store of [() => localStorage, () => sessionStorage]) {
+    try { for (const key of Object.keys(store())) if (key.startsWith('rounds:') && key !== 'rounds:venue') store().removeItem(key); } catch { /* Optional storage. */ }
+  }
 }
 
 // Links into the app: #invite=<token> (a staff invite), #sign-in-error=<reason> (back from Google or Apple),
@@ -831,6 +851,8 @@ async function start({ picked = false, fresh = false } = {}) {
     if ((state.resetToken || state.verifyToken) && options?.signUp) state.venueId ??= 'small-victories';
     if (state.resetToken && options?.signUp) return showSignIn();
     const signedOut = account instanceof Error && account.code === 'SIGN_IN_REQUIRED';
+    // Signed out (the sign-in ended with the browser, or expired): the last person's workspace goes too (finding 14).
+    if (signedOut) await forgetWorkspace();
     state.account = account instanceof Error ? null : account;
     applyAccountSettings();
     if (state.venueId && state.options?.venues && !Object.hasOwn(state.options.venues, state.venueId)) {
@@ -2807,7 +2829,7 @@ const actionHandlers = {
   'sign-out-others': () => accountCall('/account/sign-out-others', {}, result => result.ended === 1 ? 'Signed out of 1 other device.' : `Signed out of ${result.ended} other devices.`),
   'delete-account': () => openDialog('Delete your account?', `<form class="stack"><p>This removes your sign-in, settings and any staff access. It cannot be undone.</p>${state.account?.hasPassword ? '<div class="field"><label for="delete-password">Your password</label><input id="delete-password" name="password" type="password" autocomplete="current-password" required></div>' : ''}<div class="field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" autocomplete="off" autocapitalize="characters" required pattern="DELETE"></div><button class="btn btn-danger wide">Delete my account</button></form>`, async form => {
     const done = await accountCall('/account/delete', { password: String(form.get('password') ?? ''), confirm: String(form.get('confirm') ?? '') }, 'Your account was deleted.');
-    if (done) { dialog.close(); state.accountPage = false; state.account = null; showSignIn(); }
+    if (done) { dialog.close(); state.accountPage = false; state.account = null; showSignIn(); await forgetWorkspace({ preferences: true }); }
   }),
   'pick-bar': pickBar,
   'start-demo': enterDemo,

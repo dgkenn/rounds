@@ -69,3 +69,63 @@ test('without remember me the sign-in cookie ends with the browser session', asy
   await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
   expect((await context.cookies()).find(cookie => cookie.name === 'rounds_account')?.expires).toBe(-1);
 });
+
+// Security finding 14: on a shared bar tablet the next person must not find the last one's workspace in browser storage.
+const storedEntries = page => page.evaluate(() => new Promise((resolve, reject) => {
+  const opened = indexedDB.open('rounds-local-v1', 1);
+  opened.onupgradeneeded = () => opened.result.createObjectStore('workspace');
+  opened.onerror = () => reject(opened.error);
+  opened.onsuccess = () => {
+    const entries = {};
+    const cursor = opened.result.transaction('workspace').objectStore('workspace').openCursor();
+    cursor.onsuccess = () => {
+      if (!cursor.result) { opened.result.close(); resolve(entries); return; }
+      entries[cursor.result.key] = cursor.result.value;
+      cursor.result.continue();
+    };
+  };
+}));
+
+async function signInAsManager(page) {
+  await page.goto(`${address}/?venue=small-victories`);
+  await page.getByLabel('Username').fill(username);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Manager', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Orders & refunds', exact: true })).toBeVisible();
+  await expect.poll(async () => Object.keys(await storedEntries(page)).some(key => key.startsWith('dashboard:'))).toBe(true);
+  expect(Object.keys(await storedEntries(page)).some(key => key.startsWith('session:'))).toBe(true);
+}
+
+test('signing out forgets the workspace on this device, except unfinished payment work a retry needs', async ({ page }) => {
+  await signInAsManager(page);
+  // A checkout and a refund whose outcome is not known yet, as the app records them before sending, and finished ones.
+  await page.evaluate(async () => {
+    const { write } = await import('/storage.js');
+    await write('basket:customer:guest-1', { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, firstName: 'Ada', lastName: 'Okafor',
+      pending: { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, lastName: 'Okafor', idempotencyKey: 'pending-checkout' } });
+    await write('basket:customer:guest-2', { items: [{ itemId: 'm0', quantity: 2 }], tipBps: 2000, firstName: 'Bo', lastName: 'Li', pending: null });
+    await write('refunds:manager:owner', { 'order-1': { version: 3, amount: 500, idempotencyKey: 'pending-refund' } });
+    await write('refunds:manager:other', {});
+    localStorage.setItem('rounds:example', 'kept by an older build');
+  });
+
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
+  await expect.poll(async () => Object.keys(await storedEntries(page)).sort()).toEqual(['basket:customer:guest-1', 'refunds:manager:owner']);
+  const after = await storedEntries(page);
+  // Only what the retry needs: the original request and its key, not the basket or the guest's typed name.
+  expect(after['basket:customer:guest-1']).toEqual({ items: [], tipBps: 2000, firstName: '', lastName: '',
+    pending: { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, lastName: 'Okafor', idempotencyKey: 'pending-checkout' } });
+  expect(after['refunds:manager:owner']).toEqual({ 'order-1': { version: 3, amount: 500, idempotencyKey: 'pending-refund' } });
+  const storage = await page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter(key => key.startsWith('rounds:')));
+  expect(storage.filter(key => key !== 'rounds:venue')).toEqual([]);
+});
+
+test('a browser found signed out (the sign-in ended with the browser) forgets the last workspace too', async ({ page, context }) => {
+  await signInAsManager(page);
+  await context.clearCookies();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
+  await expect.poll(async () => Object.keys(await storedEntries(page))).toEqual([]);
+});

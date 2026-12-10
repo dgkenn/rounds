@@ -54,3 +54,30 @@ export async function update(key, change, { durable = false } = {}) {
 }
 
 export const write = (key, value) => update(key, () => value);
+
+// Sign-out on a shared device (security finding 14): drop every stored entry. keep(key, value) returns what must survive in its
+// place (unfinished payment work whose retry needs its original key), or undefined to delete the entry.
+export async function forget(keep = () => undefined) {
+  const db = await database;
+  if (!db) {
+    for (const [key, value] of memory) {
+      const kept = keep(key, value);
+      if (kept === undefined) memory.delete(key); else memory.set(key, kept);
+    }
+    return;
+  }
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction('workspace', 'readwrite', { durability: 'strict' });
+    const request = transaction.objectStore('workspace').openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const kept = keep(cursor.key, cursor.value);
+      if (kept === undefined) cursor.delete(); else cursor.update(kept);
+      cursor.continue();
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+    transaction.onerror = () => reject(transaction.error);
+  });
+}
