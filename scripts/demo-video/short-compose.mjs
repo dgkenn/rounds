@@ -102,17 +102,14 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   spot('g', c - .1, row(tip.y, 62)); spot('g', c + .25, none(400));
   screen('g', c, { srcs: asset('toCheckout').srcs, dur: .7 }); key('g', c, watchP(ZS, tip.y)); key('g', c + .7, watchP(ZS, co.y)); c += .7;
   screen('g', c, { src: asset('atCheckout').src });
-  spot('g', c, none(co.y)); spot('g', c + .35, row(co.y, 60));
-  const pay = asset('pay:tap');
-  tapAt('checkout', c + .8); screen('g', c + .9, { src: asset('checkoutTop').src, fade: .2 });
-  spot('g', c + .85, row(co.y, 60)); spot('g', c + 1.1, none(400)); c += 1.3;
-  screen('g', c, { srcs: asset('toPay').srcs, dur: .6 }); key('g', c - .3, watchP(ZS, co.y)); key('g', c + .6, watchP(ZS, pay.y)); c += .6;
-  screen('g', c, { src: asset('atPay').src });
-  spot('g', c, none(pay.y)); spot('g', c + .3, row(pay.y, 60));
+  // The whole "Check out your round" button, label included (CSS box 28..362 x 540..584 on this screen).
+  const coBtn = { x: 20, y: co.y - 30, w: 350, h: 60, k: 1 };
+  spot('g', c, { ...coBtn, y: co.y, h: 0 }); spot('g', c + .35, coBtn);
+  // Cut straight from the checkout tap to the pickup code: the payment-confirm screen (and its "Authorize" button) is skipped.
   const tk0 = asset('ticket'), code = { x: tk0.hero.x, y: tk0.qr.y - 30, w: tk0.hero.w, h: tk0.name.y + tk0.name.h + 44 - tk0.qr.y + 30, k: 1 };
-  tapAt('pay', c + .75); screen('g', c + .95, { src: tk0.src, fade: .3 });
-  spot('g', c + .9, row(pay.y, 60)); spot('g', c + 1.25, code); c += 1.8;
-  key('g', c - .6, watchP(ZS, pay.y)); key('g', c, watchP(1.3, 420));
+  tapAt('checkout', c + .8); screen('g', c + .95, { src: tk0.src, fade: .3 });
+  spot('g', c + .9, coBtn); spot('g', c + 1.25, code);
+  key('g', c + .95, watchP(ZS, co.y)); key('g', c + 1.75, watchP(1.3, 420)); c += 1.8;
   shot('A6', 'Order, tip and pay on your phone.', a, w, c); a = c;
 }
 // A7: READ (3), WATCH: Maya's pickup code; the bar phone scans it; "QR matched this order".
@@ -128,6 +125,8 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   key('g', c, watchP(1.38, focusY)); key('g', c + .7, { cx: 470, cy: 560, s: .92, fy: 422, blur: 14, dim: .4, o: 1 });
   spot('g', c, rect({ x: tk.hero.x, y: tk.qr.y - 30, w: tk.hero.w, h: tk.name.y + tk.name.h + 44 - tk.qr.y + 30 }, 0)); spot('g', c + .4, full);
   const scan = asset('scan:tap'), cam = asset('camBox'), m = asset('matched');
+  // Name and drinks block only (Green 1 chip, Chen, Maya, two drinks); the heading and the checkbox line stay blurred.
+  const mm = { x: 28, y: m.line.y + 56, w: 230, h: 166, k: 1 }, mmF = mm.y + mm.h / 2;
   screen('b', c - 1, { src: asset('barOne').src });
   key('b', c, { cx: 2500, cy: 540, s: 1.5, fy: scan.y, blur: 6, dim: 1, o: 1 }); key('b', c + .7, watchP(1.5, scan.y, 1190));
   spot('b', c, full); spot('b', c + .5, row(scan.y, 120));
@@ -138,14 +137,14 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   spot('b', c + .75, row(scan.y, 120)); spot('b', c + 1.1, rect(cam, 10));
   c += 1.9;
   screen('b', c, { src: m.src, fade: .25 });
-  key('b', c, watchP(1.5, cam.y + cam.h / 2, 1190)); key('b', c + .5, watchP(1.95, m.line.y + 120, 1190));
-  spot('b', c, rect(cam, 10)); spot('b', c + .5, rect({ x: m.line.x, y: m.line.y, w: m.line.w, h: m.line.h + 210 }, 10));
+  key('b', c, watchP(1.5, cam.y + cam.h / 2, 1190)); key('b', c + .5, watchP(1.95, mmF, 1190));
+  spot('b', c, rect(cam, 10)); spot('b', c + .5, mm);
   c += 2.25;
   shot('A7', 'Show your code. Grab your drinks.', a, w, c); a = c;
   // A8: READ (amber). The phones leave.
   key('g', a, { cx: 470, cy: 560, s: .92, fy: 422, blur: 14, dim: .4, o: 1 }); key('g', a + RACK, { cx: 470, cy: 560, s: .86, fy: 422, blur: 28, dim: .2, o: 0 });
-  key('b', a, watchP(1.95, m.line.y + 120, 1190)); key('b', a + RACK, { cx: 1190, cy: 560, s: 1.3, fy: m.line.y + 120, blur: 28, dim: .2, o: 0 });
-  spot('b', a, rect({ x: m.line.x, y: m.line.y, w: m.line.w, h: m.line.h + 210 }, 10)); spot('b', a + RACK, full);
+  key('b', a, watchP(1.95, mmF, 1190)); key('b', a + RACK, { cx: 1190, cy: 560, s: 1.3, fy: mmF, blur: 28, dim: .2, o: 0 });
+  spot('b', a, mm); spot('b', a + RACK, full);
   head(['Tip more, and the bartender', 'sees it first.'], a, a + 2.8, { color: '#F2B23A', size: 136 });
   shot('A8', 'Tip more, and the bartender sees it first.', a, 0, a + 2.8); a += 2.8;
 }
@@ -192,7 +191,7 @@ T.plateKeys.push([a - .2, { blur: 26, dim: 0, s: .94 }], [a + .4, { blur: 22, di
   key('d', a + RACK + .01, { cx: 2500, cy: 540, s: 1.22, fy: mq.hero.y + mq.hero.h / 2, blur: 6, dim: 1, o: 0 });
   key('d', c - .3, { cx: 2500, cy: 540, s: 1.22, fy: mq.hero.y + mq.hero.h / 2, blur: 6, dim: 1, o: 1 });
   key('d', c, { cx: 2500, cy: 540, s: 1.22, fy: mq.hero.y + mq.hero.h / 2, blur: 6, dim: 1, o: 1 });
-  const mqf = mq.hero.y + 330, mqr = { x: mq.hero.x, y: mq.hero.y, w: mq.hero.w, h: 660, k: 1 };
+  const mqf = mq.hero.y + 290, mqr = { x: mq.hero.x, y: mq.hero.y, w: mq.hero.w, h: 600, k: 1 };
   key('d', c + .7, watchP(1.45, mqf));
   spot('d', c, full); spot('d', c + .7, full); spot('d', c + 1.1, mqr);
   c += .7 + 2.4;
@@ -402,7 +401,10 @@ function finger(side, t) {
   } else if (prev && t - prev.t < .8) {
     const since = t - prev.t; f = { x: prev.x, y: prev.y, o: 1 - outE((since - .35) / .4), s: .8 + .2 * outE(since / .2) };
   }
-  if (prev && t - prev.t < .7) { const p = (t - prev.t) / .7; r = { x: prev.x, y: prev.y, s: 1 + 1.4 * outQ(p), o: .9 * (1 - p) }; }
+  if (prev && t - prev.t < .7) {
+    const p = (t - prev.t) / .7, sc = T.S[side].find(e => e.t > prev.t && e.t <= prev.t + .7);
+    const cut = sc ? 1 - clamp((t - sc.t) / .12) : 1;   // the ripple clears as the screen changes
+    r = { x: prev.x, y: prev.y, s: 1 + 1.4 * outQ(p), o: .9 * (1 - p) * cut }; if (r.o < .01) r = null; }
   return { f, r };
 }
 const FULL = { x: 0, y: 0, w: 390, h: 844, k: 0 };
