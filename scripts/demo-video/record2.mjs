@@ -50,7 +50,8 @@ async function phone(role, dsf = DSF) {
 }
 
 // ---- The edit list ----
-// g is Maya's phone, d is Dev's phone (both guests), b is the bar's phone (Sam, bartender), m is Jordan's phone (manager).
+// g is Maya's phone, d is Dev's phone (both guests), b is the bar's phone (Sam, bartender). The film is for guests,
+// so there is no manager scene.
 // The film is a run of shots. Each shot is READ (the headline is the subject, the phones are blurred and still), then a
 // rack focus, then WATCH (the acting phone is pushed in, the headline is gone). Every action is recorded inside WATCH.
 // Spotlights mark the one control or row each beat is about; compose3 keeps it bright and dims the rest of the screen.
@@ -90,8 +91,10 @@ async function tap(page, side, locator, { approach = .9, settle = .25, spot = nu
   return entry;
 }
 // Put the spotlight on part of a screen without a tap. s: optional zoom for the rest of the shot.
-async function spot(page, side, locator, { pad = 0 } = {}) {
-  const box = await boxOf(locator);
+async function spot(page, side, locator, { pad = 0, also = null } = {}) {
+  let box = await boxOf(locator);
+  if (also) { const b = await boxOf(also), x = Math.min(box.x, b.x), y = Math.min(box.y, b.y);
+    box = { x, y, w: Math.max(box.x + box.w, b.x + b.w) - x, h: Math.max(box.y + box.h, b.y + b.h) - y }; }
   E.spots.push({ t: T, side, box: { x: box.x - pad, y: box.y - pad, w: box.w + 2 * pad, h: box.h + 2 * pad } });
 }
 const unspot = side => E.spots.push({ t: T, side, box: null });
@@ -175,10 +178,9 @@ async function sideOrder(first, last, drinks, tipLabel) {
 
 const guest = await phone('g');
 const bar = await phone('b');
-const office = await phone('m');
 // Choose each device's workspace without showing the tabs: on a real bar, these are different people's devices.
 const pick = (page, name) => page.evaluate(name => [...document.querySelectorAll('#roles button')].find(el => el.textContent.trim() === name).click(), name);
-await pick(bar, 'Bartender'); await pick(office, 'Manager');
+await pick(bar, 'Bartender');
 await bar.waitForTimeout(700);
 await still(bar, 'b', 0);
 await guest.getByRole('heading', { name: 'What are we drinking?' }).waitFor();
@@ -210,40 +212,40 @@ await guest.getByLabel('Last name', { exact: true }).evaluate(el => el.blur());
 
 const checkout = guest.getByRole('button', { name: 'Check out your round' });
 await bring(guest, 'g', checkout, .55, .01); await still(guest, 'g', 0);
-shot('guest', 'One tap to pay.', 'g');
+shot('guest', 'One tap. Card checked,|not charged yet.', 'g', { zoom: 2.3 });
 await tap(guest, 'g', checkout);
-await guest.getByRole('region', { name: 'Checkout' }).waitFor(); await guest.evaluate(() => scrollTo(0, 0));
-await still(guest, 'g', .45); unspot('g'); hold(.9);
+await guest.getByRole('region', { name: 'Checkout' }).waitFor();
 const pay = guest.getByRole('button', { name: 'Authorize demo order', exact: true });
-await bring(guest, 'g', pay, .55, 1.3); hold(.3);
+await bring(guest, 'g', pay, .55, .01);
+await still(guest, 'g', .45); hold(.5);
 await tap(guest, 'g', pay);
 const qr = guest.getByRole('img', { name: 'Pickup QR for the bartender' });
 await qr.waitFor(); await guest.evaluate(() => scrollTo(0, 0)); await guest.waitForTimeout(300);
 await still(guest, 'g', .45); unspot('g'); hold(1.0);
 const qrBox = await qr.boundingBox();
 
-shot('guest', 'Her pickup code.', 'g', { zoom: 1.45 });
-await spot(guest, 'g', guest.locator('.pickup-hero')); hold(2.8);
+shot('guest', 'Her pickup code.', 'g', { zoom: 1.7 });
+await spot(guest, 'g', qr, { pad: 6, also: guest.locator('.pickup-word') }); hold(2.8);
 await camFor(guest, qrBox);
 
 // ================= 2 Claim =================
-chapter(2, 'bartender', 'Claim');
+chapter(2, 'bartender', 'Show your code');
 await bar.locator('.claim-row').first().waitFor();
 await bar.waitForTimeout(400);
 await still(bar, 'b', 0);
-shot('bartender', 'The order lands|at the bar.', 'b');
+shot('bartender', 'Sam sees|your order.', 'b');
 await spot(bar, 'b', bar.locator('.claim-row').first(), { pad: 6 }); hold(2.6);
 
-shot('bartender', 'One scan finds it.', 'b', { other: 'g' });
+shot('bartender', 'Show your code.|Sam scans it.', 'b', { other: 'g' });
 await scan('g');
 await still(bar, 'b', .3);
 await spot(bar, 'b', bar.getByText('QR matched this order', { exact: false }), { pad: 6 }); hold(2.0);
 
-shot('bartender', 'ID check built in.', 'b');
+shot('bartender', 'Sam checks|it’s really you.', 'b');
 await spot(bar, 'b', bar.getByRole('dialog').locator('.dialog-order'), { pad: 10 }); hold(1.8);
 await tap(bar, 'b', bar.getByRole('dialog').getByRole('checkbox'), { spot: bar.getByRole('dialog').locator('.check-field') }); await still(bar, 'b', .2); hold(1.0);
 
-shot('bartender', 'Charged only|when claimed.', 'b');
+shot('bartender', 'You pay when|Sam starts it.', 'b');
 await tap(bar, 'b', bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }));
 await bar.getByRole('button', { name: /^Mark prepared/ }).first().waitFor(); await bar.evaluate(() => scrollTo(0, 0));
 await bar.waitForTimeout(200);
@@ -254,10 +256,10 @@ await spot(bar, 'b', bar.locator('.ticket').first(), { pad: 4 }); hold(2.0);
 await guest.getByRole('region', { name: 'Show this screen to collect your drinks' }).waitFor({ timeout: 15000 });
 chapter(3, 'guest', 'Pick up');
 await still(guest, 'g', 0);
-shot('guest', 'Easy to spot.', 'g', { zoom: 1.08 });
+shot('guest', 'Hold up|your screen.', 'g', { zoom: 1.08 });
 hold(2.4);
 
-shot('bartender', 'Made and|handed over.', 'b');
+shot('bartender', 'Sam makes it.|You grab it.', 'b');
 const prep = () => bar.getByRole('button', { name: /^Mark prepared/ }).first();
 await bring(bar, 'b', prep(), .5, .01); await still(bar, 'b', 0);
 await tap(bar, 'b', prep()); await bar.waitForTimeout(400); await still(bar, 'b', .25); hold(.6);
@@ -280,7 +282,7 @@ chapter(4, 'bartender', 'Big tips');
 const mule = dev.getByRole('button', { name: 'Add Moscow mule', exact: true });
 await bring(dev, 'd', mule, .45, .01);
 await still(dev, 'd', 0);
-shot('guest', 'Tip big,|get served first.', 'd');
+shot('guest', 'Tip more,|get served faster.', 'd');
 await tap(dev, 'd', mule, { spot: mule.locator('xpath=ancestor::article[1]') }); await still(dev, 'd', .25); hold(.5);
 const marg2 = dev.getByRole('button', { name: 'Add Margarita', exact: true });
 await tap(dev, 'd', marg2, { approach: .7, spot: marg2.locator('xpath=ancestor::article[1]') }); await still(dev, 'd', .25); hold(.6);
@@ -294,7 +296,7 @@ await spot(dev, 'd', dev.locator('.big-tip-note'), { pad: 6 }); hold(2.8);
 const waitList = bar.locator('#waiting-orders');
 await bring(bar, 'b', waitList, .5, .01);
 await still(bar, 'b', 0);
-shot('bartender', 'Sam sees|the tip first.', 'b', { zoom: 2.3 });
+shot('bartender', 'Sam sees|big tips first.', 'b', { zoom: 2.3 });
 await spot(bar, 'b', waitList, { pad: 6 }); hold(2.6);
 await dev.getByLabel('First name', { exact: true }).fill('Dev');
 await dev.getByLabel('Last name', { exact: true }).fill('Patel');
@@ -319,17 +321,8 @@ await dev.evaluate(() => scrollTo(0, 0)); await dev.waitForTimeout(400);
 }
 shot('guest', 'Marquee lights|at pickup.', 'd', { zoom: 1.45 });
 await spot(dev, 'd', dev.locator('.pickup-hero')); hold(2.8);
-// ================= 5 The books =================
-chapter(5, 'manager', 'The books');
-await office.waitForTimeout(2500); await office.reload(); await office.evaluate(() => document.fonts.ready); await pick(office, 'Manager');
-await office.getByText('Books', { exact: true }).waitFor(); await office.waitForTimeout(1500);
-E.charged = await office.locator('.metric', { hasText: 'Charged' }).innerText();
-await still(office, 'm', 0);
-shot('manager', 'Books that balance.', 'm');
-await spot(office, 'm', office.locator('.manager-metrics'), { pad: 8 }); hold(3.0);
-
 E.outro = T;
 E.duration = T + 14.5;
 await writeFile(dir + '/edit.json', JSON.stringify(E));
-console.log('captured', n, 'outro at', T.toFixed(1), E.charged, 'total', E.duration.toFixed(1), 's');
+console.log('captured', n, 'outro at', T.toFixed(1), 'total', E.duration.toFixed(1), 's');
 await browser.close(); await app.close(); process.exit(0);

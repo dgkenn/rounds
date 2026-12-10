@@ -23,7 +23,7 @@ const stylesCss = await readFile(new URL('styles.css', pub), 'utf8');
 const logoSvg = indexHtml.slice(indexHtml.indexOf('<svg class="logo"'), indexHtml.indexOf('</svg>', indexHtml.indexOf('<svg class="logo"')) + 6);
 const logoCss = stylesCss.slice(stylesCss.indexOf('/* Brand: the ring sign'), stylesCss.indexOf('/* The rest of the app borrows'));
 
-E.duration = E.outro + 14.5;
+E.duration = E.outro + 11.5;
 const W = 1920, H = 1080, RACK = .6;
 const SIDES = ['g', 'd', 'b', 'm'];
 const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
@@ -92,7 +92,7 @@ ${[['g', '#5EE6F0', 'Maya'], ['d', '#B296FF', 'Dev'], ['b', '#F2B23A', 'Sam']].m
 <div id="mark">${logoSvg}</div>
 <div id="big">${logoSvg}</div>
 <div id="endline">Faster service. More rounds. Bigger tips.</div>
-<div id="cta"><span>roundsdrinks.onrender.com &nbsp;·&nbsp; Try demo mode</span></div>
+<div id="cta"><span>Try it: roundsdrinks.onrender.com</span></div>
 <div id="disc">The real Rounds app in demo mode. Payments are simulated.</div>
 <div id="vignette"></div><div id="black" style="position:absolute;inset:0;background:#05080F;opacity:0"></div>
 </div><script>
@@ -108,7 +108,8 @@ const SIDE_COL = { g: '#5EE6F0', d: '#B296FF', b: '#F2B23A', m: '#FF5FA8' };
 const $ = id => document.getElementById(id);
 
 // ---- The beats: the edit's shots and cards, then the three value cards. ----
-const VALUES = [['guest', 'Guests:', 'skip the wait.'], ['bartender', 'Bartenders:', 'bigger tips.'], ['manager', 'Bars:', 'more rounds, every hour.']];
+// For guests (friends and family), not bar owners: no business pitch.
+const VALUES = [['guest', 'Guests:', 'skip the wait.'], ['bartender', 'Tip more:', 'served faster, they earn more.']];
 const VALUE_DUR = 3.0, END_AT = E.outro + VALUES.length * VALUE_DUR;
 const beats = [...E.shots, ...VALUES.map((v, i) => ({ kind: 'value', t: E.outro + i * VALUE_DUR, role: v[0], lines: [v[1], v[2]] }))];
 beats.forEach((b, i) => { b.end = i + 1 < beats.length ? beats[i + 1].t : END_AT; });
@@ -358,7 +359,7 @@ if (process.env.STILLS) {
   const info = await page.evaluate(() => window.beatsInfo()); await page.close();
   const ts = [2.6, 4.6];
   for (const b of info) { if (b.watch) { ts.push(b.watch - RACK - .05, (b.watch + b.end) / 2, b.end - .3); } else ts.push(b.end - .5); }
-  ts.push(E.outro + 9 + 4.5);
+  ts.push(E.outro + 6 + 4.5);
   todo = ts.map(x => Math.round(x * 30));
   await writeFile(dir + '/beats.json', JSON.stringify(info, null, 1));
 } else todo = process.env.FRAMES ? process.env.FRAMES.split(',').map(Number) : [...Array(frames).keys()];
