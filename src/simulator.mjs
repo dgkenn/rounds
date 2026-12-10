@@ -65,6 +65,10 @@ export class ProviderSimulator {
         mode TEXT NOT NULL
       ) STRICT;
     `);
+    // A bar tab captures less than it held. Null means the whole hold was captured (every ordinary round).
+    if (!this.#db.prepare("SELECT 1 FROM pragma_table_info('payments') WHERE name = 'captured'").get()) {
+      this.#db.exec('ALTER TABLE payments ADD COLUMN captured INTEGER CHECK(captured IS NULL OR captured > 0)');
+    }
   }
 
   close() { this.#db.close(); }
@@ -136,7 +140,10 @@ export class ProviderSimulator {
 
     const current = this.#db.prepare('SELECT * FROM payments WHERE id = ? AND order_id = ? AND venue_id = ?')
       .get(providerId, orderId, venueId);
-    if (!current || current.currency !== currency || (kind !== 'refund' && current.amount !== amount)) {
+    // A capture may be for less than the hold only when it names the held amount (a bar tab closing below its hold).
+    const partial = kind === 'capture' && params.authorizedAmount !== undefined;
+    if (!current || current.currency !== currency || (kind !== 'refund' && !partial && current.amount !== amount) ||
+      (partial && (params.authorizedAmount !== current.amount || amount > current.amount))) {
       return decline('payment_mismatch');
     }
     if (kind === 'capture') {
@@ -149,12 +156,12 @@ export class ProviderSimulator {
         this.#db.prepare("UPDATE payments SET state = 'voided' WHERE id = ?").run(providerId);
         return decline('simulated_capture_decline');
       }
-      this.#db.prepare("UPDATE payments SET state = 'captured' WHERE id = ?").run(providerId);
+      this.#db.prepare("UPDATE payments SET state = 'captured', captured = ? WHERE id = ?").run(amount, providerId);
     } else if (kind === 'void') {
       if (current.state !== 'authorized') return decline('invalid_void_state');
       this.#db.prepare("UPDATE payments SET state = 'voided' WHERE id = ?").run(providerId);
     } else {
-      if (current.state !== 'captured' || current.refunded + amount > current.amount) return decline('invalid_refund_amount');
+      if (current.state !== 'captured' || current.refunded + amount > (current.captured ?? current.amount)) return decline('invalid_refund_amount');
       this.#db.prepare('UPDATE payments SET refunded = refunded + ? WHERE id = ?').run(amount, providerId);
     }
     return settled(providerId);

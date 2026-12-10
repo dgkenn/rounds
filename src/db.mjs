@@ -269,6 +269,116 @@ export function openRoundsDb(path) {
   addColumn('closeouts', 'last_error_at', 'INTEGER');
   addColumn('orders', 'customer_first_name', "TEXT NOT NULL DEFAULT ''");
   addColumn('orders', 'customer_last_name', "TEXT NOT NULL DEFAULT ''");
+  // Bar tabs (docs/superpowers/specs/2026-12-10-bar-tabs-design.md). A closed tab becomes one ordinary order.
+  addColumn('orders', 'tab_id', 'TEXT');
+  addColumn('venue_config', 'tabs_enabled', 'INTEGER NOT NULL DEFAULT 1 CHECK(tabs_enabled IN (0, 1))');
+  addColumn('venue_config', 'tab_hold', 'INTEGER NOT NULL DEFAULT 6000 CHECK(tab_hold BETWEEN 2000 AND 50000)');
+  addColumn('venue_config', 'tab_close_hour', 'INTEGER NOT NULL DEFAULT 2 CHECK(tab_close_hour BETWEEN 0 AND 23)');
+  addColumn('venue_config', 'tab_grace_minutes', 'INTEGER NOT NULL DEFAULT 60 CHECK(tab_grace_minutes BETWEEN 0 AND 180)');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tabs (
+      number INTEGER PRIMARY KEY,
+      id TEXT NOT NULL UNIQUE,
+      venue_id TEXT NOT NULL,
+      customer_id TEXT NOT NULL,
+      customer_name TEXT NOT NULL,
+      customer_first_name TEXT NOT NULL DEFAULT '',
+      customer_last_name TEXT NOT NULL DEFAULT '',
+      open_key TEXT NOT NULL,
+      open_request TEXT NOT NULL CHECK(json_valid(open_request)),
+      word TEXT NOT NULL,
+      claim_token TEXT NOT NULL UNIQUE,
+      state TEXT NOT NULL CHECK(state IN ('opening','open','closed','declined','released')),
+      version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+      hold_key TEXT,
+      hold_amount INTEGER NOT NULL DEFAULT 0 CHECK(hold_amount >= 0),
+      tip_bps INTEGER CHECK(tip_bps IS NULL OR tip_bps BETWEEN 0 AND 2500),
+      close_requested_at INTEGER,
+      notice_at INTEGER NOT NULL,
+      auto_close_at INTEGER NOT NULL,
+      notified_at INTEGER,
+      business_date TEXT NOT NULL,
+      order_id TEXT UNIQUE,
+      closed_by TEXT,
+      close_reason TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      closed_at INTEGER,
+      UNIQUE(venue_id, customer_id, open_key)
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS one_active_tab ON tabs(venue_id, customer_id) WHERE state IN ('opening','open');
+    CREATE UNIQUE INDEX IF NOT EXISTS active_tab_word ON tabs(venue_id, word) WHERE state IN ('opening','open');
+    CREATE TABLE IF NOT EXISTS tab_lines (
+      id TEXT PRIMARY KEY,
+      tab_id TEXT NOT NULL REFERENCES tabs(id),
+      position INTEGER NOT NULL,
+      client_key TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      unit_price INTEGER NOT NULL CHECK(unit_price >= 0),
+      prep_seconds INTEGER NOT NULL CHECK(prep_seconds > 0),
+      modifier TEXT,
+      external_item_id TEXT,
+      added_by TEXT NOT NULL,
+      added_at INTEGER NOT NULL,
+      removed_at INTEGER,
+      removed_by TEXT,
+      UNIQUE(tab_id, position),
+      UNIQUE(tab_id, client_key)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS tab_operations (
+      key TEXT PRIMARY KEY,
+      tab_id TEXT NOT NULL REFERENCES tabs(id),
+      kind TEXT NOT NULL CHECK(kind IN ('authorize','void')),
+      hold_key TEXT NOT NULL,
+      client_key TEXT,
+      params TEXT NOT NULL CHECK(json_valid(params)),
+      state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','unknown','succeeded','failed')),
+      provider_id TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL,
+      leased_until INTEGER,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      UNIQUE(hold_key, kind),
+      UNIQUE(tab_id, kind, client_key)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS due_tab_operations ON tab_operations(next_attempt_at) WHERE state IN ('pending','unknown');
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      venue_id TEXT NOT NULL,
+      customer_id TEXT NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS guest_push ON push_subscriptions(venue_id, customer_id);
+    CREATE TABLE IF NOT EXISTS server_keys (
+      name TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS immutable_tab_snapshot BEFORE UPDATE OF id, venue_id, customer_id, customer_name, customer_first_name, customer_last_name, open_key, open_request, word, claim_token, business_date, created_at ON tabs
+      BEGIN SELECT RAISE(ABORT, 'tab snapshot is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS settled_tab BEFORE UPDATE ON tabs
+      WHEN OLD.state IN ('closed','declined','released') AND (NEW.state IS NOT OLD.state OR NEW.hold_key IS NOT OLD.hold_key
+        OR NEW.hold_amount IS NOT OLD.hold_amount OR NEW.order_id IS NOT OLD.order_id OR NEW.tip_bps IS NOT OLD.tip_bps)
+      BEGIN SELECT RAISE(ABORT, 'a settled tab is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_tabs BEFORE DELETE ON tabs BEGIN SELECT RAISE(ABORT, 'tabs are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_tab_lines BEFORE DELETE ON tab_lines BEGIN SELECT RAISE(ABORT, 'tab lines are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_tab_operations BEFORE DELETE ON tab_operations BEGIN SELECT RAISE(ABORT, 'tab operations are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_tab_line BEFORE UPDATE OF id, tab_id, position, client_key, item_id, name, unit_price, prep_seconds, modifier, external_item_id, added_by, added_at ON tab_lines
+      BEGIN SELECT RAISE(ABORT, 'price snapshot is immutable'); END;
+    -- Drinks go on a tab, or come off it, only while it is open.
+    CREATE TRIGGER IF NOT EXISTS open_tab_lines BEFORE INSERT ON tab_lines
+      WHEN (SELECT state FROM tabs WHERE id = NEW.tab_id) IS NOT 'open'
+      BEGIN SELECT RAISE(ABORT, 'drinks are added only to an open tab'); END;
+    CREATE TRIGGER IF NOT EXISTS open_tab_line_removal BEFORE UPDATE OF removed_at, removed_by ON tab_lines
+      WHEN OLD.removed_at IS NOT NULL OR (SELECT state FROM tabs WHERE id = NEW.tab_id) IS NOT 'open'
+      BEGIN SELECT RAISE(ABORT, 'drinks are removed only once, from an open tab'); END;
+    CREATE TRIGGER IF NOT EXISTS immutable_tab_request BEFORE UPDATE OF key, tab_id, kind, hold_key, client_key, params, created_at ON tab_operations
+      BEGIN SELECT RAISE(ABORT, 'payment request is immutable'); END;
+  `);
   // Snapshot triggers are rebuilt so they always cover columns added by migrations.
   transaction(db, () => db.exec(`
     DROP TRIGGER IF EXISTS immutable_line_snapshot;
@@ -282,6 +392,9 @@ export function openRoundsDb(path) {
     DROP TRIGGER IF EXISTS immutable_customer_names;
     CREATE TRIGGER immutable_customer_names BEFORE UPDATE OF customer_first_name, customer_last_name ON orders
       BEGIN SELECT RAISE(ABORT, 'customer name is immutable'); END;
+    DROP TRIGGER IF EXISTS immutable_order_tab;
+    CREATE TRIGGER immutable_order_tab BEFORE UPDATE OF tab_id ON orders
+      BEGIN SELECT RAISE(ABORT, 'order snapshot is immutable'); END;
     DROP TRIGGER IF EXISTS immutable_operation_date;
     CREATE TRIGGER immutable_operation_date BEFORE UPDATE OF business_date ON payment_operations
       WHEN OLD.business_date IS NOT NULL AND NEW.business_date IS NOT OLD.business_date

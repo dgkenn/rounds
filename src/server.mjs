@@ -34,6 +34,7 @@ const files = new Map([
   ['/fonts/pacifico-latin-400-normal.woff2', ['fonts/pacifico-latin-400-normal.woff2', 'font/woff2']],
 ]);
 // URL action → service method. Only these names reach the order service.
+const tabActions = Object.freeze({ drinks: 'addTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab' });
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
 // URL action → close-out service method.
@@ -105,6 +106,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const identity = owner ? new Identity(sessions.db, { owner, venues }) : null;
   const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black, bigTip,
     ...(identity && { staff: identity }),
+    // Bar-close notices go out only from the hosted app, signed for its public address.
+    ...(publicHost && { push: { fetchImpl: fetch, subject: `https://${publicHost}` } }),
     // Square sandbox (test cards only) when its three settings are present; otherwise the labelled simulator.
     ...(square && { payments: () => new SquarePayments({ ...square, journalPath: resolve(dataDir, 'square-journal.sqlite') }) }) });
   // Demo mode (demo: true, ROUNDS_DEMO=on): anyone can try every view without an account. It is a separate world:
@@ -403,6 +406,24 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const entered = tst.simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
             mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
           return json(200, { data: { entered: true, checkGuid: entered.guid } });
+        }
+        if (req.method === 'GET' && path === '/api/push/key') return json(200, { data: { publicKey: svc.pushKey() } });
+        if (req.method === 'POST' && path === '/api/push/subscribe') return json(200, { data: svc.subscribePush(actor, await bodyOf(req)) });
+        if (req.method === 'GET' && path === '/api/tabs') return json(200, { data: svc.listTabs(actor) });
+        if (req.method === 'POST' && path === '/api/tabs') return json(201, { data: await svc.openTab(actor, await bodyOf(req)) });
+        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|qr))?$/.exec(path);
+        if (tabRoute) {
+          const [, id, action] = tabRoute;
+          if (req.method === 'GET' && !action) return json(200, { data: svc.getTab(actor, id) });
+          if (req.method === 'GET' && action === 'qr') {
+            if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'A tab code belongs to the guest.');
+            const tab = svc.getTab(actor, id);
+            if (!tab.claimToken) throw fail(409, 'QR_UNAVAILABLE', 'This tab is not open.');
+            const svg = await QRCode.toString(`${siteOrigin}/#tab=${tab.id}.${tab.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
+            res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+            return res.end(svg);
+          }
+          if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await svc[tabActions[action]](actor, id, await bodyOf(req)) });
         }
         const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);
         if (match) {

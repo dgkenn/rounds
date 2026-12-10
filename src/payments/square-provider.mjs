@@ -89,7 +89,9 @@ export class SquarePayments {
       if (typeof params.sourceId !== 'string' || !params.sourceId) throw new Error('A Square payment token is required.');
       const reply = await this.#call('/v2/payments', 'POST', {
         idempotency_key: key, source_id: params.sourceId, location_id: this.#locationId, reference_id: params.orderId,
-        amount_money: { amount: params.amount, currency: params.currency }, autocomplete: false, delay_duration: holdDuration, delay_action: 'CANCEL',
+        amount_money: { amount: params.amount, currency: params.currency }, autocomplete: false, delay_action: 'CANCEL',
+        // A bar tab's hold must last until the tab auto-closes; ordinary rounds keep the six-hour safety window.
+        delay_duration: Number.isSafeInteger(params.holdMinutes) && params.holdMinutes > 0 ? `PT${params.holdMinutes}M` : holdDuration,
         note: 'Rounds order (sandbox)',
       });
       // A decline still creates a payment record (status FAILED); keep its id so lookup can read it.
@@ -103,6 +105,19 @@ export class SquarePayments {
       if (reply.body?.refund?.id) this.#remember(key, kind, reply.body.refund.id);
       else if (!reply.ok) this.#refused(key, reply.body);
       return;
+    }
+    if (kind === 'capture' && params.authorizedAmount !== undefined && params.amount !== params.authorizedAmount) {
+      // A bar tab closes below its hold: lower the approved amount first (UpdatePayment, needs EDIT_AMOUNT_DOWN), then complete.
+      // Not verified against Square yet; a wallet payment may refuse it, which leaves the capture unknown and blocked for review.
+      if (!(params.amount < params.authorizedAmount)) throw new Error('A tab capture cannot exceed its hold.');
+      const current = await this.#call(`/v2/payments/${encodeURIComponent(params.providerId)}`);
+      const payment = current.body?.payment;
+      if (!current.ok || !payment?.id || payment.location_id !== this.#locationId || payment.reference_id !== params.orderId) throw new ProviderRetry('square_mismatch');
+      if (payment.status === 'APPROVED' && payment.total_money?.amount === params.authorizedAmount) {
+        const update = await this.#call(`/v2/payments/${encodeURIComponent(params.providerId)}`, 'PUT', {
+          idempotency_key: `${key}:amount`, payment: { amount_money: { amount: params.amount, currency: params.currency }, version_token: payment.version_token } });
+        if (!update.ok) throw new ProviderRetry(`square_amount_${update.body?.errors?.[0]?.code?.toLowerCase() ?? 'refused'}`);
+      }
     }
     if (kind === 'capture' || kind === 'void') {
       const reply = await this.#call(`/v2/payments/${encodeURIComponent(params.providerId)}/${kind === 'capture' ? 'complete' : 'cancel'}`, 'POST', {});
@@ -150,7 +165,11 @@ export class SquarePayments {
     if (!paymentId) return null;
     const reply = await this.#call(`/v2/payments/${encodeURIComponent(paymentId)}`);
     if (!reply.ok) throw new ProviderRetry('square_lookup_failed');
-    const payment = this.#checkPayment(reply.body?.payment, params);
+    // A tab capture whose amount has not been lowered yet is simply not captured yet.
+    const raw = reply.body?.payment;
+    if (kind === 'capture' && params.authorizedAmount !== undefined && raw?.status === 'APPROVED' && raw.total_money?.amount === params.authorizedAmount
+      && raw.id === params.providerId && raw.location_id === this.#locationId && raw.reference_id === params.orderId) return null;
+    const payment = this.#checkPayment(raw, params);
     const status = payment.status;
     if (kind === 'authorize') {
       if (status === 'APPROVED') return this.#evidence('authorize', params, 'confirmed', payment.id, params.amount);

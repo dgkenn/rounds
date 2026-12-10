@@ -11,6 +11,7 @@ import { entryMistakes, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../s
 
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
+const tabActions = Object.freeze({ drinks: 'addTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab' });
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
 const mode = 'simulation';
@@ -83,6 +84,24 @@ export function createDemoApi() {
       const entered = simulator.enterCheck({ businessDate: sheet.businessDate, taxBps: sheet.taxBps, tip: sheet.tips, roundsPaymentGuid,
         mistake: body.mistake, lines: sheet.lines.map((line) => ({ externalId: line.externalId, name: line.name, quantity: line.quantity, unitPrice: line.unitPrice, taxBps: line.taxBps })) });
       return { data: { entered: true, checkGuid: entered.guid } };
+    }
+    if (method === 'GET' && path === '/api/push/key') return { data: { publicKey: service.pushKey() } };
+    if (method === 'POST' && path === '/api/push/subscribe') return { data: service.subscribePush(actor, body) };
+    if (method === 'GET' && path === '/api/tabs') return { data: service.listTabs(actor) };
+    if (method === 'POST' && path === '/api/tabs') return { status: 201, data: await service.openTab(actor, body) };
+    const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|qr))?$/.exec(path);
+    if (tabRoute) {
+      const [, id, action] = tabRoute;
+      if (method === 'GET' && !action) return { data: service.getTab(actor, id) };
+      if (method === 'GET' && action === 'qr') {
+        if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'A tab code belongs to the guest.');
+        const tab = service.getTab(actor, id);
+        if (!tab.claimToken) throw fail(409, 'QR_UNAVAILABLE', 'This tab is not open.');
+        const page = /^https?:$/.test(globalThis.location?.protocol ?? '') ? `${location.origin}${location.pathname}` : null;
+        const text = page ? `${page}#tab=${tab.id}.${tab.claimToken}` : `rounds:tab:${tab.id}:${tab.claimToken}`;
+        return { svg: await QRCode.toString(text, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' }) };
+      }
+      if (method === 'POST' && action && action !== 'qr') return { data: await service[tabActions[action]](actor, id, body) };
     }
     const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);
     if (match) {

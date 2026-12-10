@@ -4,6 +4,7 @@ The user supplied `reference/rounds-v4.html` and `reference/master-specification
 
 - Use integer cents for money, immutable price snapshots, persistent operation keys, a transactional event journal/outbox, and explicit independent payment, ownership, fulfillment, POS, and settlement states.
 - Never release an order until capture is independently confirmed. Unknown outcomes stay visible and blocked. A retry must reuse the original operation and parameters.
+- One approved exception (user, 2026-12-10): bar tabs. A tab's drinks are handed over before capture, but only while the whole tab, at a 25% tip, fits inside a confirmed hold; closing captures the tab total from that hold. The guest never charges themselves. See `docs/superpowers/specs/2026-12-10-bar-tabs-design.md`.
 - Enforce venue and customer boundaries on the server. Ownership changes require a version/fencing check. Customer confirmation never charges.
 - Test financial and concurrency invariants before critical workflows. Run actual tests; record limitations. Do not change an assertion just to make a test pass.
 - The first milestone is a local development app using persistent provider simulators. Label it clearly. Live payments are disabled. The only no-account access on a hosted server is demo mode (`ROUNDS_DEMO=on`, requested by the user on 2026-12-10). It must stay a separate world: its own databases, wiped at start, simulated payments and Toast, and its own sessions. It must never reach accounts, staff, real orders or Square.

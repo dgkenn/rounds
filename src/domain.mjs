@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { popularity, prototypeCatalog } from './catalog.mjs';
 import { BridgeError } from './bridge/errors.mjs';
-import { addDays, businessDate, isBusinessDate, nextDate } from './bridge/business-date.mjs';
+import { addDays, businessDate, isBusinessDate, nextDate, nextLocalHour } from './bridge/business-date.mjs';
+import { createVapidKeys, isPushEndpoint, isPushKeys, sendWebPush } from './push.mjs';
 import { buildCloseout, matchChecks, verifyCloseout } from './bridge/closeout.mjs';
 import { openRoundsDb, openRoundsDbReadOnly, transaction } from './db.mjs';
 import { ProviderSimulator, SimulatorRetry } from './simulator.mjs';
@@ -28,9 +29,16 @@ const posRoutes = Object.freeze(['simulator', 'toast_closeout', 'toast_direct', 
 const maxWaitingPerGuest = 3;
 // $5,000 of drinks per round. Keeps every rate calculation far inside exact integer range.
 const maxSubtotal = 500_000;
+// Bar tabs. A drink goes on only if the tab, at this tip, still fits in the confirmed hold; tab tips are capped at it, and an
+// unattended tab auto-closes with it (or with the tip the guest picked).
+const tabTipBps = 2500;
+const maxTabHold = 50_000;
+const maxTabLines = 80;
+// A tab hold outlives its auto-close by this much, so a late close or a worker restart still captures a live hold.
+const tabHoldBuffer = 6 * 3600 * 1000;
 // What a guest or an anonymous caller may see of the venue settings: what the menu and bag need, nothing operational.
-export const guestConfig = ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone }) =>
-  ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone });
+export const guestConfig = ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone, tabsEnabled, tabHold, tabCloseHour }) =>
+  ({ name, paused, rushMode, taxBps, customerFee, merchantFee, black, bigTip, timeZone, tabsEnabled, tabHold, tabCloseHour, tabTipBps });
 const supportedRoutes = new Set(['simulator', 'toast_closeout']);
 const integerBetween = (low, high) => (value) => Number.isSafeInteger(value) && value >= low && value <= high;
 const isTimeZone = (value) => {
@@ -48,6 +56,10 @@ const configFields = Object.freeze({
   closeoutHour: { column: 'closeout_hour', valid: integerBetween(0, 23) },
   roundsPaymentGuid: { column: 'rounds_payment_guid', valid: isPaymentGuid },
   posRoute: { column: 'pos_route', valid: (value) => posRoutes.includes(value) },
+  tabsEnabled: { column: 'tabs_enabled', valid: isBoolean },
+  tabHold: { column: 'tab_hold', valid: integerBetween(2000, maxTabHold) },
+  tabCloseHour: { column: 'tab_close_hour', valid: integerBetween(0, 23) },
+  tabGraceMinutes: { column: 'tab_grace_minutes', valid: integerBetween(0, 180) },
 });
 const encodeConfig = (value) => (typeof value === 'boolean' ? Number(value) : value);
 // Toast has no preparation times: estimates by category, editable by the manager, always labelled estimated.
@@ -104,13 +116,7 @@ function expectEligible(eligible) {
   requireCondition(eligible === true, 422, 'eligibility_required', 'Confirm the guest and resolve service eligibility first.');
 }
 
-function checkoutDetails(request) {
-  expectInput(request);
-  const { items, tipBps, idempotencyKey } = request;
-  requireCondition(Array.isArray(items) && items.length > 0 && items.length <= 20,
-    422, 'invalid_items', 'Select between 1 and 20 menu items.');
-  requireCondition(Number.isSafeInteger(tipBps) && tipBps >= 0 && tipBps <= 10000,
-    422, 'invalid_tip', 'Gratuity must be between 0 and 100 percent.');
+function guestNames(request) {
   // Hidden characters are refused, except the joiners and direction marks real names and emoji need (ZWNJ, ZWJ, LRM, RLM, emoji tags).
   const hidden = /(?![\u200C\u200D\u200E\u200F\u{E0020}-\u{E007F}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
   const plainName = (value, max) => typeof value === 'string' && value.trim().length <= max && !hidden.test(value) && readableText(value);
@@ -123,6 +129,26 @@ function checkoutDetails(request) {
   // A split name was checked per field above (40 + space + 40 can reach 81); a single customerName keeps its 80 cap.
   requireCondition(typeof customerName === 'string' && (split || customerName.trim().length <= 80) && !hidden.test(customerName) && readableText(customerName),
     422, 'invalid_customer_name', 'Enter a customer name of up to 80 characters.');
+  return { customerName: customerName.trim() || 'Guest', firstName: firstName.trim(), lastName: lastName.trim() };
+}
+
+// How the guest pays: a one-time token from the provider's own secure field (Square Web Payments SDK). Never card data.
+function paymentChoice(payment) {
+  requireCondition(payment === undefined || (payment && typeof payment === 'object' && !Array.isArray(payment)
+    && paymentMethods.includes(payment.method)
+    && (payment.sourceId === undefined || (typeof payment.sourceId === 'string' && /^[A-Za-z0-9:_.-]{1,512}$/.test(payment.sourceId)))),
+  422, 'invalid_payment', 'Choose a payment method and try again.');
+  return payment && { method: payment.method, ...(payment.sourceId ? { sourceId: payment.sourceId } : {}) };
+}
+
+function checkoutDetails(request) {
+  expectInput(request);
+  const { items, tipBps, idempotencyKey } = request;
+  requireCondition(Array.isArray(items) && items.length > 0 && items.length <= 20,
+    422, 'invalid_items', 'Select between 1 and 20 menu items.');
+  requireCondition(Number.isSafeInteger(tipBps) && tipBps >= 0 && tipBps <= 10000,
+    422, 'invalid_tip', 'Gratuity must be between 0 and 100 percent.');
+  const { customerName, firstName, lastName } = guestNames(request);
   expectKey(idempotencyKey);
   let count = 0;
   const selections = items.map((item) => {
@@ -140,14 +166,7 @@ function checkoutDetails(request) {
   // The total the guest reviewed, if the client sends it: a price or tax change in between refuses the order instead of charging a surprise.
   const { expectedTotal } = request;
   requireCondition(expectedTotal === undefined || (Number.isSafeInteger(expectedTotal) && expectedTotal >= 0), 422, 'invalid_request', 'The reviewed total is invalid.');
-  // How the guest pays: a one-time token from the provider's own secure field (Square Web Payments SDK). Never card data.
-  const { payment } = request;
-  requireCondition(payment === undefined || (payment && typeof payment === 'object' && !Array.isArray(payment)
-    && paymentMethods.includes(payment.method)
-    && (payment.sourceId === undefined || (typeof payment.sourceId === 'string' && /^[A-Za-z0-9:_.-]{1,512}$/.test(payment.sourceId)))),
-  422, 'invalid_payment', 'Choose a payment method and try again.');
-  return { idempotencyKey, selections, customerName: customerName.trim() || 'Guest', firstName: firstName.trim(), lastName: lastName.trim(), tipBps, expectedTotal,
-    payment: payment && { method: payment.method, ...(payment.sourceId ? { sourceId: payment.sourceId } : {}) } };
+  return { idempotencyKey, selections, customerName, firstName, lastName, tipBps, expectedTotal, payment: paymentChoice(request.payment) };
 }
 
 export const paymentMethods = ['card', 'apple_pay', 'google_pay', 'simulated'];
@@ -186,14 +205,20 @@ export class RoundsService {
   // Big-tip recognition is off unless switched on. Like Black it is display only: it flags the order for guest and bartender.
   #bigTip = null;
   #closed = false;
+  // Web Push transport for the bar-close notice: { fetchImpl, subject } or null (demo, tests and local runs send nothing).
+  #push = null;
   // In-process: a second attempt on a key joins the running one instead of calling the provider again.
   #inflight = new Map();
 
   // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
   // staff: { isBartender(venueId, id) }, who may own and work orders. Defaults to the local Bartender A and B.
   constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
-    payments = (simulator) => new SimulatorPayments(simulator) }) {
+    payments = (simulator) => new SimulatorPayments(simulator), push = null }) {
     this.#staff = staff;
+    if (push) {
+      if (typeof push.fetchImpl !== 'function' || !/^(https:\/\/|mailto:)/.test(push.subject ?? '')) throw new Error('Web Push needs a fetch function and an https: or mailto: subject');
+      this.#push = { fetchImpl: push.fetchImpl, subject: push.subject };
+    }
     if (black) {
       if (!Number.isSafeInteger(black.minTipBps) || black.minTipBps < 0 || black.minTipBps > 10000) throw new Error('Rounds Black needs a minimum tip between 0 and 10000 basis points');
       this.#black = { minTipBps: black.minTipBps };
@@ -285,7 +310,9 @@ export class RoundsService {
       captureFailure: Boolean(row?.capture_failure), capacitySeconds: row?.capacity_seconds ?? 180, ...pricing,
       taxBps: row?.tax_bps ?? pricing.taxBps, posRoute: row?.pos_route ?? 'simulator', timeZone: row?.time_zone ?? 'America/New_York',
       closeoutHour: row?.closeout_hour ?? 4, roundsPaymentGuid: row?.rounds_payment_guid ?? null, black: this.#black ? { ...this.#black } : null,
-      bigTip: this.#bigTip ? { ...this.#bigTip } : null };
+      bigTip: this.#bigTip ? { ...this.#bigTip } : null,
+      tabsEnabled: row ? Boolean(row.tabs_enabled) : true, tabHold: row?.tab_hold ?? 6000, tabCloseHour: row?.tab_close_hour ?? 2,
+      tabGraceMinutes: row?.tab_grace_minutes ?? 60 };
   }
 
   // Menu source: import from Toast into a reviewable diff, publish on approval, enable drinks one by one.
@@ -442,7 +469,9 @@ export class RoundsService {
   // Tonight has rounds: an open order, or one already dated to the current business date.
   #nightBusy(venueId, config) {
     return Boolean(this.#db.prepare('SELECT 1 FROM orders WHERE venue_id = ? AND (closed_at IS NULL OR business_date = ?) LIMIT 1')
-      .get(venueId, businessDate(Date.now(), config)));
+      .get(venueId, businessDate(Date.now(), config))) ||
+      // An open tab becomes an order at close, on the route and business day it opened under.
+      Boolean(this.#db.prepare(`SELECT 1 FROM tabs WHERE venue_id = ? AND state IN ('opening','open') LIMIT 1`).get(venueId));
   }
 
   #catalogRow(actor, itemId) {
@@ -590,10 +619,7 @@ export class RoundsService {
       requireCondition(config.posRoute !== 'toast_closeout' || lines.every((line) => line.externalId), 422, 'item_unavailable',
         'A selected item is not on this venue’s POS menu.');
       requireCondition(actor.venueId === 'small-victories', 422, 'item_unavailable', 'No menu is configured for this venue.');
-      const occupied = new Set(this.#db.prepare('SELECT word FROM orders WHERE venue_id = ? AND closed_at IS NULL')
-        .all(actor.venueId).map((row) => row.word));
-      const word = words.find((candidate) => !occupied.has(candidate));
-      requireCondition(word, 503, 'intake_capacity', 'All order identifiers are in use. Try again when another round is complete.');
+      const word = this.#freeWord(actor.venueId);
       const now = Date.now();
       const id = randomUUID();
       const expiresAt = now + authorizationWindow;
@@ -816,6 +842,477 @@ export class RoundsService {
     return this.getOrder(actor, id);
   }
 
+  // Bar tabs (docs/superpowers/specs/2026-12-10-bar-tabs-design.md). The guest opens a tab on a hold; the bartender rings
+  // drinks onto it face to face; closing turns it into one ordinary order whose capture runs through the normal payment path.
+  // This is the one place a drink is handed over before capture, capped by the confirmed hold (AGENTS.md).
+  #tab(id) { return this.#db.prepare('SELECT * FROM tabs WHERE id = ?').get(id); }
+
+  #scopedTab(actor, id) {
+    const row = typeof id === 'string' && this.#tab(id);
+    requireCondition(row && row.venue_id === actor.venueId && (actor.role !== 'customer' || row.customer_id === actor.id),
+      404, 'tab_not_found', 'Tab not found.');
+    return row;
+  }
+
+  #tabLines(tabId) {
+    return this.#db.prepare('SELECT * FROM tab_lines WHERE tab_id = ? ORDER BY position').all(tabId);
+  }
+
+  #tabMoney(lines, tipBps, taxBps) {
+    const subtotal = lines.reduce((sum, line) => sum + (line.removed_at === null ? line.unit_price : 0), 0);
+    const tax = centsAtRate(subtotal, taxBps);
+    const tip = centsAtRate(subtotal, tipBps);
+    return { subtotal, taxBps, tax, tip, customerFee: pricing.customerFee, merchantFee: pricing.merchantFee,
+      total: subtotal + tax + tip + pricing.customerFee };
+  }
+
+  #advanceTab(tab, changes, type, actorId, detail = {}) {
+    const assignments = Object.keys(changes).map((key) => `${key} = ?`);
+    assignments.push('version = version + 1', 'updated_at = ?');
+    const update = this.#db.prepare(`UPDATE tabs SET ${assignments.join(', ')} WHERE id = ? AND version = ?`)
+      .run(...Object.values(changes), Date.now(), tab.id, tab.version);
+    if (update.changes !== 1) throw new Error('Tab fencing invariant failed');
+    this.#event(tab.venue_id, null, type, actorId, tab.version + 1, { tabId: tab.id, ...detail });
+  }
+
+  // Pickup words in use: open rounds and open tabs share one set, so a word names one guest at the bar.
+  #freeWord(venueId) {
+    const occupied = new Set(this.#db.prepare(`SELECT word FROM orders WHERE venue_id = ? AND closed_at IS NULL
+      UNION SELECT word FROM tabs WHERE venue_id = ? AND state IN ('opening','open')`).all(venueId, venueId).map((row) => row.word));
+    const word = words.find((candidate) => !occupied.has(candidate));
+    requireCondition(word, 503, 'intake_capacity', 'All order identifiers are in use. Try again when another round is complete.');
+    return word;
+  }
+
+  // Each hold carries the id the order will have if this is the hold that gets captured, so the provider's record and the
+  // order always agree.
+  #newTabHold(tab, amount, payment, clientKey) {
+    const key = randomUUID();
+    const now = Date.now();
+    const expiresAt = tab.auto_close_at + tabHoldBuffer;
+    const params = { venueId: tab.venue_id, orderId: randomUUID(), tabId: tab.id, currency: 'USD', amount, requestedAt: now, expiresAt,
+      holdMinutes: Math.ceil((expiresAt - now) / 60000), ...(payment ? { method: payment.method } : {}),
+      ...(this.payments.requiresSource ? { sourceId: payment.sourceId } : {}) };
+    this.#db.prepare(`INSERT INTO tab_operations(key, tab_id, kind, hold_key, client_key, params, next_attempt_at, created_at)
+      VALUES (?, ?, 'authorize', ?, ?, ?, ?, ?)`).run(key, tab.id, key, clientKey, JSON.stringify(params), now, now);
+    return key;
+  }
+
+  #newTabRelease(tab, holdKey) {
+    const hold = this.#db.prepare('SELECT * FROM tab_operations WHERE key = ?').get(holdKey);
+    const held = JSON.parse(hold.params);
+    const key = randomUUID();
+    const now = Date.now();
+    const params = { venueId: held.venueId, orderId: held.orderId, tabId: tab.id, providerId: hold.provider_id, currency: held.currency,
+      amount: held.amount, requestedAt: now };
+    this.#db.prepare(`INSERT INTO tab_operations(key, tab_id, kind, hold_key, params, next_attempt_at, created_at)
+      VALUES (?, ?, 'void', ?, ?, ?, ?)`).run(key, tab.id, holdKey, JSON.stringify(params), now, now);
+    return key;
+  }
+
+  #tabView(tab, actor) {
+    const staff = actor.role !== 'customer';
+    const lines = this.#tabLines(tab.id);
+    const { taxBps } = JSON.parse(tab.open_request);
+    const money = this.#tabMoney(lines, tab.tip_bps ?? tabTipBps, taxBps);
+    const atCap = this.#tabMoney(lines, tabTipBps, taxBps);
+    const holds = this.#db.prepare(`SELECT * FROM tab_operations WHERE tab_id = ? AND kind = 'authorize' ORDER BY created_at`).all(tab.id);
+    const first = holds[0];
+    const raise = holds.length > 1 ? holds.at(-1) : null;
+    const order = tab.order_id ? this.#order(tab.order_id) : null;
+    const live = lines.filter((line) => line.removed_at === null);
+    return { id: tab.id, venueId: tab.venue_id, customerName: tab.customer_name, firstName: tab.customer_first_name,
+      lastName: tab.customer_last_name, state: tab.state, version: tab.version, word: tab.word, number: tab.number,
+      color: colors[tab.number % colors.length],
+      hold: { amount: tab.hold_amount || JSON.parse(first.params).amount, state: first.state, reason: first.last_error },
+      raise: raise && { amount: JSON.parse(raise.params).amount, state: raise.state, reason: raise.last_error },
+      lines: lines.map((line) => ({ id: line.id, itemId: line.item_id, name: line.name, unitPrice: line.unit_price, modifier: line.modifier,
+        addedAt: line.added_at, removed: line.removed_at !== null, ...(staff && { addedBy: line.added_by, removedBy: line.removed_by }) })),
+      drinks: live.length, money, tipBps: tab.tip_bps, tipChosen: tab.tip_bps !== null, autoTipBps: tabTipBps,
+      closeRequested: tab.close_requested_at !== null, headroom: tab.state === 'open' ? Math.max(0, tab.hold_amount - atCap.total) : 0,
+      noticeAt: tab.notice_at, autoCloseAt: tab.auto_close_at, closingNotice: tab.notified_at !== null,
+      ...(actor.role === 'customer' && tab.state === 'open' && { claimToken: tab.claim_token }),
+      order: order && { id: order.id, paymentState: order.payment_state, total: JSON.parse(order.money).total },
+      openedAt: tab.created_at, closedAt: tab.closed_at, closeReason: tab.close_reason,
+      ...(staff && { businessDate: tab.business_date, closedBy: tab.closed_by }) };
+  }
+
+  getTab(actor, id) {
+    requireActor(actor, this.#staff, 'customer', 'bartender', 'manager');
+    return this.#tabView(this.#scopedTab(actor, id), actor);
+  }
+
+  // Staff: every tab still open or opening, and tonight's closed ones. Guest: their own, newest first.
+  listTabs(actor) {
+    requireActor(actor, this.#staff, 'customer', 'bartender', 'manager');
+    const since = Date.now() - 18 * 3600 * 1000;
+    const rows = actor.role === 'customer'
+      ? this.#db.prepare('SELECT * FROM tabs WHERE venue_id = ? AND customer_id = ? ORDER BY number DESC LIMIT 20').all(actor.venueId, actor.id)
+      : this.#db.prepare(`SELECT * FROM tabs WHERE venue_id = ? AND (state IN ('opening','open') OR updated_at >= ?) ORDER BY number DESC`)
+        .all(actor.venueId, since);
+    return rows.map((row) => this.#tabView(row, actor));
+  }
+
+  async openTab(actor, request) {
+    requireActor(actor, this.#staff, 'customer');
+    expectInput(request);
+    const { idempotencyKey } = request;
+    expectKey(idempotencyKey);
+    const { customerName, firstName, lastName } = guestNames(request);
+    const payment = paymentChoice(request.payment);
+    const { id, key } = transaction(this.#db, () => {
+      const existing = this.#db.prepare('SELECT * FROM tabs WHERE venue_id = ? AND customer_id = ? AND open_key = ?')
+        .get(actor.venueId, actor.id, idempotencyKey);
+      if (existing) {
+        const original = JSON.parse(existing.open_request);
+        requireCondition(original.customerName === customerName && original.firstName === firstName && original.lastName === lastName,
+          409, 'idempotency_conflict', 'This key opened a different tab.');
+        return { id: existing.id, key: this.#db.prepare(`SELECT key FROM tab_operations WHERE tab_id = ? AND kind = 'authorize' ORDER BY created_at LIMIT 1`).get(existing.id).key };
+      }
+      requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
+        'Add a card, Apple Pay or Google Pay to open a tab.');
+      const config = this.config(actor.venueId);
+      requireCondition(config.tabsEnabled, 409, 'tabs_disabled', 'This bar is not running tabs right now. Order rounds in the app instead.');
+      requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
+      requireCondition(actor.venueId === 'small-victories', 422, 'item_unavailable', 'No menu is configured for this venue.');
+      requireCondition(!this.#db.prepare(`SELECT 1 FROM tabs WHERE venue_id = ? AND customer_id = ? AND state IN ('opening','open')`)
+        .get(actor.venueId, actor.id), 409, 'tab_already_open', 'You already have a tab open here.');
+      const word = this.#freeWord(actor.venueId);
+      const now = Date.now();
+      const noticeAt = nextLocalHour(now, config.timeZone, config.tabCloseHour);
+      const id = randomUUID();
+      // The tax rate is fixed when the tab opens, so a later settings change cannot push a tab past its hold.
+      const openRequest = JSON.stringify({ customerName, firstName, lastName, taxBps: config.taxBps, hold: config.tabHold });
+      this.#db.prepare(`INSERT INTO tabs(id, venue_id, customer_id, customer_name, customer_first_name, customer_last_name, open_key, open_request,
+        word, claim_token, state, notice_at, auto_close_at, business_date, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'opening', ?, ?, ?, ?, ?)`).run(id, actor.venueId, actor.id, customerName, firstName, lastName,
+        idempotencyKey, openRequest, word, randomBytes(24).toString('base64url'), noticeAt, noticeAt + config.tabGraceMinutes * 60000,
+        businessDate(now, config), now, now);
+      const key = this.#newTabHold(this.#tab(id), config.tabHold, payment, null);
+      this.#event(actor.venueId, null, 'tab.hold_requested', actor.id, 1, { tabId: id, amount: config.tabHold });
+      return { id, key };
+    });
+    await this.#processTabOperation(key);
+    return this.getTab(actor, id);
+  }
+
+  async raiseTabHold(actor, id, request) {
+    requireActor(actor, this.#staff, 'customer');
+    expectInput(request);
+    const { amount, idempotencyKey } = request;
+    expectKey(idempotencyKey);
+    const payment = paymentChoice(request.payment);
+    requireCondition(Number.isSafeInteger(amount) && amount <= maxTabHold, 422, 'invalid_hold',
+      `Choose a new limit up to $${maxTabHold / 100}.`);
+    const key = transaction(this.#db, () => {
+      const tab = this.#scopedTab(actor, id);
+      const existing = this.#db.prepare(`SELECT key, params FROM tab_operations WHERE tab_id = ? AND kind = 'authorize' AND client_key = ?`)
+        .get(tab.id, idempotencyKey);
+      if (existing) {
+        requireCondition(JSON.parse(existing.params).amount === amount, 409, 'idempotency_conflict', 'This key raised the limit to a different amount.');
+        return existing.key;
+      }
+      requireCondition(tab.state === 'open', 409, 'tab_not_open', 'This tab is not open.');
+      requireCondition(amount > tab.hold_amount, 422, 'invalid_hold', 'Choose a limit higher than the current one.');
+      requireCondition(!this.#db.prepare(`SELECT 1 FROM tab_operations WHERE tab_id = ? AND kind = 'authorize' AND state IN ('pending','unknown')`)
+        .get(tab.id), 409, 'raise_pending', 'A limit change is already being checked with your card.');
+      requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
+        'Approve the new limit with your card, Apple Pay or Google Pay.');
+      this.#event(tab.venue_id, null, 'tab.raise_requested', actor.id, tab.version, { tabId: tab.id, from: tab.hold_amount, to: amount });
+      return this.#newTabHold(tab, amount, payment, idempotencyKey);
+    });
+    await this.#processTabOperation(key);
+    return this.getTab(actor, id);
+  }
+
+  addTabLine(actor, id, request) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    expectInput(request);
+    expectEligible(request.eligible);
+    const { itemId, idempotencyKey } = request;
+    expectKey(idempotencyKey);
+    const modifier = request.modifier === '' ? null : request.modifier ?? null;
+    requireCondition(modifier === null || (typeof modifier === 'string' && modifier.length <= 100), 422, 'invalid_modifier', 'Select an available option for this item.');
+    transaction(this.#db, () => {
+      const tab = this.#scopedTab(actor, id);
+      const existing = this.#db.prepare('SELECT * FROM tab_lines WHERE tab_id = ? AND client_key = ?').get(tab.id, idempotencyKey);
+      if (existing) {
+        requireCondition(existing.item_id === itemId && existing.modifier === modifier, 409, 'idempotency_conflict', 'This key added a different drink.');
+        return;
+      }
+      requireCondition(tab.state === 'open', 409, 'tab_not_open', 'This tab is not open. Nothing was added.');
+      requireCondition(Date.now() < tab.auto_close_at, 409, 'tab_closing', 'This tab is closing for the night. Nothing was added.');
+      const item = this.#venueItem(tab.venue_id, itemId);
+      requireCondition(item?.available, 422, 'item_unavailable', 'That drink is unavailable.');
+      requireCondition(modifier === null ? !item.requiredModifier : item.modifiers.includes(modifier),
+        422, 'invalid_modifier', `Select an available option for ${item.name}.`);
+      requireCondition(this.config(tab.venue_id).posRoute !== 'toast_closeout' || item.externalId, 422, 'item_unavailable',
+        'That drink is not on this venue’s POS menu.');
+      const lines = this.#tabLines(tab.id);
+      requireCondition(lines.filter((line) => line.removed_at === null).length < maxTabLines, 409, 'tab_full',
+        'This tab has as many drinks as one tab can hold. Close it and open another.');
+      const { taxBps } = JSON.parse(tab.open_request);
+      // The cap (T1): the whole tab after this drink, at the highest tip a tab allows, must fit in the confirmed hold.
+      const projected = this.#tabMoney([...lines, { unit_price: item.price, removed_at: null }], tabTipBps, taxBps);
+      requireCondition(projected.total <= tab.hold_amount, 409, 'tab_limit',
+        `This drink would take the tab past its $${(tab.hold_amount / 100).toFixed(2)} limit. Ask the guest to raise the limit on their phone.`);
+      this.#db.prepare(`INSERT INTO tab_lines(id, tab_id, position, client_key, item_id, name, unit_price, prep_seconds, modifier,
+        external_item_id, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), tab.id, lines.length,
+        idempotencyKey, item.id, item.name, item.price, item.prepSeconds, modifier, item.externalId ?? null, actor.id, Date.now());
+      this.#advanceTab(tab, {}, 'tab.drink_added', actor.id, { itemId: item.id, unitPrice: item.price, eligibilityConfirmed: true });
+    });
+    return this.getTab(actor, id);
+  }
+
+  removeTabLine(actor, id, request) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    expectInput(request);
+    const { lineId } = request;
+    transaction(this.#db, () => {
+      const tab = this.#scopedTab(actor, id);
+      const line = typeof lineId === 'string' && this.#db.prepare('SELECT * FROM tab_lines WHERE tab_id = ? AND id = ?').get(tab.id, lineId);
+      requireCondition(line, 404, 'line_not_found', 'That drink is not on this tab.');
+      if (line.removed_at !== null) return;
+      requireCondition(tab.state === 'open', 409, 'tab_not_open', 'This tab is closed. Ask a manager for a refund instead.');
+      this.#db.prepare('UPDATE tab_lines SET removed_at = ?, removed_by = ? WHERE id = ?').run(Date.now(), actor.id, line.id);
+      this.#advanceTab(tab, {}, 'tab.drink_removed', actor.id, { lineId: line.id, unitPrice: line.unit_price });
+    });
+    return this.getTab(actor, id);
+  }
+
+  // The guest picks a tip and asks to close. This never charges: a bartender, a manager or the auto-close does (T5).
+  requestTabClose(actor, id, request) {
+    requireActor(actor, this.#staff, 'customer');
+    expectInput(request);
+    const { tipBps } = request;
+    requireCondition(Number.isSafeInteger(tipBps) && tipBps >= 0 && tipBps <= tabTipBps, 422, 'invalid_tip',
+      `A tab tip can be 0 to ${tabTipBps / 100} percent.`);
+    transaction(this.#db, () => {
+      const tab = this.#scopedTab(actor, id);
+      requireCondition(tab.state === 'open', 409, 'tab_not_open', 'This tab is not open.');
+      if (tab.tip_bps === tipBps && tab.close_requested_at !== null) return;
+      this.#advanceTab(tab, { tip_bps: tipBps, close_requested_at: tab.close_requested_at ?? Date.now() }, 'tab.close_requested', actor.id, { tipBps });
+    });
+    return this.getTab(actor, id);
+  }
+
+  async closeTab(actor, id, request) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    expectInput(request);
+    const work = transaction(this.#db, () => {
+      const tab = this.#scopedTab(actor, id);
+      // Closing twice is harmless (T4): the second call reads the result of the first.
+      if (['closed', 'released'].includes(tab.state)) return null;
+      expectVersion(tab, request.version);
+      requireCondition(tab.state === 'open', 409, 'tab_not_open', 'This tab is not open.');
+      const tipBps = tab.tip_bps ?? (request.defaultTip === true ? tabTipBps : null);
+      requireCondition(tipBps !== null, 409, 'tip_required',
+        `Ask the guest to pick a tip on their phone. If they left, close it at the ${tabTipBps / 100}% auto-close tip.`);
+      return this.#closeTabNow(tab, tipBps, actor.id, actor.role);
+    });
+    if (work) await this.#runTabWork(work);
+    return this.getTab(actor, id);
+  }
+
+  async #runTabWork({ capture, release }) {
+    if (capture) await this.#processPayment(capture);
+    if (release) await this.#processTabOperation(release);
+  }
+
+  // Inside a transaction. The order takes the captured hold's id and provider record, is already served and closed, and
+  // its capture goes through the ordinary path: ledger, POS sale or the Toast close-out follow from it.
+  #closeTabNow(tab, tipBps, actorId, reason) {
+    const now = Date.now();
+    const lines = this.#tabLines(tab.id).filter((line) => line.removed_at === null);
+    const closing = { closed_at: now, closed_by: actorId, close_reason: reason };
+    if (lines.reduce((sum, line) => sum + line.unit_price, 0) === 0) {
+      // Nothing to charge (T7): the hold is released and no Rounds fee is taken.
+      this.#advanceTab(tab, { state: 'released', ...closing }, 'tab.released', actorId, { reason });
+      return { release: this.#newTabRelease(tab, tab.hold_key) };
+    }
+    const config = this.config(tab.venue_id);
+    const money = this.#tabMoney(lines, tipBps, JSON.parse(tab.open_request).taxBps);
+    // T2. Guaranteed by the cap on every drink and the tip ceiling; a breach is a bug, never a charge.
+    if (money.total > tab.hold_amount) throw new Error('Tab total exceeds its confirmed hold');
+    const hold = this.#db.prepare('SELECT * FROM tab_operations WHERE key = ?').get(tab.hold_key);
+    const held = JSON.parse(hold.params);
+    const orderId = held.orderId;
+    this.#db.prepare(`INSERT INTO orders(id, venue_id, customer_id, customer_name, customer_first_name, customer_last_name, checkout_key,
+      checkout_request, money, currency, owner_id, payment_state, provider_id, fulfillment, word, claim_token, created_at, updated_at,
+      expires_at, closed_at, business_date, pos_route, tab_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', ?, 'capture_requested', ?, 'served', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(orderId, tab.venue_id, tab.customer_id, tab.customer_name, tab.customer_first_name, tab.customer_last_name, `tab:${tab.id}`,
+        JSON.stringify({ tabId: tab.id, tipBps, closeReason: reason, customerName: tab.customer_name }), JSON.stringify(money),
+        reason === 'bartender' ? actorId : null, hold.provider_id, tab.word, randomBytes(24).toString('base64url'), now, now, held.expiresAt, now,
+        tab.business_date, config.posRoute, tab.id);
+    const insertLine = this.#db.prepare(`INSERT INTO order_lines(id, order_id, position, item_id, name, unit_price, prep_seconds, modifier,
+      external_item_id, prepared) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`);
+    lines.forEach((line, index) => insertLine.run(randomUUID(), orderId, index, line.item_id, line.name, line.unit_price, line.prep_seconds,
+      line.modifier, line.external_item_id));
+    this.#advanceTab(tab, { state: 'closed', order_id: orderId, tip_bps: tipBps, ...closing }, 'tab.closed', actorId,
+      { reason, orderId, total: money.total, hold: tab.hold_amount });
+    this.#event(tab.venue_id, orderId, 'capture_requested', actorId, 1, { tabId: tab.id, total: money.total, authorized: tab.hold_amount });
+    if (config.captureFailure) this.#db.prepare('UPDATE venue_config SET capture_failure = 0 WHERE venue_id = ?').run(tab.venue_id);
+    return { capture: this.#newPayment(this.#order(orderId), 'capture', { authorizedAmount: tab.hold_amount, tabId: tab.id,
+      simulateDecline: config.captureFailure }) };
+  }
+
+  #processTabOperation(key, dueOnly = false) {
+    const running = this.#inflight.get(key);
+    if (running) return running;
+    const attempt = this.#attemptTabOperation(key, dueOnly).finally(() => this.#inflight.delete(key));
+    this.#inflight.set(key, attempt);
+    return attempt;
+  }
+
+  async #attemptTabOperation(key, dueOnly) {
+    const now = Date.now();
+    const op = transaction(this.#db, () => {
+      const operation = this.#db.prepare('SELECT * FROM tab_operations WHERE key = ?').get(key);
+      if (['succeeded', 'failed'].includes(operation.state) || (dueOnly && operation.next_attempt_at > now)) return null;
+      if ((operation.leased_until ?? 0) > now) return null;
+      this.#db.prepare('UPDATE tab_operations SET attempts = attempts + 1, leased_until = ? WHERE key = ?').run(now + paymentLeaseMs, key);
+      return { ...operation, lease: now + paymentLeaseMs };
+    });
+    if (!op) return;
+    let followUp = null;
+    try {
+      followUp = await this.#settleTabOperation(op);
+    } finally {
+      if (!this.#closed) this.#db.prepare('UPDATE tab_operations SET leased_until = NULL WHERE key = ? AND leased_until = ?').run(key, op.lease);
+    }
+    if (followUp) await this.#processTabOperation(followUp);
+  }
+
+  async #settleTabOperation(op) {
+    const params = JSON.parse(op.params);
+    const unknown = (reason) => transaction(this.#db, () => this.#db.prepare(`UPDATE tab_operations SET state = 'unknown', last_error = ?,
+      next_attempt_at = ? WHERE key = ? AND state IN ('pending','unknown')`).run(reason, Date.now() + backoff(op.attempts + 1), op.key));
+    let evidence;
+    try {
+      evidence = await this.payments.lookup(op.key, params, op.kind);
+      if (!evidence) {
+        await this.payments.execute(op.key, op.kind, params);
+        evidence = await this.payments.lookup(op.key, params, op.kind);
+      }
+    } catch (error) {
+      unknown(error instanceof ProviderRetry ? error.code : 'provider_error');
+      if (!(error instanceof ProviderRetry)) console.error('Tab hold operation failed unexpectedly', { key: op.key, kind: op.kind, error: error?.message });
+      return null;
+    }
+    const result = evidence?.result;
+    if (!evidence || evidence.kind !== op.kind || JSON.stringify(evidence.params) !== op.params || result.currency !== params.currency ||
+      result.amount !== params.amount || (op.kind === 'authorize' ? result.state === 'confirmed' && !result.providerId : result.providerId !== params.providerId) ||
+      !['confirmed', 'declined'].includes(result.state)) {
+      unknown('provider_evidence_mismatch');
+      return null;
+    }
+    return transaction(this.#db, () => {
+      const changed = this.#db.prepare(`UPDATE tab_operations SET state = ?, provider_id = COALESCE(provider_id, ?), finished_at = ?, last_error = ?
+        WHERE key = ? AND state IN ('pending','unknown')`).run(result.state === 'confirmed' ? 'succeeded' : 'failed',
+        op.kind === 'authorize' ? result.providerId ?? null : null, Date.now(), result.reason ?? null, op.key);
+      if (!changed.changes) return null;
+      return this.#applyTabOperation(this.#tab(op.tab_id), op, result);
+    });
+  }
+
+  // Returns the key of a release to run next, if this outcome needs one.
+  #applyTabOperation(tab, op, result) {
+    const confirmed = result.state === 'confirmed';
+    if (op.kind === 'void') {
+      this.#event(tab.venue_id, null, confirmed ? 'tab.hold_released' : 'tab.release_failed', 'payment-worker', tab.version,
+        { tabId: tab.id, holdKey: op.hold_key, reason: result.reason });
+      return null;
+    }
+    const amount = JSON.parse(op.params).amount;
+    if (!confirmed) {
+      if (tab.state === 'opening' && !tab.hold_key) {
+        this.#advanceTab(tab, { state: 'declined', closed_at: Date.now() }, 'tab.declined', 'payment-worker', { reason: result.reason });
+      } else {
+        this.#event(tab.venue_id, null, 'tab.raise_declined', 'payment-worker', tab.version, { tabId: tab.id, amount, reason: result.reason });
+      }
+      return null;
+    }
+    if (tab.state === 'opening' && !tab.hold_key) {
+      this.#advanceTab(tab, { state: 'open', hold_key: op.key, hold_amount: amount }, 'tab.opened', 'payment-worker', { amount });
+      return null;
+    }
+    if (tab.state === 'open' && amount > tab.hold_amount) {
+      // The bigger hold replaces the old one, which is released (decision 2).
+      const previous = tab.hold_key;
+      this.#advanceTab(tab, { hold_key: op.key, hold_amount: amount }, 'tab.hold_raised', 'payment-worker', { from: tab.hold_amount, to: amount });
+      return this.#newTabRelease(tab, previous);
+    }
+    // Confirmed after the tab closed or was superseded (T9): nothing may ever be captured from it.
+    return this.#newTabRelease(tab, op.key);
+  }
+
+  // Bar close: one closing notice per tab (push and in-app), then auto-close after the grace period.
+  async #tabClock(venueId) {
+    const now = Date.now();
+    const noticed = this.#db.prepare(`SELECT * FROM tabs WHERE state = 'open' AND notified_at IS NULL AND notice_at <= ?
+      AND (? IS NULL OR venue_id = ?)`).all(now, venueId, venueId);
+    for (const row of noticed) {
+      const tab = transaction(this.#db, () => {
+        const current = this.#tab(row.id);
+        if (current.state !== 'open' || current.notified_at !== null) return null;
+        this.#advanceTab(current, { notified_at: now }, 'tab.closing_notice', 'tab-worker');
+        return current;
+      });
+      if (tab) await this.#notifyGuest(tab.venue_id, tab.customer_id, { title: 'Bar’s closing',
+        body: 'Close your tab with your bartender. Open tabs close by themselves soon.', url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab` });
+    }
+    const overdue = this.#db.prepare(`SELECT id FROM tabs WHERE state = 'open' AND auto_close_at <= ? AND (? IS NULL OR venue_id = ?)`)
+      .all(now, venueId, venueId);
+    for (const { id } of overdue) {
+      try {
+        const work = transaction(this.#db, () => {
+          const tab = this.#tab(id);
+          return tab.state === 'open' && tab.auto_close_at <= Date.now() ? this.#closeTabNow(tab, tab.tip_bps ?? tabTipBps, 'tab-worker', 'auto') : null;
+        });
+        if (work) await this.#runTabWork(work);
+      } catch (error) { console.error('Tab auto-close skipped a tab', { id, error: error?.message }); }
+    }
+  }
+
+  // Web Push. VAPID keys are made once per database; nothing is sent unless the server was given a push transport.
+  #vapidKeys() {
+    const stored = this.#db.prepare(`SELECT value FROM server_keys WHERE name = 'vapid'`).get();
+    if (stored) return JSON.parse(stored.value);
+    const keys = createVapidKeys();
+    this.#db.prepare(`INSERT INTO server_keys(name, value) VALUES ('vapid', ?) ON CONFLICT(name) DO NOTHING`).run(JSON.stringify(keys));
+    return JSON.parse(this.#db.prepare(`SELECT value FROM server_keys WHERE name = 'vapid'`).get().value);
+  }
+
+  pushKey() { return this.#push ? this.#vapidKeys().publicKey : null; }
+
+  subscribePush(actor, request) {
+    requireActor(actor, this.#staff, 'customer');
+    expectInput(request);
+    requireCondition(this.#push, 404, 'push_unavailable', 'Notifications are not set up on this server.');
+    const { endpoint, keys } = request;
+    requireCondition(isPushEndpoint(endpoint) && isPushKeys(keys), 422, 'invalid_subscription', 'This browser’s notification subscription is not supported.');
+    transaction(this.#db, () => {
+      this.#db.prepare(`INSERT INTO push_subscriptions(endpoint, venue_id, customer_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(endpoint) DO UPDATE SET venue_id = excluded.venue_id, customer_id = excluded.customer_id, p256dh = excluded.p256dh, auth = excluded.auth`)
+        .run(endpoint, actor.venueId, actor.id, keys.p256dh, keys.auth, Date.now());
+      // A guest keeps their five newest devices.
+      this.#db.prepare(`DELETE FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? AND endpoint NOT IN
+        (SELECT endpoint FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? ORDER BY created_at DESC LIMIT 5)`)
+        .run(actor.venueId, actor.id, actor.venueId, actor.id);
+    });
+    return { subscribed: true };
+  }
+
+  async #notifyGuest(venueId, customerId, payload) {
+    if (!this.#push) return;
+    const subscriptions = this.#db.prepare('SELECT * FROM push_subscriptions WHERE venue_id = ? AND customer_id = ?').all(venueId, customerId);
+    for (const subscription of subscriptions) {
+      const status = await sendWebPush(subscription, payload, { keys: this.#vapidKeys(), subject: this.#push.subject, fetchImpl: this.#push.fetchImpl });
+      if ([404, 410].includes(status) && !this.#closed) this.#db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(subscription.endpoint);
+    }
+  }
+
   updateConfig(actor, patch) {
     requireActor(actor, this.#staff, 'manager');
     expectInput(patch);
@@ -961,12 +1458,16 @@ export class RoundsService {
     if (op.kind === 'authorize') {
       changes = { payment_state: 'authorization_confirmed', provider_id: result.providerId, fulfillment: 'waiting' };
     } else if (op.kind === 'capture') {
-      changes = { payment_state: 'capture_confirmed', fulfillment: 'preparing' };
+      // A closed tab's drinks were already handed over: it stays served (the approved tab exception, AGENTS.md).
+      changes = { payment_state: 'capture_confirmed', fulfillment: order.tab_id ? 'served' : 'preparing' };
       this.#postLedger(op, money, result.amount);
       if (order.pos_route === 'toast_closeout') changes.pos_state = 'closeout_pending';
-      else this.#enqueuePos(order, 'pos_sale', { captureKey: op.key, currency: order.currency, money, total: money.total,
-        items: this.#lines(order.id).map((line) => ({ itemId: line.item_id, name: line.name, modifier: line.modifier,
-          unitPrice: line.unit_price, quantity: 1 })) });
+      else {
+        this.#enqueuePos(order, 'pos_sale', { captureKey: op.key, currency: order.currency, money, total: money.total,
+          items: this.#lines(order.id).map((line) => ({ itemId: line.item_id, name: line.name, modifier: line.modifier,
+            unitPrice: line.unit_price, quantity: 1 })) });
+        if (order.tab_id) this.#enqueuePos(order, 'pos_serve', {});
+      }
     } else if (op.kind === 'refund') {
       const refunded = order.refunded + result.amount;
       if (refunded > money.total) throw new Error('Refund exceeds original captured amount');
@@ -1321,6 +1822,14 @@ export class RoundsService {
     for (const { id } of entries) {
       try { this.#processPos(id, force); } catch (error) { console.error('POS worker skipped an entry', { id, error: error?.message }); }
     }
+
+    const holds = this.#db.prepare(`SELECT op.key FROM tab_operations AS op JOIN tabs ON tabs.id = op.tab_id
+      WHERE op.state IN ('pending','unknown') AND (? OR op.next_attempt_at <= ?) AND (? IS NULL OR tabs.venue_id = ?)
+      ORDER BY op.created_at`).all(Number(force), Date.now(), venueId, venueId);
+    for (const { key } of holds) {
+      try { await this.#processTabOperation(key, !force); } catch (error) { console.error('Tab worker skipped an operation', { key, error: error?.message }); }
+    }
+    await this.#tabClock(venueId);
   }
 
   #accounting(venueId) {
@@ -1331,10 +1840,12 @@ export class RoundsService {
       JOIN orders ON orders.id = op.order_id WHERE orders.venue_id = ?`).all(venueId);
     const outbox = this.#db.prepare('SELECT outbox.* FROM outbox JOIN orders ON orders.id = outbox.order_id WHERE orders.venue_id = ? ORDER BY outbox.id')
       .all(venueId);
-    return { orders, operations, ledger, outbox };
+    const tabOperations = this.#db.prepare(`SELECT op.* FROM tab_operations AS op JOIN tabs ON tabs.id = op.tab_id WHERE tabs.venue_id = ?
+      ORDER BY op.created_at`).all(venueId);
+    return { orders, operations, ledger, outbox, tabOperations };
   }
 
-  #compareSimulator(venueId, { orders, operations, ledger, outbox }) {
+  #compareSimulator(venueId, { orders, operations, ledger, outbox, tabOperations = [] }) {
     const findings = [];
     const finding = (severity, code, message, orderId) => findings.push({ severity, code, message, ...(orderId && { orderId }) });
     const orderById = new Map(orders.map((order) => [order.id, order]));
@@ -1352,8 +1863,21 @@ export class RoundsService {
       ledgerByKey.get(posting.operation_key).set(posting.account, posting.amount);
     }
 
+    // A tab hold's provider record carries the id its order would have; holds never post to the ledger.
+    const tabOpByKey = new Map(tabOperations.map((op) => [op.key, { ...op, order_id: JSON.parse(op.params).orderId }]));
+    const tabHoldOrders = new Set([...tabOpByKey.values()].map((op) => op.order_id));
+    for (const op of tabOpByKey.values()) {
+      const evidence = evidenceByKey.get(op.key)?.result;
+      const params = JSON.parse(op.params);
+      if (simulatedPayments && op.state === 'succeeded' && (evidence?.state !== 'confirmed' || evidence.amount !== params.amount ||
+        (op.kind === 'void' && evidence.providerId !== params.providerId))) {
+        finding('error', 'payment_evidence_mismatch', 'A confirmed tab hold operation lacks matching independent evidence.', op.order_id);
+      }
+      if (['pending', 'unknown'].includes(op.state)) finding('warning', 'tab_hold_pending', `A tab ${op.kind === 'void' ? 'hold release' : 'hold'} still needs verification.`, op.order_id);
+      if (op.kind === 'void' && op.state === 'failed') finding('error', 'tab_release_failed', 'The provider refused to release a tab hold. Review it with the provider.', op.order_id);
+    }
     for (const effect of effects) {
-      const operation = effect.kind.startsWith('pos_') ? outboxByKey.get(effect.key) : operationByKey.get(effect.key);
+      const operation = effect.kind.startsWith('pos_') ? outboxByKey.get(effect.key) : operationByKey.get(effect.key) ?? tabOpByKey.get(effect.key);
       if (!operation) finding('error', 'unrecognized_provider_effect', `Simulator recorded ${effect.kind} without a local operation.`, effect.orderId);
       else if (effect.kind !== (operation.kind ?? operation.type) || effect.orderId !== operation.order_id || JSON.stringify(effect.params) !== operation.params) {
         finding('error', 'provider_request_mismatch', 'The independent simulator record differs from the persisted operation.', effect.orderId);
@@ -1420,7 +1944,9 @@ export class RoundsService {
     for (const order of orders) {
       const money = JSON.parse(order.money);
       const payment = paymentByOrder.get(order.id);
-      if (simulatedPayments && order.provider_id && (!payment || payment.id !== order.provider_id || payment.amount !== money.total || payment.currency !== order.currency)) {
+      // A tab order captures up to its hold: the captured amount, not the hold, must match the order.
+      const charged = order.tab_id ? (payment?.state === 'captured' ? payment.captured : payment && Math.min(payment.amount, money.total)) : payment?.amount;
+      if (simulatedPayments && order.provider_id && (!payment || payment.id !== order.provider_id || charged !== money.total || payment.currency !== order.currency)) {
         finding('error', 'payment_record_mismatch', 'The simulator payment record differs from the order snapshot.', order.id);
       }
       if (payment && ((order.payment_state === 'authorization_confirmed' && payment.state !== 'authorized') ||
@@ -1444,7 +1970,9 @@ export class RoundsService {
         finding('warning', 'closeout_overdue', `This sale from ${order.business_date} is not in a verified or waived close-out.`, order.id);
       }
       if (order.fulfillment === 'served' && !confirmedCapture.has(order.id)) {
-        finding('error', 'unpaid_handoff', 'A served order has no confirmed capture.', order.id);
+        // A tab is served before capture by design; it is an error only once the capture has failed.
+        if (!order.tab_id) finding('error', 'unpaid_handoff', 'A served order has no confirmed capture.', order.id);
+        else if (!pendingCapture.has(order.id)) finding('error', 'tab_capture_failed', 'A closed tab’s drinks were served but its hold was not captured. Review it with the provider.', order.id);
       }
       const pos = posByOrder.get(order.id);
       const sync = syncedPos.get(order.id);
@@ -1457,7 +1985,7 @@ export class RoundsService {
       }
     }
     for (const id of new Set([...paymentByOrder.keys(), ...posByOrder.keys()])) {
-      if (!orderById.has(id)) finding('error', 'orphan_provider_order', 'A simulator order has no local record.', id);
+      if (!orderById.has(id) && !tabHoldOrders.has(id)) finding('error', 'orphan_provider_order', 'A simulator order has no local record.', id);
     }
     return findings;
   }
@@ -1495,7 +2023,7 @@ export class RoundsService {
     }
     return {
       metrics: { orders: orders.length, captured, refunded, pendingPos: outbox.filter((row) => row.state !== 'synced').length,
-        uncertainPayments: operations.filter((op) => ['pending', 'unknown'].includes(op.state)).length +
+        uncertainPayments: [...operations, ...accounting.tabOperations].filter((op) => ['pending', 'unknown'].includes(op.state)).length +
           orders.filter((order) => order.payment_state === 'void_failed').length,
         ledgerBalance: ledger.reduce((sum, posting) => sum + posting.amount, 0) },
       outbox: outbox.map((row) => ({ id: row.id, orderId: row.order_id, type: row.type, state: row.state,

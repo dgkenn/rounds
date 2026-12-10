@@ -10,7 +10,7 @@ import { SquarePayments } from '../src/payments/square-provider.mjs';
 // A small in-memory Square sandbox: payments and refunds keyed by idempotency key, the way Square behaves.
 // faults: a queue of { path, mode } where mode 'lose' applies the request then answers 500 (a lost response),
 // and 'down' answers 503 without applying anything.
-function fakeSquare({ refundStatus = 'PENDING' } = {}) {
+function fakeSquare({ refundStatus = 'PENDING', amountChange = true } = {}) {
   const payments = new Map();
   const byKey = new Map();
   const refunds = new Map();
@@ -54,6 +54,17 @@ function fakeSquare({ refundStatus = 'PENDING' } = {}) {
       } else if ((action === 'complete' && payment.status === 'COMPLETED') || (action === 'cancel' && payment.status === 'CANCELED')) {
         answer = reply(200, { payment });
       } else answer = reply(400, { errors: [{ code: 'BAD_REQUEST' }] });
+    } else if (init.method === 'PUT' && /^\/v2\/payments\/[^/]+$/.test(pathname)) {
+      // UpdatePayment: lowers an approved hold (EDIT_AMOUNT_DOWN). amountChange false acts like a wallet that does not allow it.
+      const payment = payments.get(decodeURIComponent(pathname.split('/')[3]));
+      if (!payment) answer = reply(404, { errors: [{ code: 'NOT_FOUND' }] });
+      else if (!amountChange || payment.status !== 'APPROVED' || body.payment.amount_money.amount > payment.amount_money.amount) {
+        answer = reply(400, { errors: [{ code: 'BAD_REQUEST' }] });
+      } else {
+        payment.amount_money = body.payment.amount_money;
+        payment.total_money = body.payment.amount_money;
+        answer = reply(200, { payment });
+      }
     } else if (init.method === 'GET' && pathname.startsWith('/v2/payments/')) {
       const payment = payments.get(decodeURIComponent(pathname.split('/')[3]));
       answer = payment ? reply(200, { payment: view(payment) }) : reply(404, { errors: [{ code: 'NOT_FOUND' }] });
@@ -231,4 +242,36 @@ test('Square on the server: options name the sandbox app, and the page allows on
   const csp = (await fetch(url)).headers.get('content-security-policy');
   assert.match(csp, /script-src 'self' https:\/\/sandbox\.web\.squarecdn\.com/);
   assert.doesNotMatch(csp, /squareup\.com[^s]/, 'no production Square host');
+});
+
+test('Square: a tab holds until auto-close, lowers the hold to the tab total, then captures exactly that', async (t) => {
+  const { service, square } = setup(t);
+  await assert.rejects(service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID() }), code('payment_required'));
+  const tab = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID(), payment: card });
+  assert.equal(tab.state, 'open');
+  const [hold] = square.requests;
+  assert.equal(hold.body.autocomplete, false);
+  assert.equal(hold.body.amount_money.amount, 6000);
+  assert.match(hold.body.delay_duration, /^PT\d+M$/);
+  const minutes = Number(/^PT(\d+)M$/.exec(hold.body.delay_duration)[1]);
+  assert.ok(Math.abs(minutes * 60000 - (tab.autoCloseAt + 6 * 3600 * 1000 - Date.now())) < 5 * 60000);
+  service.addTabLine(bartender, tab.id, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  assert.equal(closed.order.paymentState, 'capture_confirmed');
+  const payment = square.payments.get(service.getOrder(manager, closed.order.id).payment.providerId);
+  assert.equal(payment.status, 'COMPLETED');
+  assert.equal(payment.total_money.amount, closed.order.total);
+  assert.deepEqual(square.requests.filter((request) => request.method !== 'GET').map((request) => request.method + ' ' + request.path.replace(/sq-[^/]+/, 'ID')),
+    ['POST /v2/payments', 'PUT /v2/payments/ID', 'POST /v2/payments/ID/complete']);
+});
+
+test('Square: a hold that cannot be lowered leaves the tab capture unknown and blocked, never charged at the hold', async (t) => {
+  const { service, square } = setup(t, { amountChange: false });
+  const tab = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID(), payment: card });
+  service.addTabLine(bartender, tab.id, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  assert.equal(closed.order.paymentState, 'capture_outcome_unknown');
+  assert.equal([...square.payments.values()][0].status, 'APPROVED');
+  assert.equal(square.requests.filter((request) => request.path.endsWith('/complete')).length, 0);
+  assert.ok(service.dashboard(manager).reconciliation.some((finding) => finding.code === 'payment_pending'));
 });

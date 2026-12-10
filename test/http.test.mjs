@@ -297,3 +297,32 @@ test('a superseded close-out revision cannot be rung into simulated Toast, guest
   for (const type of ['APPLICATION/JSON', 'application/json;charset="UTF-8"'])
     assert.equal((await request('/api/session', null, { role: 'customer' }, { 'Content-Type': type })).status, 201, type);
 });
+
+test('HTTP bar tab: open, ring drinks, tip, close; boundaries and the QR hold', async t => {
+  const { request, session, url } = await setup(t);
+  const guest = await session('customer'), stranger = await session('customer'), staff = await session('bartender', 'bartender-a'), manager = await session('manager');
+  const opened = await request('/api/tabs', guest.token, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID() });
+  assert.equal(opened.status, 201);
+  let tab = opened.body.data;
+  assert.equal(tab.state, 'open');
+  const qr = await fetch(`${url}/api/tabs/${tab.id}/qr`, { headers: { 'X-Rounds-Session': guest.token } });
+  assert.equal(qr.status, 200); assert.match(await qr.text(), /<svg/);
+  assert.equal((await request(`/api/tabs/${tab.id}/qr`, staff.token)).status, 403);
+  assert.equal((await request(`/api/tabs/${tab.id}`, stranger.token)).status, 404);
+  assert.deepEqual((await request('/api/tabs', stranger.token)).body.data, []);
+  assert.equal((await request('/api/tabs', staff.token)).body.data[0].id, tab.id);
+  assert.equal((await request(`/api/tabs/${tab.id}/drinks`, guest.token, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true })).status, 403);
+  tab = (await request(`/api/tabs/${tab.id}/drinks`, staff.token, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true })).body.data;
+  assert.equal(tab.drinks, 1);
+  assert.equal((await request(`/api/tabs/${tab.id}/close`, guest.token, { version: tab.version })).status, 403);
+  assert.equal((await request(`/api/tabs/${tab.id}/close`, staff.token, { version: tab.version })).body.error.code, 'tip_required');
+  await request(`/api/tabs/${tab.id}/tip`, guest.token, { tipBps: 2000 });
+  tab = (await request(`/api/tabs/${tab.id}`, staff.token)).body.data;
+  const closed = (await request(`/api/tabs/${tab.id}/close`, staff.token, { version: tab.version })).body.data;
+  assert.equal(closed.order.paymentState, 'capture_confirmed');
+  const dashboard = (await request('/api/dashboard', manager.token)).body.data;
+  assert.equal(dashboard.metrics.captured, closed.order.total);
+  assert.equal(dashboard.metrics.ledgerBalance, 0);
+  assert.equal((await request('/api/push/key', guest.token)).body.data.publicKey, null);
+  assert.equal((await request('/api/push/subscribe', guest.token, { endpoint: 'https://fcm.googleapis.com/x', keys: {} })).status, 404);
+});

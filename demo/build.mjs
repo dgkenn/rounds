@@ -38,6 +38,7 @@ const demoPlugin = (role) => ({
     const map = { 'node:sqlite': 'sqlite.mjs', 'node:crypto': 'crypto.mjs', 'node:fs': 'fs.mjs', 'node:path': 'path.mjs',
       fs: 'empty.mjs', path: 'empty.mjs', crypto: 'empty.mjs' };
     b.onResolve({ filter: /^(node:(sqlite|crypto|fs|path)|fs|path|crypto)$/ }, (args) => ({ path: shim(map[args.path]) }));
+    b.onResolve({ filter: /^\.\/push\.mjs$/ }, () => ({ path: shim('push.mjs') }));
     b.onLoad({ filter: /src[\\/]catalog\.mjs$/ }, async () => ({ contents: await catalogSource(), loader: 'js' }));
     b.onLoad({ filter: /src[\\/]domain\.mjs$/ }, async (args) => ({ loader: 'js', resolveDir: dirname(args.path),
       contents: replaceExact(await readFile(args.path, 'utf8'), 'domain.mjs', [["export const venues = Object.freeze({ 'small-victories': 'Small Victories' });", `export const venues = Object.freeze({ 'small-victories': '${venue}' });`]]) }));

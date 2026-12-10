@@ -633,3 +633,18 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #1E3460; 
 .demo-offer { display: grid; gap: 6px; margin: 4px 0 14px; }
 .demo-button { border-color: var(--amber); color: var(--text); background: var(--amber-wash); font-weight: 600; }
 .demo-button:hover { background: #17405C; }
+
+/* Bar tabs */
+.tab-start { max-width: 640px; }
+.tab-lead { font-size: 1.05rem; margin: 0; }
+.tab-points { margin: 0; padding-left: 1.2em; color: var(--muted); display: grid; gap: 6px; }
+.tab-meter { height: 8px; border-radius: 4px; background: var(--grain); overflow: hidden; }
+.tab-meter span { display: block; height: 100%; background: var(--amber); transition: width .3s ease; }
+.tab-meter.is-near span { background: var(--warning); }
+.tab-close { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--grain); }
+.tab-close h3, .tab-detail h3 { margin: 0; font-size: 1rem; }
+.tab-close .tip-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.tab-detail .back-button { justify-self: start; }
+.settings-group { display: grid; gap: 10px; border: 1px solid var(--grain); border-radius: var(--r-control); padding: 12px; margin: 0; }
+.settings-group legend { padding: 0 6px; color: var(--muted); font-size: .88rem; }
+@media (prefers-reduced-motion: reduce) { .tab-meter span { transition: none; } }

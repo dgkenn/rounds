@@ -2,6 +2,24 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Bar tabs (2026-12-10)
+
+For face-to-face nights. The guest opens a tab once on a hold ($60 by default, set per venue from $20 to $500), then orders out loud; the bartender rings each drink onto the tab in Rounds; the guest picks a tip on their phone and the bartender closes the tab, which captures the total from the hold. Rounds is the ledger: the closed tab becomes one ordinary order, so the POS outbox, the Toast close-out, refunds, reconciliation and the dashboard treat it like any round. At the venue's last-call hour (default 2 a.m.) the guest gets a notice (Web Push on the hosted app, an in-app banner everywhere); after a grace period (default 60 minutes) an open tab closes by itself at the guest's tip or 25%. Design and invariants T1–T11: `docs/superpowers/specs/2026-12-10-bar-tabs-design.md`.
+
+**Rule change (approved by the user, recorded in AGENTS.md):** tab drinks are handed over before capture. The risk is capped: a drink goes on only if the whole tab at a 25% tip fits inside the confirmed hold, and tab tips are capped at 25%. This applies to tabs only; rounds still capture before release.
+
+- Hold operations use the payment rules: persistent keys, lookup → execute → lookup, unknown outcomes stay visible (`opening`, `tab_hold_pending`) and retry with the same key. Raising the limit places a new hold (fresh token) and releases the old one; a raise confirmed after close is released, never captured.
+- Database triggers: drinks only on an open tab, removals once and only while open, lines and tabs never deleted, a settled tab cannot change, hold requests immutable.
+- Partial capture: the simulator captures less than the hold when the capture names the held amount; the Square adapter lowers the hold with `UpdatePayment` before `complete`.
+- Reconciliation: tab holds are checked against simulator evidence; a superseded or released hold is not an orphan; a served tab order is an error only once its capture failed (`tab_capture_failed`); a refused release is `tab_release_failed`.
+- Web Push (`src/push.mjs`, `node:crypto`, no dependency): aes128gcm payloads, VAPID keys stored in the app database, endpoints only on the browsers' push services (no arbitrary hosts). Sent only by the hosted server; the demo build stubs it.
+
+Tests added: `test/tabs.test.mjs` (15: cap, raise, tip and close rules, capture once, DB triggers, a four-worker add/close race, empty tab release, unknown hold and lost capture retried with the same key, late raise released, declined capture reported, last-call notice and auto-close with a decrypted push, fast-check property that the capture never exceeds the hold, settings, push crypto and endpoint guard); 2 Square adapter tests (hold until auto-close, lowered then captured; a hold that cannot be lowered stays unknown and is never captured at the hold); 1 HTTP test; 2 browser tests (`test/browser/tabs.spec.mjs`).
+
+Mutation checks (each broke a test, then restored): cap removed; cap computed at 15%; late raise not released; double-close guard removed; add allowed on a closed tab; old hold kept after a raise; auto-close ignoring the guest's tip.
+
+**Not verified:** Square `UpdatePayment` against the real sandbox (the adapter is tested against the in-repo fake Square only; Apple Pay and Google Pay may not allow lowering an amount, in which case the capture stays unknown and blocked for a manager); Web Push delivery to real browsers (payload encryption and VAPID signatures are verified in tests; iPhone needs the app on the Home Screen). The stand-alone demo pages run the same clock but send no push.
+
 ## Ring logo (2026-12-10)
 
 The header logo is now option 1b, the ring: a traced pink ring, a mug that drops in and fills with beer bottom to top, foam, and "Rounds" in Pacifico written then lit, with an occasional flicker of the word. The mascot, its spin and its drips are gone. Added Pacifico (`public/fonts/`, SIL OFL), its server route, the service-worker shell entry (cache `rounds-shell-v16`), the stand-alone demo build, and a matching home-screen icon. Reduced motion shows the finished sign.

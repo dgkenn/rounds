@@ -1,0 +1,106 @@
+import { test, expect } from '@playwright/test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApplication } from '../../src/server.mjs';
+
+// Bar tabs end to end: the guest opens a tab, the bartender rings drinks on face to face, the guest tips, the bartender closes.
+let app, address, directory;
+test.beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'rounds-browser-tabs-'));
+  app = await createApplication({ dataDir: directory, workerInterval: 1000 });
+  address = await app.listen(0);
+});
+test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+
+const shots = process.env.TAB_SHOTS;
+const shot = async (page, name) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true }); };
+
+test('a guest opens a tab, the bartender rings drinks on and closes it at the guest’s tip', async ({ browser }) => {
+  const errors = [];
+  const phone = async () => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: shots ? 2 : 1 });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(address);
+    return page;
+  };
+  const guest = await phone();
+  await guest.getByRole('button', { name: 'Tab', exact: true }).click();
+  await expect(guest.getByText('We hold $60.00 on your card.')).toBeVisible();
+  await shot(guest, '1-guest-start');
+  await guest.getByRole('button', { name: 'Open a tab · $60.00 hold' }).click();
+  await guest.getByLabel('First name').fill('Maya');
+  await guest.getByLabel('Last name').fill('Chen');
+  await shot(guest, '2-guest-open-dialog');
+  await guest.getByRole('button', { name: 'Hold $60.00 and open tab' }).click();
+  await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible();
+  await expect(guest.locator('#tab-qr img')).toBeVisible();
+  await shot(guest, '3-guest-tab-open');
+
+  const bar = await phone();
+  await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await bar.getByRole('button', { name: /^Tabs/ }).click();
+  await expect(bar.locator('.guest-last', { hasText: 'Chen' })).toBeVisible();
+  await shot(bar, '4-bar-tabs');
+  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  // Nothing can be rung on before the ID check.
+  await bar.getByLabel('Find a drink to add').fill('vodka soda');
+  await expect(bar.getByRole('button', { name: 'Add Vodka soda to the tab' })).toBeDisabled();
+  await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
+  await bar.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
+  await expect(bar.locator('.tab-detail .prep-row', { hasText: 'Vodka soda' }).filter({ has: bar.getByRole('button', { name: 'Remove Vodka soda' }) })).toHaveCount(1);
+  await bar.getByLabel('Find a drink to add').fill('whiskey ginger');
+  await bar.getByRole('button', { name: 'Add Whiskey ginger to the tab' }).click();
+  await expect(bar.getByRole('button', { name: 'Remove Whiskey ginger' })).toBeVisible();
+  await expect(bar.getByText('Waiting for the guest to pick a tip on their phone.')).toBeVisible();
+  await shot(bar, '5-bar-tab-detail');
+
+  // The guest sees the drinks land and picks a tip; that alone charges nothing.
+  await expect(guest.locator('.receipt-line', { hasText: 'Whiskey ginger' })).toBeVisible({ timeout: 15_000 });
+  await guest.getByRole('button', { name: '20%', exact: true }).click();
+  await expect(guest.getByText(/Ready to close with a 20% tip/)).toBeVisible();
+  await shot(guest, '6-guest-tip');
+
+  const total = 2300 + Math.floor((2300 * 625 + 5000) / 10000) + Math.floor((2300 * 2000 + 5000) / 10000) + 99;
+  const dollars = `$${(total / 100).toFixed(2)}`;
+  await expect(bar.getByRole('button', { name: `Close tab · ${dollars}` })).toBeVisible({ timeout: 15_000 });
+  await bar.getByRole('button', { name: `Close tab · ${dollars}` }).click();
+  await bar.getByRole('button', { name: `Close & charge ${dollars}` }).click();
+  await expect(bar.getByText(`Tab closed: ${dollars} captured.`)).toBeVisible();
+  await expect(guest.getByText(`Tab closed. Paid ${dollars}.`)).toBeVisible({ timeout: 15_000 });
+  await shot(guest, '7-guest-closed');
+  expect(errors).toEqual([]);
+});
+
+test('a guest who walks out is closed at 25%, and a manager sets the tab hold', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Manager', exact: true }).click();
+  await page.getByLabel('Tab hold ($)').fill('80');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('Venue settings updated.')).toBeVisible();
+  await shot(page, '8-manager-settings');
+  const guest = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  await guest.goto(address);
+  await guest.getByRole('button', { name: 'Tab', exact: true }).click();
+  await guest.getByRole('button', { name: 'Open a tab · $80.00 hold' }).click();
+  await guest.getByLabel('First name').fill('Sam');
+  await guest.getByLabel('Last name').fill('Lee');
+  await guest.getByRole('button', { name: 'Hold $80.00 and open tab' }).click();
+  await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible();
+  const bar = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  await bar.goto(address);
+  await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await bar.getByRole('button', { name: /^Tabs/ }).click();
+  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
+  await bar.getByLabel('Find a drink to add').fill('vodka soda');
+  await bar.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
+  await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toBeVisible();
+  await bar.getByRole('button', { name: 'Guest left: close at 25%' }).click();
+  await expect(bar.getByText(/with the 25% auto-close tip because the guest left/)).toBeVisible();
+  await bar.getByRole('button', { name: /^Close & charge/ }).click();
+  await expect(bar.getByText(/^Tab closed: \$\d+\.\d\d captured\.$/)).toBeVisible();
+});

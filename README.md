@@ -35,6 +35,10 @@ Use the three workspace buttons at the top. Each one keeps its own local demo se
    - **Menu availability:** import the menu from (simulated) Toast, review the diff, publish, choose which Toast drinks Rounds offers, and mark drinks sold out.
    - **Sync & event log:** the POS outbox and the audit trail.
 
+   - **Bar tabs** (Overview → Settings): switch tabs on or off, set the hold ($60 by default), the last-call hour and how long after it open tabs close by themselves.
+
+5. **Bar tab.** Customer → **Tab** → **Open a tab**: a $60 simulated hold. Bartender → **Tabs** → **Open** (or scan the guest's tab QR) → tick the ID check → add drinks. A drink goes on only while the tab, at a 25% tip, fits in the hold; the guest can **Raise limit**. The guest picks a tip (this charges nothing); the bartender closes the tab, which captures the total from the hold. After last call the guest gets a notice (push on the hosted app, a banner everywhere) and any open tab closes itself at the guest's tip or 25%.
+
    To rehearse the Toast close-out: Menu availability → **Import from Toast** → **Publish menu changes** → switch on a drink; Overview → **POS route: Toast nightly close-out** → **Save settings** (only while no orders are open or dated tonight); place and claim an order; then Close out.
 
 ## Rounds Bridge CLI
