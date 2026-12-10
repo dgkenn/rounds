@@ -236,7 +236,7 @@ test('revocation over a signed webhook, on the public host', async (t) => {
   assert.equal(connections.ready('small-victories'), false);
   assert.equal(connections.account('small-victories'), null);
   // The operator's uptime monitor sees it.
-  const ops = await (await fetch(`${url}/api/ops/status`, { headers: { Authorization: `Bearer ${opsToken}` } })).json();
+  const ops = await (await hostedFetch(`${url}/api/ops/status`, { headers: { Host: 'rounds.example', Authorization: `Bearer ${opsToken}` } })).json();
   const row = (ops.data?.checks ?? ops.checks ?? []).find((check) => check.name === 'square_connection');
   assert.equal(row?.state, 'fail', JSON.stringify(ops));
 });
