@@ -200,7 +200,14 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const mailFromAddress = new Throttle(20, 3600_000);
   const mailToEmail = new Throttle(5, 3600_000);
   const forgotMessage = 'If a Rounds account uses that email, we sent it a link to choose a new password. The link works for 30 minutes.';
-  const accountCookie = (value, remember) => `rounds_account=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${rememberSeconds}` : ''}`;
+  // Hosted: the __Host- prefix lets only this exact https host set the sign-in cookie (security finding 13). Plain-http local
+  // servers cannot use the prefix and keep rounds_account. Browsers signed in before the rename still send rounds_account:
+  // it is read when the new cookie is missing, moved over, and cleared with every account cookie the hosted app sets.
+  const accountName = publicHost ? '__Host-rounds_account' : 'rounds_account';
+  const clearLegacyCookie = 'rounds_account=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0';
+  const accountCookie = (value, remember, seconds = rememberSeconds) => [
+    `${accountName}=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${seconds}` : ''}`,
+    ...(publicHost ? [clearLegacyCookie] : [])];
   // Ties a Google or Apple round trip to this browser. Apple answers with a cross-site POST, so it must be SameSite=None.
   const binderCookie = (value) => `rounds_signin=${value}; Path=/auth/; HttpOnly; Max-Age=${value ? 600 : 0}; ${publicHost ? 'SameSite=None; Secure' : 'SameSite=Lax'}`;
   const venueOrDefault = (value) => {
@@ -252,6 +259,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
+    // The camera is for the bartender's QR scanner; no other device or sensor (security finding 13). Payment, wake lock, share
+    // and clipboard keep the browser default (this site only) because checkout and the pickup screen use them.
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), usb=(), serial=(), hid=(), midi=(), display-capture=(), accelerometer=(), gyroscope=(), magnetometer=()');
     // The hosted app is https only: browsers that have been once never fall back to plain http (security finding 13).
     if (publicHost && req.headers.host === publicHost) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'${squareCsp.script}; style-src 'self' 'unsafe-inline'${squareCsp.style}; img-src 'self' blob: data:${squareCsp.img}; connect-src 'self'${squareCsp.connect}; font-src 'self'${squareCsp.font}; frame-src ${squareCsp.frame ? squareCsp.frame.trim() : "'none'"}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
@@ -340,7 +350,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const query = new URL(req.url, 'http://local').searchParams;
           const back = (result) => { res.writeHead(303, { Location: `/#square=${result}`, 'Cache-Control': 'no-store' }); res.end(); };
           if (query.get('error')) return back(query.get('error') === 'access_denied' ? 'denied' : 'failed');
-          const cookieUser = identity ? identity.sessionUser(readCookie(req.headers.cookie, 'rounds_account')) : null;
+          const cookieUser = identity ? identity.sessionUser(readCookie(req.headers.cookie, accountName) ?? readCookie(req.headers.cookie, 'rounds_account')) : null;
           try {
             await connections.complete({ state: query.get('state'), code: query.get('code'), userId: cookieUser,
               outstanding: (venueId) => service.moneyInFlight(venueId) });
@@ -350,8 +360,14 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             throw error;
           }
         }
-        const accountToken = readCookie(req.headers.cookie, 'rounds_account');
+        const legacyToken = publicHost && !readCookie(req.headers.cookie, accountName) ? readCookie(req.headers.cookie, 'rounds_account') : null;
+        const accountToken = legacyToken ?? readCookie(req.headers.cookie, accountName);
         const signedIn = identity ? identity.sessionUser(accountToken) : null;
+        // A browser signed in before the __Host- rename: move its sign-in to the new name for the time it has left.
+        if (legacyToken) {
+          const left = signedIn ? identity.sessionLasts(legacyToken) : null;
+          res.setHeader('Set-Cookie', left ? accountCookie(legacyToken, left.remember, left.seconds) : [clearLegacyCookie]);
+        }
         const mailLimit = (email) => {
           if (mailFromAddress.locked(address) || mailToEmail.locked(email)) { res.setHeader('Retry-After', '3600'); throw fail(429, 'EMAIL_LIMIT', 'Too many email requests. Wait an hour, then try again.'); }
           mailFromAddress.fail(address); mailToEmail.fail(email);
@@ -710,7 +726,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             else if (!pending) target = '/#sign-in-error=expired';
             else {
               const claims = await provider.finish({ code: params.get('code'), redirectUri, verifier: pending.verifier, nonce: pending.nonce, user: params.get('user') });
-              cookies.push(accountCookie(identity.createSession(identity.externalSignIn(claims), pending.remember), pending.remember));
+              cookies.push(...accountCookie(identity.createSession(identity.externalSignIn(claims), pending.remember), pending.remember));
               target = '/';
             }
           } catch (error) {

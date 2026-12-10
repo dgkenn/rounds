@@ -24,7 +24,7 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
 | 11 | Low | Expired sessions, sign-in states and demo sessions are deleted only at start-up | review only, **fixed** 2026-12-10 (swept every 10 minutes) |
 | 8 | Low | One demo visitor can break the shared demo for everyone | rate-limits, todo |
 | 3 | Low | `GET /api/menu` trusts a stale staff session token | tenant-isolation, **fixed** 2026-12-10 |
-| 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | review only, **HSTS added** 2026-12-10; `__Host-` prefix and Permissions-Policy open |
+| 13 | Low | No HSTS, no `__Host-` cookie prefix, no Permissions-Policy | rate-limits, **fixed** 2026-12-10 (HSTS, `__Host-` cookie with a transition, Permissions-Policy) |
 | 14 | Low | Workspace data stays in IndexedDB after sign-out on a shared device | review only |
 | 15 | Low | The hosted server also answers loopback `Host` names | review only |
 | 16 | Low / verify | `X-Forwarded-For` last-hop rule is assumed, not verified on Render | review only |
@@ -149,6 +149,15 @@ read-only Toast, optional demo mode). Live payments do not exist yet; findings t
   needed by the current UI; it lets injected markup style itself if an escaping bug ever appears.
 - Fix: add `Strict-Transport-Security: max-age=31536000` when `publicHost` is set, rename the cookie `__Host-rounds_account`, add
   `Permissions-Policy: camera=(self), geolocation=(), microphone=()`.
+- **Fixed 2026-12-10.** HSTS on the public host. The hosted account cookie is `__Host-rounds_account` (`Secure`, `Path=/`, no
+  `Domain`); the plain-http local app keeps `rounds_account`, where the prefix cannot be set. For the transition a hosted request that
+  carries only the old `rounds_account` is still signed in, gets the same token under the new name for the time it has left, and the
+  old cookie is cleared; every hosted account cookie write also clears the old name, and the new cookie wins when both are sent.
+  Remove the fallback once 30 days (the longest sign-in) have passed since this deploy. `Permissions-Policy: camera=(self)` with
+  microphone, geolocation, usb, serial, hid, midi, display-capture, accelerometer, gyroscope and magnetometer off, on every answer;
+  payment, wake lock, share and clipboard keep the browser default (this site only) because checkout and pickup use them.
+  Chromium's console shows no unrecognized-feature warning for this list (`bluetooth` was dropped for that reason). Tests:
+  rate-limits (cookie name, move-over, precedence, sign-out clears both, local name; header on pages, API, assets and 404s).
 
 ### 14. Low: browser storage outlives sign-out
 

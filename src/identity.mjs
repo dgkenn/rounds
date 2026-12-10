@@ -259,6 +259,13 @@ export class Identity {
     return id === ownerId ? (this.#owner ? id : null) : (this.#db.prepare('SELECT 1 FROM users WHERE id = ?').get(id) ? id : null);
   }
 
+  // How long a sign-in has left, for moving it to a renamed cookie without extending it.
+  sessionLasts(value) {
+    if (!isToken(value)) return null;
+    const row = this.#db.prepare('SELECT remember, expires_at FROM user_sessions WHERE token_hash = ? AND expires_at > ?').get(digest(value), Date.now());
+    return row ? { remember: Boolean(row.remember), seconds: Math.max(1, Math.floor((row.expires_at - Date.now()) / 1000)) } : null;
+  }
+
   endSession(value) { if (isToken(value)) this.#db.prepare('DELETE FROM user_sessions WHERE token_hash = ?').run(digest(value)); }
 
   // ---- Who may do what ---------------------------------------------------------------------------------------------

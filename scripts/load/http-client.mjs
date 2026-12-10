@@ -61,7 +61,9 @@ export class Client {
       this.metrics.record(route, result.status, result.ms, code, result.bytes ?? 0);
       const setCookie = result.headers['set-cookie'];
       if (setCookie) {
-        const account = [].concat(setCookie).map((line) => line.split(';')[0]).find((pair) => pair.startsWith('rounds_account='));
+        // A hosted server names it __Host-rounds_account and clears the old rounds_account in the same answer.
+        const pairs = [].concat(setCookie).map((line) => line.split(';')[0]);
+        const account = pairs.find((pair) => pair.startsWith('__Host-rounds_account=')) ?? pairs.find((pair) => pair.startsWith('rounds_account='));
         if (account) this.cookie = account.endsWith('=') ? null : account;
       }
       if (result.status === 429) {

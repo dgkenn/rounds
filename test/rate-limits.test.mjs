@@ -42,7 +42,8 @@ async function start(t, options = {}) {
       request.end(body === undefined ? undefined : JSON.stringify(body));
     });
   }
-  const cookieOf = (result) => [].concat(result.headers['set-cookie'] ?? []).find((value) => value.startsWith('rounds_account='))?.split(';')[0];
+  // The hosted app names its cookie __Host-rounds_account (finding 13); the local app keeps rounds_account (plain http).
+  const cookieOf = (result) => [].concat(result.headers['set-cookie'] ?? []).find((value) => /^(__Host-)?rounds_account=[^;]/.test(value))?.split(';')[0];
   const signUp = async (email, from) => {
     const result = await call('/api/signup', { body: { email, password: guestPassword, name: 'Guest', adult: true }, from });
     assert.equal(result.status, 200, JSON.stringify(result.body));
@@ -284,4 +285,56 @@ test('hosted: the app tells browsers to use https only; the local app does not',
   assert.equal((await hosted.call('/api/health')).headers['strict-transport-security'], 'max-age=31536000');
   const local = await start(t);
   assert.equal((await local.call('/api/health')).headers['strict-transport-security'], undefined);
+});
+
+// Finding 13: the hosted account cookie carries the __Host- prefix, so no other host (or plain http) can set or shadow it.
+test('hosted: the account cookie is __Host-rounds_account; an old rounds_account cookie still works once and is moved over', async (t) => {
+  const { call, cookieOf, signUp } = await start(t, { publicHost });
+  const signedUp = await call('/api/signup', { body: { email: 'ada@example.com', password: guestPassword, name: 'Ada', adult: true } });
+  const cookies = [].concat(signedUp.headers['set-cookie']);
+  const current = cookies.find((value) => value.startsWith('__Host-rounds_account='));
+  assert.ok(current, cookies.join('\n'));
+  assert.match(current, /; Path=\/; HttpOnly; SameSite=Strict; Secure/);
+  assert.doesNotMatch(current, /Domain=/i);
+  // Every new cookie also clears the old name, so no browser keeps two.
+  assert.ok(cookies.some((value) => /^rounds_account=; .*Max-Age=0/.test(value)), cookies.join('\n'));
+  const value = cookieOf(signedUp).split('=')[1];
+  assert.equal((await call('/api/account', { cookie: `__Host-rounds_account=${value}` })).body.data.email, 'ada@example.com');
+
+  // A browser signed in before the rename sends only rounds_account: still signed in, and moved to the new name.
+  const legacy = await call('/api/account', { cookie: `rounds_account=${value}` });
+  assert.equal(legacy.status, 200);
+  assert.equal(legacy.body.data.email, 'ada@example.com');
+  const moved = [].concat(legacy.headers['set-cookie'] ?? []);
+  assert.ok(moved.some((line) => line.startsWith(`__Host-rounds_account=${value}; Path=/; HttpOnly; SameSite=Strict; Secure`)), moved.join('\n'));
+  assert.ok(moved.some((line) => /^rounds_account=; .*Max-Age=0/.test(line)), moved.join('\n'));
+  // The prefixed cookie wins over an old one (which another site on a shared parent domain could have planted).
+  const bo = (await signUp('bo@example.com')).split('=')[1];
+  assert.equal((await call('/api/account', { cookie: `rounds_account=${bo}; __Host-rounds_account=${value}` })).body.data.email, 'ada@example.com');
+  // Signing out clears both names.
+  const out = [].concat((await call('/api/logout', { cookie: `__Host-rounds_account=${value}`, body: {} })).headers['set-cookie']);
+  assert.ok(out.some((line) => /^__Host-rounds_account=; .*Max-Age=0/.test(line)) && out.some((line) => /^rounds_account=; .*Max-Age=0/.test(line)), out.join('\n'));
+  assert.equal((await call('/api/account', { cookie: `rounds_account=${value}` })).status, 401);
+
+  // The local app runs on plain http, where __Host- cookies cannot be set: it keeps the old name.
+  const local = await start(t);
+  const localCookies = [].concat((await local.call('/api/signup', { body: { email: 'cy@example.com', password: guestPassword, name: 'Cy', adult: true } })).headers['set-cookie']);
+  assert.ok(localCookies.some((line) => line.startsWith('rounds_account=') && !line.includes('Secure')), localCookies.join('\n'));
+  assert.ok(!localCookies.some((line) => line.startsWith('__Host-')));
+});
+
+// Finding 13: the camera is for the bartender's QR scanner; the page asks for no other device or sensor.
+test('every answer carries a Permissions-Policy that allows only this site to use the camera', async (t) => {
+  for (const options of [{ publicHost }, {}]) {
+    const { call } = await start(t, options);
+    for (const path of ['/', '/api/health', '/app.js', '/nowhere']) {
+      const policy = (await call(path)).headers['permissions-policy'];
+      assert.ok(policy, `${path} has no Permissions-Policy`);
+      const features = Object.fromEntries(policy.split(',').map((entry) => entry.trim().split('=')));
+      assert.equal(features.camera, '(self)', path);
+      for (const off of ['microphone', 'geolocation', 'usb', 'serial', 'hid', 'midi', 'display-capture', 'accelerometer', 'gyroscope', 'magnetometer']) {
+        assert.equal(features[off], '()', `${path} ${off}`);
+      }
+    }
+  }
 });
