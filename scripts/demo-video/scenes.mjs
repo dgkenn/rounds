@@ -537,11 +537,11 @@ window.render = t => {
   for (const k of tickets) {
     const shown = t > k.a && t < k.claim + .45; k.d.style.display = shown ? '' : 'none';
     const anchor = new THREE.Vector3(k.x, 2.15, -.1);
-    if (shown) { let pt = project(anchor); const s = back(ramp(t, k.a, k.a + .35));
+    if (shown) { let pt = project(anchor); pt.y = Math.max(pt.y, 300); const s = back(ramp(t, k.a, k.a + .35));
       if (t > k.claim) { const f = io(ramp(t, k.claim, k.claim + .4)), hp = project(headTop(k.by())); pt = { x: lerp(pt.x, hp.x, f), y: lerp(pt.y, hp.y, f) }; k.d.style.opacity = 1 - f; k.d.style.transform = 'translate(' + pt.x + 'px,' + pt.y + 'px) translate(-50%,-50%) scale(' + (1 - .5 * f) + ')'; }
       else { k.d.style.opacity = 1; k.d.style.transform = 'translate(' + pt.x + 'px,' + pt.y + 'px) translate(-50%,-50%) scale(' + s + ') rotate(' + (2 * Math.sin(t * 3 + k.x)) + 'deg)'; } }
     const po = win(t, k.claim + .35, k.claim + 1.3, .2); k.pop.style.display = po > 0 ? '' : 'none';
-    if (po > 0) { const hp = project(headTop(k.by())); k.pop.style.opacity = po; k.pop.style.transform = 'translate(' + hp.x + 'px,' + (hp.y - 30 - 60 * outE(ramp(t, k.claim + .35, k.claim + 1.3))) + 'px) translate(-50%,-100%) scale(' + back(ramp(t, k.claim + .35, k.claim + .65)) + ')'; }
+    if (po > 0) { const hp = project(headTop(k.by())); k.pop.style.opacity = po; k.pop.style.transform = 'translate(' + hp.x + 'px,' + Math.max(330, hp.y - 30 - 60 * outE(ramp(t, k.claim + .35, k.claim + 1.3))) + 'px) translate(-50%,-100%) scale(' + back(ramp(t, k.claim + .35, k.claim + .65)) + ')'; }
   }
   { const st = t < 3.95 ? '' : t < 4.6 ? 'PROCESSING…' : t < 7.3 ? 'DECLINED' : t < 7.75 ? 'PROCESSING…' : 'CARD ERROR'; const o = isNew || !st ? 0 : win(t, 3.95, 8.55, .15);
     posAlert.style.display = o > 0 ? '' : 'none'; if (o > 0) { posAlert.textContent = st; posAlert.style.background = st.startsWith('PROC') ? '#22305A' : '#D0142C'; const pt = project(new THREE.Vector3(1.55, 1.25, -2.15));
