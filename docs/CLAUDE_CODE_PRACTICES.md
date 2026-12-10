@@ -29,7 +29,7 @@ Third-party posts are practitioner reports, not verified claims. Rounds already 
 | A pass/fail check | `npm test` (node:test, fast-check properties), Playwright specs in `test/browser/`, mutation checks recorded in PROJECT_STATUS |
 | Test-first where it matters | Money, concurrency, ownership and venue boundaries get a failing test first (AGENTS.md) |
 | Agent sees the page | `.claude/skills/rounds-dev/scripts/screenshot.mjs`: 390 px and 1280 px, fails on overflow or page errors |
-| Design reference | Tokens in `public/styles.css`; rules in `docs/AESTHETICS_STRATEGY.md` (direction B, Last call) |
+| Design reference | Tokens in `public/styles.css`; rules in `docs/AESTHETICS_STRATEGY.md` (Neon night) |
 | Short always-loaded rules | `AGENTS.md`; the procedure lives in the skill and its `reference/checklists.md` |
 | Independent review | Fresh reviewer for money/auth diffs; Astra review of final implementations |
 | Deploy check | `.claude/skills/rounds-dev/scripts/wait-for-deploy.sh` compares live front-end hashes with HEAD, then read-only live checks |

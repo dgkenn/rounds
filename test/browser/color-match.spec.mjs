@@ -6,7 +6,7 @@ import { createApplication } from '../../src/server.mjs';
 import { orderColors } from '../../src/domain.mjs';
 
 // The colour a name promises on screen. A new server colour must be added here, and to the app, before this passes.
-const promised = { blue: 'rgb(110, 155, 255)', green: 'rgb(47, 211, 154)', lilac: 'rgb(183, 148, 255)', coral: 'rgb(255, 106, 77)', white: 'rgb(243, 236, 228)' };
+const promised = { blue: 'rgb(110, 155, 255)', green: 'rgb(47, 211, 154)', lilac: 'rgb(183, 148, 255)', coral: 'rgb(255, 106, 77)', white: 'rgb(238, 242, 255)' };
 
 let app, address, directory;
 test.beforeEach(async () => {

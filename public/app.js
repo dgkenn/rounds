@@ -364,7 +364,25 @@ function renderNotices() {
   $('#notices').innerHTML = notices.join('');
 }
 
+// A redraw replaces the screen's HTML, which would wipe what someone is typing (a staff list arriving
+// mid-typing cleared the email field). Keep typed values unless the markup itself now asks for a new
+// value, and drop them only after an action succeeds, so a successful form starts clean.
+let dropTypedFields = false;
+const typedFieldSelector = 'input[id]:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=file]):not([type=password]), textarea[id], select[id]';
+const markupValue = field => field.tagName === 'SELECT' ? ([...field.options].find(choice => choice.defaultSelected) ?? field.options[0])?.value ?? '' : field.defaultValue;
+function typedFields() {
+  if (dropTypedFields) { dropTypedFields = false; return []; }
+  return [...content.querySelectorAll(typedFieldSelector)].filter(field => field.value !== markupValue(field)).map(field => [field.id, field.value, markupValue(field)]);
+}
+function restoreTypedFields(fields) {
+  for (const [id, value, before] of fields) {
+    const field = document.getElementById(id);
+    if (field?.matches(typedFieldSelector) && content.contains(field) && markupValue(field) === before && field.value === before) field.value = value;
+  }
+}
+
 function render() {
+  const typed = typedFields();
   const focus = document.activeElement;
   const focusId = focus?.id;
   const focusAction = focus?.dataset.action;
@@ -389,6 +407,7 @@ function render() {
   if (state.accountPage && state.account) {
     $('#notices').innerHTML = '';
     content.innerHTML = accountPage();
+    restoreTypedFields(typed);
     return;
   }
   renderNotices();
@@ -397,6 +416,7 @@ function render() {
   else if (state.role === 'customer') content.innerHTML = customerWorkspace();
   else if (state.role === 'bartender') content.innerHTML = bartenderWorkspace();
   else content.innerHTML = managerWorkspace();
+  restoreTypedFields(typed);
   syncWakeLock();
   if (!dialog.open && focus && !focus.isConnected) {
     const replacement = focusId ? document.getElementById(focusId) : [...document.querySelectorAll('[data-action]')].find(element => element.dataset.action === focusAction && element.dataset.value === focusValue && !element.disabled);
@@ -1289,6 +1309,7 @@ async function perform(work, success) {
     const message = typeof success === 'function' ? success(result) : success;
     if (message?.text) toast(message.text, message.type);
     else if (message) toast(message);
+    dropTypedFields = true;
   } catch (error) {
     if (error.status === 0 || error.status >= 500) setConnection(false);
     if (error.status === 401) state.sessionExpired = true;
@@ -1533,10 +1554,10 @@ async function setupPayPicker(totalCents, sendWithToken) {
     const Square = await loadSquare();
     const payments = Square.payments(state.payOptions.applicationId, state.payOptions.locationId);
     const card = await payments.card({ style: {
-      '.input-container': { borderColor: '#54493F', borderRadius: '6px' }, '.input-container.is-focus': { borderColor: '#E8A33D' },
+      '.input-container': { borderColor: '#34457A', borderRadius: '6px' }, '.input-container.is-focus': { borderColor: '#5CE1E6' },
       // Square draws its field on white, so the typed text is dark ink.
-      '.message-text': { color: '#B9AEA4' }, '.message-icon': { color: '#B9AEA4' }, input: { color: '#1D1815', fontSize: '16px' },
-      'input::placeholder': { color: '#8A7F76' } } });
+      '.message-text': { color: '#A3AECB' }, '.message-icon': { color: '#A3AECB' }, input: { color: '#0E1630', fontSize: '16px' },
+      'input::placeholder': { color: '#6B7494' } } });
     if (!$('#checkout-form')) return card.destroy?.();
     $('#card-container').innerHTML = '';
     await card.attach('#card-container');
@@ -2212,6 +2233,7 @@ document.addEventListener('change', event => {
     if (event.target.value.trim() !== '' && Number.isInteger(percent) && percent >= 0 && percent <= 100) mutateBasket(basket => ({ ...basket, tipBps: percent * 100 }));
     else {
       if (event.target.value.trim() !== '') toast('Enter a whole tip percentage from 0 to 100.', 'warning');
+      event.target.value = event.target.defaultValue; // show the tip that is applied, not the rejected entry
       render();
     }
   }

@@ -2,6 +2,17 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Neon night redesign (2026-12-10)
+
+People said the old logo and colours (bold white "Rounds" next to a filled amber mug, on near-black) looked like Pornhub's logo. The look is now **Neon night**: a midnight-navy app with a cyan accent, and a neon-sign logo. The logo is a glowing cyan lowercase "rounds" with an animated beer mug placed *before* the word. The mug has golden lager and a white head; it spins, sloshes and spills foam. The sign flickers on at load and the "n" buzzes now and then. All of it is off under reduced motion. Details are in [AESTHETICS_STRATEGY.md](AESTHETICS_STRATEGY.md). The home-screen icon, theme colour, Square card field colours and the service-worker cache (`rounds-shell-v14`) were updated to match.
+
+Bug found and fixed while testing: on Staff & bar QR, the staff list arrived after the screen opened and redrew it, wiping an email the owner had started typing. This is what made `accounts.spec` "added by the owner by email" flaky: it failed 1 in 8 runs on the old code. Redraws now keep typed form values, and clear them only after the action succeeds. A rejected "Other" tip still snaps back to the applied tip. A new browser test holds the staff list back while typing. It fails on the old code and passes now.
+
+| Command | Result |
+| --- | --- |
+| `npm test` | 186 tests: 186 pass, 0 fail |
+| browser suite | 55 tests: 55 pass (the new staff-typing test included; `accounts.spec` also passed 6× repeated) |
+
 ## Latest re-run (2026-12-09, Linux cloud container, Node 24.23.0)
 
 | Command | Result |

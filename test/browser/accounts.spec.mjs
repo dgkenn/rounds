@@ -167,6 +167,30 @@ test('a staff member who made their own account is added by the owner by email',
   await expect(kim.getByRole('button', { name: 'Manager', exact: true })).toBeVisible();
 });
 
+test('a staff list that arrives while the owner is typing does not wipe the email field', async ({ browser }) => {
+  const ownerPage = await (await browser.newContext({ viewport: { width: 1366, height: 900 } })).newPage();
+  await ownerPage.goto(`${address}/?venue=small-victories`);
+  await ownerPage.getByLabel('Email or username').fill(owner.username);
+  await ownerPage.getByLabel('Password').fill(owner.password);
+  await ownerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Manager', exact: true }).click();
+  // Hold the staff list back so the owner types before it lands and redraws the screen.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await ownerPage.route('**/api/staff', async route => { await held; await route.continue(); });
+  const listed = ownerPage.waitForResponse('**/api/staff');
+  await ownerPage.getByRole('button', { name: 'Staff & bar QR' }).click();
+  await ownerPage.getByLabel('Their Rounds email').fill('typed-early@example.com');
+  release();
+  await listed;
+  await expect(ownerPage.getByRole('heading', { name: 'Team' })).toBeVisible();
+  await expect(ownerPage.getByLabel('Their Rounds email')).toHaveValue('typed-early@example.com');
+  // After a failed add the email stays for fixing; after a successful one the form would start clean.
+  await ownerPage.getByRole('button', { name: 'Add to staff' }).click();
+  await expect(ownerPage.getByText('No Rounds account uses that email', { exact: false })).toBeVisible();
+  await expect(ownerPage.getByLabel('Their Rounds email')).toHaveValue('typed-early@example.com');
+});
+
 test('a guest edits settings: the default tip starts the next round, the bar is remembered, and checkout shows how to pay', async ({ browser }) => {
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
