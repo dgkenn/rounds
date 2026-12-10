@@ -25,8 +25,10 @@ try {
   await guest.getByRole('button', { name: 'Open a tab', exact: true }).click();
   await guest.getByLabel('First name').fill('Live');
   await guest.getByLabel('Last name').fill(last);
+  await guest.getByLabel(/Save this card for this tab/).check();
   await guest.getByRole('button', { name: 'Open tab', exact: true }).click();
   await expect(guest.getByText('Your tab is open', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(guest.getByText(/ending 4242 is saved for this tab/)).toBeVisible({ timeout: 20_000 });
   await expect(guest.locator('#tab-qr img')).toBeVisible();
   await shot(guest, '2-guest-tab-open'); step('guest opened a tab with a QR');
 
