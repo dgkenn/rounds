@@ -71,6 +71,8 @@ canvas{position:absolute;left:0;top:0}
 .pick .scan .line{position:absolute;left:0;right:0;height:5px;background:#FFB547;box-shadow:0 0 16px #FFA826}
 .pick .tag2{position:absolute;left:14px;right:14px;bottom:18px;padding:8px 0;border-radius:12px;background:#05301E;color:#86E39B;font-size:17px;font-weight:600}
 .pick .t3{font-size:200px;line-height:1;font-weight:600}.pick .t4{font-size:36px;font-weight:600}
+.btag{position:absolute;left:0;top:0;padding:8px 16px;border-radius:999px;font-size:26px;font-weight:600;white-space:nowrap;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.check.small{width:62px;height:62px;margin:-31px 0 0 -31px;font-size:38px}
 #stress{position:absolute;left:0;top:0;width:180px;height:130px;margin:-120px 0 0 -90px;transform-origin:50% 100%}
 .alert{position:absolute;left:0;top:0;padding:12px 24px;border-radius:14px;background:#D0142C;color:#fff;font-size:34px;font-weight:600;letter-spacing:.04em;box-shadow:0 0 30px rgba(255,40,60,.7);white-space:nowrap}
 #mid{position:absolute;inset:0;display:grid;place-items:center;font-size:92px;font-weight:600;letter-spacing:-.025em}
@@ -198,12 +200,22 @@ const qrBack = box(.16, .205, .012, std('#22305A')); qrBack.position.set(0, .11,
 const scanMat = new THREE.MeshBasicMaterial({ color: '#7FF6FA', transparent: true, opacity: 0 }); scanMat.toneMapped = false;
 const scanLine = new THREE.Mesh(new THREE.PlaneGeometry(.17, .008), scanMat); scanLine.position.z = .004; qrStand.add(scanLine);
 
+// Under-bar cooler, bartender side.
+const cooler = box(5.4, .7, .3, std('#1B2650', { roughness: .5 })); cooler.position.set(0, .35, -.5); scene.add(cooler);
+const coolGlass = new THREE.Mesh(new THREE.PlaneGeometry(5.3, .26), new THREE.MeshStandardMaterial({ color: '#9FEFF2', emissive: '#5CE1E6', emissiveIntensity: .25, transparent: true, opacity: .35, roughness: .1 }));
+coolGlass.rotation.x = -Math.PI / 2; coolGlass.position.set(0, .705, -.5); scene.add(coolGlass);
+const CAN_COLS = ['#F2B23A', '#3B6FE0', '#D0342C', '#3FAE6A', '#C9D1EA'];
+function makeCan(c) { const g = new THREE.Group(); const body = new THREE.Mesh(new THREE.CylinderGeometry(.033, .033, .122, 20), std(c, { roughness: .3, metalness: .6 }));
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(.031, .033, .008, 20), std('#D8DEEA', { roughness: .2, metalness: .9 })); lid.position.y = .065; body.castShadow = true; g.add(body, lid); scene.add(g); return g; }
+for (let x = -2.55; x < 2.6; x += .09) { const c = makeCan(CAN_COLS[Math.abs(Math.round(x * 11)) % 5]); c.position.set(x, .62, -.5 + ((Math.round(x * 11) % 2) ? .07 : -.07)); }
+
 // ---------- lights ----------
 const hemi = new THREE.HemisphereLight('#8090C8', '#0B1026', .55); scene.add(hemi);
 const key = new THREE.SpotLight('#FFD2A0', 60, 18, .7, .6, 1.6); key.position.set(.5, 6, 3.2); key.target.position.set(0, .8, -.3); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); key.shadow.bias = -.0004; scene.add(key, key.target);
 const rim = new THREE.PointLight('#FF9A3D', 6, 7, 1.8); rim.position.set(0, 2.4, -2.2); scene.add(rim);
 const red = new THREE.PointLight('#FF3030', 0, 9, 1.6); red.position.set(0, 3, 1.5); scene.add(red);
 const fill = new THREE.PointLight('#5CE1E6', 0, 10, 1.6); fill.position.set(-2, 3, 3); scene.add(fill);
+const coolLight = new THREE.PointLight('#8FF3FF', 0, 2.2, 1.5); scene.add(coolLight);
 
 // ---------- faceless figures ----------
 function capsule(r, len, mat) { const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 6, 14), mat); m.castShadow = true; return m; }
@@ -245,7 +257,8 @@ function apply(f, p) {
   f.rHip.rotation.set(-(p.rh + 1.3 * c), 0, -.03); f.rKnee.rotation.set(p.rk + 2.2 * c, 0, 0);
 }
 // Pose building blocks.
-const breathe = (p, t, k = 0) => { p.lean += .02 * Math.sin(t * 1.7 + k); p.hy += .08 * Math.sin(t * .6 + k * 2); return p; };
+let TR = 0, BEER = null, AFTER_BEER = false, DIP = 0;  // real time, local time in the rush beat
+const breathe = (p, _t, k = 0) => { p.lean += .02 * Math.sin(TR * 1.7 + k); p.hy += .08 * Math.sin(TR * .6 + k * 2); return p; };
 function walk(p, t, amt = 1, speed = 9) { const s = Math.sin(t * speed), c = Math.cos(t * speed);
   p.lh += .5 * s * amt; p.rh -= .5 * s * amt; p.lk += (.15 + .55 * Math.max(0, -c)) * amt; p.rk += (.15 + .55 * Math.max(0, c)) * amt;
   p.la += -.4 * s * amt; p.ra += .4 * s * amt; p.le += .3 * amt; p.re += .3 * amt; p.bob += .025 * Math.abs(c) * amt; p.lean += .06 * amt; return p; }
@@ -359,6 +372,34 @@ function newTable(i, t) {
   return p;
 }
 
+// ---------- the rush: scan down the line, cans from the cooler ----------
+const BEER_LEN = 9.4, LX = [-2.2, -1.35, -.5, .35, 1.2], STEP = 1.3, B0 = 1.3;
+const LINE = [['Pink', 2, '#FF6FAE'], ['Blue', 3, '#5C9DFF'], ['Purple', 4, '#9A8CFF'], ['Yellow', 5, '#F2E35A'], ['Orange', 6, '#FF9A3D']];
+const scannedAt = i => B0 + i * STEP + .25, servedAt = i => B0 + i * STEP + .95, takenAt = i => servedAt(i) + .45;
+function beerA(b) {
+  const p = P0(); p.z = -.8; breathe(p, 0, 1);
+  const k = [[0, LX[0] - .7], [B0 - .05, LX[0]]];
+  for (let i = 1; i < 5; i++) k.push([B0 + i * STEP - .34, LX[i - 1]], [B0 + i * STEP - .02, LX[i]]);
+  p.x = keys(b, k);
+  let moving = b > .3 && b < B0 - .05; for (let i = 1; i < 5; i++) if (b > B0 + i * STEP - .34 && b < B0 + i * STEP - .02) moving = true;
+  if (moving) walk(p, b, 1, 13);
+  const i = clamp(Math.floor((b - B0 + .34) / STEP), 0, 4), l = b - B0 - i * STEP;
+  if (b > B0 - .1) {
+    const sc = win(l, -.02, .36, .08); p.ra = lerp(p.ra, 1.5, sc); p.re = lerp(p.re, .45, sc); p.lean += .08 * sc;   // scan the phone
+    const c = win(l, .36, .78, .1); p.crouch = .8 * c; p.ra = lerp(p.ra, .3, c); p.re = lerp(p.re, .1, c);            // into the cooler
+    reach(p, win(l, .78, 1.0, .08));                                                                                   // can on the bar
+  }
+  return p;
+}
+function beerGuest(i, b) {
+  const p = P0(); p.x = LX[i]; p.z = .84; p.ry = Math.PI; breathe(p, 0, i * 1.7);
+  const sc = scannedAt(i), tk = takenAt(i);
+  const down = io(ramp(b, sc + .15, sc + .45)); p.ra = lerp(1.6, .5, down); p.re = lerp(.35, 1.3, down);   // phone up until scanned
+  const k = outE(ramp(b, tk, tk + .3)); p.la = lerp(p.la, 1.0, k); p.le = lerp(p.le, 1.2, k);
+  const ch = io(ramp(b, tk + .45, tk + .8)); p.la = lerp(p.la, 2.35, ch); p.le = lerp(p.le, .75, ch);
+  return p;
+}
+
 // ---------- props ----------
 const cardCols = ['#E7C55A', '#3B6FE0', '#1A1A1A', '#C0C6D8', '#B83A5A'];
 function makeCard(c) { const m = box(.056, .088, .006, std(c, { roughness: .3, metalness: .4 })); scene.add(m); return m; }
@@ -379,6 +420,9 @@ const gPhone = makePhone(scr.cam), aPhone = makePhone(scr.bar), shaker = new THR
 shaker.castShadow = true; scene.add(shaker);
 const shaker2 = shaker.clone(); scene.add(shaker2);
 const tablePhones = tablePeople.map(() => makePhone(scr.menu));
+const lineTex = LINE.map(([name, n, c]) => canvasTex(128, 256, (g, w, h) => { g.fillStyle = c; g.fillRect(0, 0, w, h); g.fillStyle = '#0B1026'; g.textAlign = 'center'; g.font = font(22); g.fillText(name, 64, 62); g.font = font(120); g.fillText(String(n), 64, 170); }));
+const linePhones = lineTex.map(t => makePhone(t));
+const cans = LINE.map((_, i) => { const c = makeCan(CAN_COLS[i]); c.scale.setScalar(1.45); return c; });
 const glasses = [makeGlass('#E9F59A'), makeGlass('#5A3A22')];
 const tableGlasses = tablePeople.map((_, i) => makeGlass(['#F2B23A', '#86E39B', '#FF6FAE', '#F2B23A', '#E9F59A'][i]));
 const tmp = new THREE.Vector3(), q = new THREE.Quaternion();
@@ -396,7 +440,7 @@ const bubbles = [
   [2.2, 4.0, () => crowd[7], 'Hello?!', '', 3], [4.0, 5.6, () => tender, 'Come on…', 'staff', 0], [4.4, 6.0, () => crowd[6], 'This is taking forever.', '', -2],
   [6.05, 7.4, () => crowd[2], 'Is that my card?!', '', 2], [6.4, 7.7, () => crowd[9], 'Forget it.', '', -2], [7.3, 8.6, () => crowd[5], 'We’re leaving.', '', 2],
   [8.2, 9.4, () => crowd[3], 'Not worth it.', '', -2], [8.9, 9.95, () => tender, 'Whose card is this?!', 'staff', 0],
-  [NEW + 8.05, NEW + 9.3, () => tender, 'Here you go, Maya!', 'calm', 0],
+  [NEW + 8.05, NEW + 9.15, () => tender, 'Here you go, Maya!', 'calm', 0],
 ].map(([a, b, who, text, cls, rot]) => ({ a, b, who, rot, d: el('bub ' + cls, text) }));
 const stress = el('', '<svg id="stress" viewBox="0 0 180 130"><g stroke="#FF5A5A" stroke-width="7" stroke-linecap="round" fill="none"><path d="M30 70 L14 52"/><path d="M90 40 L90 14"/><path d="M150 70 L166 52"/></g><path id="drop1" d="M40 92 q8 14 0 22 q-8 -8 0 -22z" fill="#8FD8FF"/><path id="drop2" d="M142 88 q8 14 0 22 q-8 -8 0 -22z" fill="#8FD8FF"/></svg>');
 const orderBubble = el('order', '<div class="h">MAYA · SMALL VICTORIES</div><div class="r"><span>Margarita</span><span>$14.00</span></div><div class="r"><span>Espresso Martini</span><span>$16.00</span></div><div class="tip"><span>Tip 25%</span><span>$7.50</span></div><div class="go">Order sent ✓</div>');
@@ -422,6 +466,11 @@ const caps = [
 const qrURL = (() => { const c = document.createElement('canvas'); c.width = c.height = 220; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 220, 220); qrDraw(g, 10, 10, 200); return c.toDataURL(); })();
 const insetScan = el('inset', '<div class="sc vf"><div class="lbl">Scan the QR on the bar</div><div class="qr"><img src="' + qrURL + '"><span class="br tl"></span><span class="br tr"></span><span class="br bl"></span><span class="br br2"></span><div class="line"></div></div><div class="ok">✓</div><div class="lbl2">Small Victories · Menu</div></div>');
 const insetPick = el('inset', '<div class="sc pick"><div class="t1">Show this at the bar</div><div class="t2">Green</div><div class="t3">1</div><div class="t4">Anchor</div><div class="scan"><span class="br tl"></span><span class="br tr"></span><span class="br bl"></span><span class="br br2"></span><div class="line"></div></div><div class="tag2">Scanned by Bartender A ✓</div></div>');
+const beerTags = LINE.map(([name, n, c]) => { const d = el('btag', ''); return { d, name, n, c }; });
+const beerChecks = LINE.map(() => el('check small', '✓'));
+const beerCaps = [[.2, 4.6, 'A rush at the bar? Scan down the line.'], [4.6, BEER_LEN - .35, 'Grab from the cooler. Served in seconds.']].map(([a, b, h]) => {
+  const d = document.createElement('div'); d.className = 'cap'; d.innerHTML = '<h1>' + h.split(' ').map(w => '<span class="w">' + w + '</span>').join('') + '</h1>'; $('caps').appendChild(d); return { a, b, d }; });
+
 // ---------- camera ----------
 const shots = [ // t, position, target
   [0, [.5, 4.4, 8.2], [0, .85, -.2]], [3.5, [.4, 4.1, 7.4], [.1, .9, -.3]], [4.1, [4.5, 2.6, 1.0], [1.3, 1.05, -1.65]], [7.1, [4.35, 2.5, .9], [1.25, 1.0, -1.6]],
@@ -444,7 +493,7 @@ const fmt = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(
 const C3 = new THREE.Color();
 
 window.ready = async () => { await document.fonts.ready; signAnims = document.getAnimations().filter(a => a.effect?.target?.closest?.('#sign')); signAnims.forEach(a => a.pause()); for (const t of Object.values(scr)) t.needsUpdate = true; return signAnims.length; };
-window.render = t => {
+function renderStory(t) {
   const isNew = t >= NEW - .35, u = t - NEW;
   // Lighting mood.
   const m = isNew ? 1 : 0, stressK = isNew ? 0 : clamp(t / 9);
@@ -458,6 +507,8 @@ window.render = t => {
   apply(tender, isNew ? newA(t) : oldTender(t)); apply(tender2, newB(t)); apply(guest, newGuest(t)); apply(friend, newFriend(t));
   // New-way table guests reuse crowd figures 0-4 when the old crowd is gone.
   if (isNew) tablePeople.forEach((_, i) => apply(crowd[i], newTable(i, t)));
+  if (BEER !== null) { apply(tender, beerA(BEER)); apply(guest, null); apply(friend, null); LINE.forEach((_, i) => apply(crowd[5 + i], beerGuest(i, BEER))); tablePeople.forEach((_, i) => apply(crowd[i], null));
+    const pb = P0(); pb.x = 2.6; pb.z = -.75; breathe(pb, 0, 4); apply(tender2, pb); }
   scene.updateMatrixWorld(true);
   // Props, old way.
   heldCards.forEach(c => { const leave = leaves[c.i]; if (isNew) { c.mesh.visible = false; return; } holdIn(c.mesh, c.side === 'r' ? c.fig.rHand : c.fig.lHand, .06); });
@@ -496,7 +547,23 @@ window.render = t => {
     tablePeople.forEach((_, i) => { holdIn(tableGlasses[i], crowd[i].lHand, .05, { x: Math.PI }); holdIn(tablePhones[i], crowd[i].rHand, .06); vis(tablePhones[i], u > 9.15 + i * .25 && u < 10.7); tablePhones[i].userData.mat.map = u > 9.5 + i * .3 ? scr.sent : scr.menu; });
   } else { [gPhone, aPhone, shaker, shaker2, ...glasses, ...tableGlasses, ...tablePhones].forEach(o => o.visible = false); scanMat.opacity = 0; qrMat.emissiveIntensity = 0; }
   qrStand.visible = isNew;
+  // Props, the rush.
+  LINE.forEach((_, i) => {
+    const ph = linePhones[i], can = cans[i];
+    if (BEER === null) { ph.visible = can.visible = false; return; }
+    holdIn(ph, crowd[5 + i].rHand, .06, { y: Math.PI }); ph.visible = BEER < scannedAt(i) + .4;
+    const b = BEER, start = B0 + i * STEP + .55;
+    if (b < start) can.visible = false;
+    else if (b < servedAt(i)) holdIn(can, tender.rHand, .045);
+    else if (b < takenAt(i)) { can.visible = true; can.position.set(LX[i] - .02, 1.1 + .089, .1); can.rotation.set(0, 0, 0); }
+    else holdIn(can, crowd[5 + i].lHand, .045, { x: Math.PI });
+  });
+  if (BEER !== null) { [gPhone, shaker, shaker2, ...glasses, ...tableGlasses, ...tablePhones].forEach(o => o.visible = false);
+    const i = clamp(Math.floor((BEER - B0 + .34) / STEP), 0, 4), l = BEER - B0 - i * STEP; holdIn(aPhone, tender.rHand, .06); aPhone.visible = BEER > B0 - .1 && l > -.05 && l < .4;
+    const open = BEER > B0 - .1 ? win(l, .4, .85, .12) : 0; coolLight.position.set(LX[i], .95, -.45); coolLight.intensity = 4.5 * open; coolGlass.material.emissiveIntensity = .25 + 1.2 * open; }
+  else { coolLight.intensity = 0; coolGlass.material.emissiveIntensity = .25; }
   cam(t);
+  if (BEER !== null) { const cx = lerp(LX[0] - .25, LX[4] + .1, io(ramp(BEER, .3, BEER_LEN - .7))); camera.position.set(cx + .25, 4.6, 3.1); camera.lookAt(cx, 1.05, -.95); }
   composer.render();
 
   // ---------- overlays ----------
@@ -522,9 +589,10 @@ window.render = t => {
     const gone = Object.values(leaves).filter(L => t > L.t + .2).length;
     B.querySelector('.l').textContent = 'WALKED OUT'; B.querySelector('.v').textContent = gone ? gone + ' guest' + (gone > 1 ? 's' : '') : '0'; B.querySelector('.v').style.color = gone ? '#FF5A5A' : '#8C97B8';
   } else {
-    const claimed = tickets.filter(k => t > k.claim + .5).length, re = again.filter(a => t > a.t + .2).length;
+    const served = BEER !== null ? LINE.filter((_, i) => BEER > servedAt(i) + .2).length : AFTER_BEER ? LINE.length : 0;
+    const claimed = tickets.filter(k => t > k.claim + .5).length + served, re = again.filter(a => t > a.t + .2).length;
     A.querySelector('.l').textContent = 'ROUNDS SOLD'; A.querySelector('.v').textContent = String(18 + claimed + re); A.querySelector('.v').style.color = '#5CE1E6';
-    const tips = [7.5, 6.2, 4.0].reduce((s, v, i) => s + (t > tickets[i].claim + .5 ? v : 0), 41.3);
+    const tips = [7.5, 6.2, 4.0].reduce((s, v, i) => s + (t > tickets[i].claim + .5 ? v : 0), 41.3) + 2 * served;
     B.querySelector('.l').textContent = 'BARTENDER TIPS'; B.querySelector('.v').textContent = '$' + tips.toFixed(2); B.querySelector('.v').style.color = '#FFB547';
   }
   // Order bubble from the guest's phone, then it flies to the bar as a ticket.
@@ -574,10 +642,48 @@ window.render = t => {
   for (const a of signAnims) a.currentTime = clamp(t - END, 0, 3.9) * 1000;
   const tg = outE(ramp(t, END + 1.6, END + 2.3)); $('tag').style.opacity = tg; $('tag').style.transform = 'translateY(' + 20 * (1 - tg) + 'px)';
   const ur = outE(ramp(t, END + 2.4, END + 3.0)); $('url').style.opacity = ur; $('url').style.transform = 'scale(' + (.92 + .08 * ur) + ')';
-  $('black').style.opacity = Math.max(1 - outE(ramp(t, 0, .5)), io(ramp(t, TOTAL - .6, TOTAL)));
+  $('black').style.opacity = Math.max(1 - outE(ramp(t, 0, .5)), io(ramp(t, TOTAL - .6, TOTAL)), DIP);
+  // The rush overlays.
+  const rush = [...bubbles.map(b => b.d), orderBubble, ...tickets.flatMap(k => [k.d, k.pop]), ...checks.map(c => c.d), ...again.map(a => a.d), insetScan, insetPick, ...caps.map(c => c.d)];
+  if (BEER !== null) rush.forEach(d => d.style.display = 'none');
+  beerTags.forEach((g, i) => {
+    if (BEER === null) { g.d.style.display = 'none'; return; } g.d.style.display = '';
+    const b = BEER, st = b < scannedAt(i) ? 0 : b < servedAt(i) ? 1 : 2;
+    g.d.textContent = st === 0 ? g.name + ' ' + g.n : st === 1 ? 'Scanned ✓' : 'Served ✓';
+    g.d.style.background = st === 0 ? g.c : st === 1 ? '#F4F6FF' : '#5CE1E6'; g.d.style.color = '#0B1026';
+    const pt = project(headTop(crowd[5 + i])); g.d.style.opacity = outE(ramp(b, .2 + i * .08, .5 + i * .08));
+    g.d.style.transform = 'translate(' + pt.x + 'px,' + Math.max(pt.y - 14, 300) + 'px) translate(-50%,-100%) scale(' + (st ? back(ramp(b, st === 1 ? scannedAt(i) : servedAt(i), (st === 1 ? scannedAt(i) : servedAt(i)) + .3)) : 1) + ')';
+  });
+  beerChecks.forEach((d, i) => { const o = BEER === null ? 0 : win(BEER, scannedAt(i), scannedAt(i) + .6, .1); d.style.display = o > 0 ? '' : 'none';
+    if (o > 0) { const pt = project(handPos(crowd[5 + i].rHand, .1)); d.style.opacity = o; d.style.transform = 'translate(' + pt.x + 'px,' + (pt.y - 50) + 'px) scale(' + back(ramp(BEER, scannedAt(i), scannedAt(i) + .25)) + ')'; } });
+  for (const c of beerCaps) {
+    const vis = BEER !== null && BEER >= c.a && BEER <= c.b + .25; c.d.style.display = vis ? '' : 'none'; if (!vis) continue;
+    const leave = io((BEER - c.b) / .22); c.d.style.opacity = 1 - leave;
+    c.d.querySelectorAll('.w').forEach((w, k) => { const p = 1 - Math.pow(1 - clamp((BEER - c.a - .28 - k * .07) / .6), 5); w.style.opacity = p; w.style.transform = 'translateY(' + 40 * (1 - p) + 'px)'; });
+  }
   return true;
+}
+
+// Real time to story time: the new way plays a little slower, holds on each beat, and cuts away to the rush.
+const RATE = .8, EVENTS = [[3.2, 'hold', 1.1], [4.25, 'hold', .8], [6.4, 'hold', .9], [8.2, 'hold', 1.0], [9.2, 'beer', BEER_LEN], [10.45, 'hold', 1.3]];
+const segs = []; let BEER_R0 = 0;
+{ let r = NEW, s = NEW; segs.push({ r0: 0, r1: NEW, s0: 0, s1: NEW });
+  for (const [u, kind, d] of EVENTS) { const se = NEW + u; segs.push({ r0: r, r1: r + (se - s) / RATE, s0: s, s1: se }); r += (se - s) / RATE; s = se;
+    if (kind === 'hold') { segs.push({ r0: r, r1: r + d, s0: s, s1: s + .05 * d }); r += d; s += .05 * d; } else { BEER_R0 = r; segs.push({ r0: r, r1: r + d, s0: s, s1: s, beer: true }); r += d; } }
+  segs.push({ r0: r, r1: r + (END - s) / RATE, s0: s, s1: END }); r += (END - s) / RATE; s = END;
+  segs.push({ r0: r, r1: r + 3.3, s0: s, s1: s + 3.3 }); r += 3.3; s += 3.3;
+  segs.push({ r0: r, r1: r + 1.6, s0: s, s1: s + .08 }); r += 1.6; s += .08;
+  segs.push({ r0: r, r1: r + (TOTAL - s), s0: s, s1: TOTAL }); r += TOTAL - s; }
+const REAL_TOTAL = segs[segs.length - 1].r1;
+window.render = tr => {
+  let g = segs[segs.length - 1]; for (const x of segs) if (tr < x.r1) { g = x; break; }
+  const t = lerp(g.s0, g.s1, clamp((tr - g.r0) / (g.r1 - g.r0)));
+  TR = tr; BEER = g.beer ? tr - g.r0 : null; AFTER_BEER = tr >= BEER_R0 + BEER_LEN;
+  const edge = e => tr < e ? ramp(tr, e - .25, e) : 1 - ramp(tr, e, e + .3);
+  DIP = Math.max(0, edge(BEER_R0), edge(BEER_R0 + BEER_LEN));
+  return renderStory(t);
 };
-window.TOTAL = TOTAL;
+window.TOTAL = REAL_TOTAL;
 </script></body></html>`;
 await writeFile(join(dir, 'scenes.html'), page);
 
