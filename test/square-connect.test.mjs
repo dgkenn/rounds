@@ -214,7 +214,8 @@ test('revocation over a signed webhook, on the public host', async (t) => {
   const { hashPassword } = await import('../src/accounts.mjs');
   const owner = { username: 'owner-test', passwordHash: await hashPassword('correct horse 42') };
   const dataDir = mkdtempSync(join(tmpdir(), 'rounds-connect-revoke-'));
-  const app = await createApplication({ dataDir, workerInterval: 0, owner, publicHost: 'rounds.example', square: platform(square, { redirectUrl: undefined }) });
+  const opsToken = 'ops-'.padEnd(40, 'x');
+  const app = await createApplication({ dataDir, workerInterval: 0, owner, opsToken, alertLog: () => {}, publicHost: 'rounds.example', square: platform(square, { redirectUrl: undefined }) });
   const url = await app.listen(0);
   t.after(async () => { await app.close(); rmSync(dataDir, { recursive: true, force: true }); });
   const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
@@ -233,6 +234,10 @@ test('revocation over a signed webhook, on the public host', async (t) => {
   assert.deepEqual((await (await send(forged)).json()).data, { revoked: 1 });
   assert.equal(connections.ready('small-victories'), false);
   assert.equal(connections.account('small-victories'), null);
+  // The operator's uptime monitor sees it.
+  const ops = await (await fetch(`${url}/api/ops/status`, { headers: { Authorization: `Bearer ${opsToken}` } })).json();
+  const row = (ops.data?.checks ?? ops.checks ?? []).find((check) => check.name === 'square_connection');
+  assert.equal(row?.state, 'fail', JSON.stringify(ops));
 });
 
 test('connection state: expires, is single use, belongs to the manager who started it; tokens cannot move between venues', async (t) => {

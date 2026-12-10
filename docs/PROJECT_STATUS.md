@@ -38,6 +38,8 @@ The user registered the sandbox webhook subscription and the Apple Pay sandbox d
 
 ## Monitoring and alerts (2026-12-10, plan item 6)
 
+- **Square connections (added at merge).** A `square_connection` check fails for a bar whose Square connection was revoked or hasn't renewed for over 8 days (tokens stop at 30). Test: the revocation test in `test/square-connect.test.mjs` reads `/api/ops/status`; removing the check turns it red.
+
 - **What.** An operator hears about money trouble without watching the dashboard.
   - `GET /api/ops/status` for an uptime monitor, only with `ROUNDS_OPS_TOKEN` (32+ characters; else 404). Needs `Authorization: Bearer <token>`, compared in constant time (403 otherwise). 200 while no check fails, 503 when one does. Check names, states, counts and ages only.
   - `src/alerts.mjs`: checks once a minute after the worker's pass, plus a watchdog. It covers payments unknown for over 10 minutes or pending for over 30, stuck tab holds, captures declined in the last 24 hours, blocked or slow POS sync, close-out discrepancies and failed Toast reads, chargebacks (new or changed), reconciliation errors (the dashboard's own report, via `RoundsService.opsSnapshot()`) and a stalled worker.

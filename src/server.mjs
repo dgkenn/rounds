@@ -215,7 +215,16 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   // The worker's last completed pass, for the stalled-worker check. A pass that throws does not count.
   const worker = { startedAt: clock(), lastTickAt: null };
   // Alerts watch the real service only; the demo world is simulated and wiped at every start.
-  const alerts = createAlerts({ service, webhookUrl: alertWebhookUrl, fetchImpl: alertFetch, clock, worker: () => worker, extraChecks,
+  // A bar whose Square connection was revoked or stopped renewing can't take card payments: tell the operator.
+  const squareCheck = Object.assign(() => {
+    const problems = connections?.problems() ?? [];
+    if (!problems.length) return [{ key: 'square_connection', name: 'square_connection', state: 'ok', count: 0, text: 'Square connections are fine.' }];
+    return problems.map((row) => ({ key: `square_connection:${row.venueId}`, name: 'square_connection', venueId: row.venueId, state: 'fail', count: 1,
+      text: row.state === 'revoked' ? 'The bar disconnected Rounds in Square. Card payments are off until a manager connects Square again.'
+        : `Square sign-in for this bar hasn't renewed for ${row.daysSinceRefresh} days. It stops working at 30; a manager should reconnect Square.` }));
+  }, { checkName: 'square_connection' });
+  const alerts = createAlerts({ service, webhookUrl: alertWebhookUrl, fetchImpl: alertFetch, clock, worker: () => worker,
+    extraChecks: connections ? [squareCheck, ...extraChecks] : extraChecks,
     isManager: (venueId, id) => (identity ? identity.canAct(id, 'manager', venueId) : true), ...(alertLog && { log: alertLog }) });
   const runAlerts = () => alerts.run().catch((error) => console.error('Alert loop failed', { error: error?.message }));
   const tick = () => {
