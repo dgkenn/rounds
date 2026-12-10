@@ -9,3 +9,23 @@ Makes the branded walkthrough of one round (guest orders, bartender claims and h
    - MP4: `libx264 -crf 20` at 30 fps (about 1.3 MB).
 
 `<work-dir>` also needs `instrument-sans-latin-400-normal.woff2` and `-600-` copied from `public/fonts/`. The scripts expect Chromium at `/opt/pw-browsers/chromium`.
+
+## Version 3: the 1080p film (current)
+
+Smoother and slower than the GIF above, rendered one exact frame at a time at 30 fps.
+
+1. `node scripts/demo-video/record2.mjs <work-dir> <logo-dir>` drives the same two phones and writes `<work-dir>/edit.json` plus screenshots in `<work-dir>/rec/`. The edit list is a timeline. It holds:
+   - screen changes, each with a crossfade length;
+   - in-phone scrolls captured frame by frame;
+   - typing, one character at a time;
+   - every tap position;
+   - camera moves and push-ins;
+   - headlines, and the progress steps.
+2. `node scripts/demo-video/compose3.mjs <work-dir> <logo-dir> [workers]` renders 1920x1080 JPEG frames to `<work-dir>/out3/`. It runs about 100 s on 4 workers, for about 2,450 frames. To preview a few frames only, set `FRAMES=0,300,900`. The film has:
+   - phone mockups that glide between shots;
+   - a finger that travels, presses and ripples;
+   - word-by-word headlines and a role-coloured glow;
+   - the neon sign's intro and outro.
+3. Encode:
+   - MP4: `ffmpeg -framerate 30 -i out3/%05d.jpg -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart rounds-demo.mp4` (about 15 MB, 82 s).
+   - GIF: `fps=15,scale=800:450`, `palettegen=max_colors=200:stats_mode=diff`, then `paletteuse=dither=none:diff_mode=rectangle` (about 22 MB, under Gmail's 25 MB limit).
