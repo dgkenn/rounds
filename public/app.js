@@ -210,7 +210,7 @@ async function selfChecks() {
     if (last === stamp && Date.now() - Number(at) < 6 * 3600_000) return problems;
     localStorage.setItem('rounds:visit', `${stamp}#${Date.now()}`);
   } catch { /* Storage off: one visit per page load. */ }
-  reportError('visit', problems.length ? `opened; ${problems.length} check${problems.length === 1 ? '' : 's'} failed` : 'opened; checks ok', { where: 'visit' });
+  reportError('visit', `${problems.length ? `opened; ${problems.length} check${problems.length === 1 ? '' : 's'} failed` : 'opened; checks ok'}${bootNote ? `; ${bootNote}` : ''}`, { where: 'visit' });
   return problems;
 }
 setTimeout(() => { selfChecks().catch(error => reportError('error', error, { where: 'self-check' })); }, 15_000);
@@ -5222,31 +5222,61 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 watchVersionPress();
 loadAppInfo();
 
-// The iPhone app's launch: the launch screen shows the sign's dark tubes; the page puts the same sign in the same place,
-// hides the launch screen, and lets the sign light as in the marketing videos (styles.css, .boot-sign). Then it fades
-// out. A tap skips it. Once per app launch, never in a browser and not under reduced motion.
+// The iPhone app's launch: the launch screen shows the sign's dark tubes; the page puts the same dark sign in the same place,
+// hides the launch screen, and then lights the sign as in the marketing videos (styles.css, .boot-sign), then fades out. A tap
+// skips it. Once per app launch, never in a browser and not under reduced motion. Guards against what made it glitch
+// (user, 2026-12-11):
+// - The word is in Pacifico: the sign waits for the font (at most 1.2 s), so letters never pop in or swap mid-animation.
+// - The launch screen hides itself after 4 s (capacitor.config.json). A page that only got here after ~3 s (a slow start of the
+//   server) has already shown the app, so the sign is skipped rather than covering it.
+// - The lit sign is a fresh copy put in at play time, so its animations start from their first frame. Pausing and resuming
+//   them (as before) is unreliable for SVG in WebKit.
+// - It starts after the launch screen's 150 ms fade, so the first strikes aren't half hidden.
+// - The header's sign is shown lit and still afterwards, so it doesn't play a second time under the fading copy.
+// What happened is added to the app's visit record (bootNote), so a report of "it looks wrong" can be matched.
+let bootNote = '';
 function bootSign() {
   if (!nativeApp) return;
   let shown = false;
   try { shown = sessionStorage.getItem('rounds:boot') === '1'; sessionStorage.setItem('rounds:boot', '1'); } catch { /* Shown every load instead. */ }
   const hideSplash = () => native('SplashScreen', 'hide', { fadeOutDuration: 150 }).catch(error => reportError('native', error, { where: 'launch screen' }));
   const sign = document.querySelector('.topbar .logo');
-  if (shown || !sign || matchMedia('(prefers-reduced-motion: reduce)').matches) { hideSplash(); return; }
+  const seconds = value => `${(value / 1000).toFixed(1)} s`;
+  const begun = performance.now();
+  const skip = reason => { bootNote = `launch sign skipped: ${reason}`; hideSplash(); };
+  if (shown) return skip('already shown');
+  if (!sign || matchMedia('(prefers-reduced-motion: reduce)').matches) return skip('reduced motion');
+  if (begun > 3000) return skip(`page ready at ${seconds(begun)}`);
+  const copy = () => { const node = sign.cloneNode(true); node.querySelector('defs')?.remove(); return node; };
   const boot = document.createElement('div');
   boot.className = 'boot-sign';
   boot.setAttribute('aria-hidden', 'true');
-  // The copy shares the header's filters by id, so it drops its own <defs>.
-  const copy = sign.cloneNode(true);
-  copy.querySelector('defs')?.remove();
-  boot.append(copy);
+  // Dark tubes only, matching the launch screen. The copies share the header's filters by id, so they drop their own <defs>.
+  const dark = copy();
+  dark.classList.add('boot-dark');
+  boot.append(dark);
   document.body.append(boot);
-  const finish = () => { boot.classList.add('done'); setTimeout(() => boot.remove(), 450); };
-  boot.addEventListener('pointerdown', finish, { once: true });
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  let over = false;
+  const finish = () => {
+    if (over) return;
+    over = true;
+    boot.classList.add('done');
+    setTimeout(() => boot.remove(), 450);
+  };
+  boot.addEventListener('pointerdown', () => { if (!bootNote) bootNote = 'launch sign skipped: tapped'; hideSplash(); finish(); }, { once: true });
+  const font = document.fonts?.load ? document.fonts.load('74px Pacifico').catch(() => []) : Promise.resolve([]);
+  Promise.race([font, new Promise(resolve => setTimeout(resolve, 1200))]).then(() => {
+    if (over) return;
+    if (document.fonts?.check && !document.fonts.check('74px Pacifico')) { skip('font not ready'); finish(); return; }
     hideSplash();
-    boot.classList.add('playing');
-    setTimeout(finish, 3000);
-  }));
+    setTimeout(() => {
+      if (over) return;
+      dark.replaceWith(copy());
+      sign.classList.add('logo-still');
+      bootNote = `launch sign played (page ${seconds(begun)}, lit at ${seconds(performance.now())})`;
+      setTimeout(finish, 3000);
+    }, 200);
+  });
 }
 bootSign();
 start();

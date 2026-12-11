@@ -585,8 +585,10 @@ dialog.qr-dialog { background: #fff; color: #0E1630; width: min(100vw, 560px); m
 @keyframes letter-on { 0% { fill-opacity: 0; } 1% { fill-opacity: 1; } 50% { fill-opacity: .2; } 100% { fill-opacity: 1; } }
 /* The rays burst out, blink as in the videos, and stay on. */
 @keyframes rays-on { 0% { opacity: 0; } .1% { opacity: 1; } 18.4% { opacity: 0; } 23.7% { opacity: 1; } 57.9% { opacity: 0; } 100% { opacity: 1; } }
-.boot-sign .logo, .boot-sign .logo * { animation-play-state: paused; }
-.boot-sign.playing .logo, .boot-sign.playing .logo * { animation-play-state: running; }
+/* Before it lights, the launch copy shows the dark tubes only (as the launch screen does); the lit copy replaces it at play time.
+   The header's sign stays lit and still once the launch copy has played. */
+.boot-dark .logo-on { visibility: hidden; }
+.logo-still, .logo-still * { animation: none !important; }
 /* The iPhone app's launch: the same sign, full screen, lined up with the launch screen (ios-app/scripts/make-icons.mjs
    draws the dark tubes 38% of the longer side wide, centred, on this background, and iOS scales it to fill). */
 .boot-sign { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; overflow: hidden; background: #080c1f; transition: opacity .4s ease; }

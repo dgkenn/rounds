@@ -2,6 +2,46 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## The iPhone app's launch sign, made steady (2026-12-11, user report: "glitchy")
+
+- What could make it glitch, from the code and the stored reports (no device here):
+  - The word is in Pacifico with `font-display: block`. If the font wasn't in yet, the letters "struck on" invisibly and then popped in.
+  - The launch screen hides itself after 4 s (`capacitor.config.json`). On a slow start of the server (the app has reported "still on Loading the workspace after 15 s"), the app showed first and then the sign jumped in over it.
+  - The sign paused its animations and then resumed them. That is unreliable for SVG in WebKit; the app also once reported "logo is not fully lit (2 parts dark)".
+  - The first strikes ran under the launch screen's 150 ms fade.
+  - The header's own sign played again under the fading copy.
+- Now (`bootSign` in `public/app.js`):
+  - It shows the dark tubes only (as the launch screen does) and waits for the font, for at most 1.2 s. With no font, it skips the sign.
+  - It skips the sign if the page got there after 3 s.
+  - Then it hides the launch screen, waits out the fade, and puts in a fresh lit copy whose animations start from their first frame.
+  - The header's sign stays lit and still.
+  - The app's visit record now says what happened, e.g. "launch sign played (page 0.6 s, lit at 0.9 s)", or why it was skipped. `node scripts/diagnose.mjs` shows it.
+- Tests (`iphone-safe-area.spec`, with a stand-in for the app's bridge):
+  - the launch screen is hidden with the font in and nothing lit yet, and the lit copy comes in after the fade with its rays still dark;
+  - it sits where the launch screen draws the tubes;
+  - the header's sign isn't animating afterwards;
+  - a page that arrives 3.5 s late never shows the sign;
+  - with the font blocked, the sign never lights.
+
+  Rule change: the old test waited for a "playing" class, which is gone.
+- Mutation checks, each caught:
+  - no late skip (the first version of the test missed it, because "count is 0" retried until the sign had gone; it now records whether the sign ever appeared);
+  - no font check;
+  - marking the header still before copying it (this was a real bug caught by the new test: the copy came out lit with no animation).
+- The WebKit CI lane (`scripts/browser-check.mjs`) now also saves frames of the launch sign in WebKit at 0.25–4 s and reports when the launch screen was hidden and when the sign lit. The results go to the `ci-reports` branch.
+- **Re-run** (2026-12-11, Linux cloud container, Node 24): `npm test` 470 tests, 469 pass, 1 skipped, 0 fail; browser suite 117/117. The new WebKit launch frames run only in CI (no WebKit here).
+- **Not verified:** a real iPhone. The launch screen itself (`LaunchScreen.storyboard`) and the hand-over from it can only be seen on a device. Nothing native changed, so no new TestFlight build is needed: the app loads this page from the server.
+
+## Checkout in the iPhone app shows fewer ways to pay (2026-12-11, user question)
+
+- On purpose since 2026-12-10 (`payPicker` in `public/app.js`; see "iPhone app, first build"): in the app, the Apple Pay and Google Pay tiles are left out, leaving Square's card form (and Venmo, "coming soon"). The website still shows all of them.
+- Why: the app is a web page inside Apple's WKWebView, and the Capacitor bridge adds scripts to it. WebKit turns Apple Pay on the web off in any web view that adds scripts that way. Google Pay is not offered in iPhone apps.
+  - Apple developer forums: https://developer.apple.com/forums/thread/113943 and https://developer.apple.com/forums/thread/696572
+  - WebKit bug 205730: https://bugs.webkit.org/show_bug.cgi?id=205730
+- Ways to bring Apple Pay back, not built (they need the owner's go-ahead):
+  - native Apple Pay through PassKit with Square's In-App Payments SDK (a native plugin, a merchant ID and a new TestFlight build);
+  - or show the tiles greyed out with "Use the website for Apple Pay".
+
 ## Undo: no clock, "Are you sure?", and a log by bartender (2026-12-11, user request)
 
 - **Rule change, recorded:** a hand-off can be undone all night with no countdown (it was 2 minutes). The user's choice: hold the POS until the night ends.
