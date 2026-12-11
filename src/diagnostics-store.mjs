@@ -44,7 +44,11 @@ export class DiagnosticsStore {
     add('install = ?', install); add('ref = ?', ref); add('request_id = ?', requestId);
     const rows = this.#db.prepare(`SELECT id, at, source, body FROM events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`)
       .all(...values, Math.max(1, Math.min(Number(limit) || 200, 1000)));
-    return rows.map((row) => ({ id: row.id, at: new Date(row.at).toISOString(), source: row.source, ...JSON.parse(row.body) }));
+    // `at` is when the server stored it (phone clocks can be wrong); the phone's own time is kept as `phoneAt`.
+    return rows.map((row) => {
+      const { at: phoneAt, ...body } = JSON.parse(row.body);
+      return { ...body, ...(phoneAt ? { phoneAt } : {}), id: row.id, at: new Date(row.at).toISOString(), source: row.source };
+    });
   }
 
   count() { return this.#db.prepare('SELECT COUNT(*) AS n FROM events').get().n; }

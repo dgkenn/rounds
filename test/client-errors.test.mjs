@@ -210,6 +210,11 @@ test('reports are kept on the server and read back only with the ops token, filt
   assert.equal((await call('/api/ops/errors?since=30m', { bearer: opsToken })).body.data.events.length, 3);
   assert.equal((await call('/api/ops/errors?since=2999-01-01T00:00:00Z', { bearer: opsToken })).body.data.events.length, 0);
   assert.equal((await call('/api/ops/errors?since=yesterday-ish', { bearer: opsToken })).status, 400);
+  // A phone with its clock a year ahead: `at` is when the server stored it; the phone's time is kept apart as phoneAt.
+  await call('/api/client-errors', { body: report([{ kind: 'error', message: 'clock ahead', at: '2099-01-01T00:00:00.000Z' }], 'install-cccc') });
+  const [ahead] = (await call('/api/ops/errors?install=install-cccc', { bearer: opsToken })).body.data.events;
+  assert.ok(Math.abs(Date.parse(ahead.at) - Date.now()) < 60_000, 'server time');
+  assert.equal(ahead.phoneAt, '2099-01-01T00:00:00.000Z');
 });
 
 test('without an ops token the diagnostics read does not exist', async (t) => {
