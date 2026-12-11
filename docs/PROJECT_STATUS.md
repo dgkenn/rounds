@@ -32,15 +32,49 @@
 - **Re-run** (2026-12-11, Linux cloud container, Node 24): `npm test` 470 tests, 469 pass, 1 skipped, 0 fail; browser suite 117/117. The new WebKit launch frames run only in CI (no WebKit here).
 - **Not verified:** a real iPhone. The launch screen itself (`LaunchScreen.storyboard`) and the hand-over from it can only be seen on a device. Nothing native changed, so no new TestFlight build is needed: the app loads this page from the server.
 
+## Native Apple Pay in the iPhone app (2026-12-11, user request: "Do this")
+
+- **What it does:** checkout in the app offers Apple Pay again, through the app itself rather than the web page.
+  - Apple's payment sheet shows the round's exact total. Square's In-App Payments SDK (1.7.0, pinned) turns the approved payment into a one-time Square token (a nonce).
+  - The page sends that token to the server as `{ method: 'apple_pay', sourceId }`, exactly like a web Apple Pay token. The server is unchanged and places the hold as before. Nothing in the app charges anyone, and no card number reaches Rounds.
+  - Google Pay stays hidden in the app: there is no iPhone path for it.
+- **Native side** (`ios-app/plugins/rounds-pay`, a local Capacitor plugin installed as `rounds-pay`; `npx cap sync ios` adds it to `CapApp-SPM`):
+  - `RoundsPay.status({ applicationId })` → `{ ready, hasCard }`. `ready` needs a merchant ID in this build for that Square environment (Info.plist `RoundsApplePayMerchants`: `sandbox` for `sandbox-…` application IDs, otherwise `production`) and a phone that can use Apple Pay. `hasCard` means Wallet holds a card on a network Square takes.
+  - `RoundsPay.pay({ applicationId, amountCents, label })` → `{ nonce }`. It rejects with `cancelled` (sheet closed), `failed` (Square made no token), or `busy` / `invalid` / `unavailable` before any sheet. Cents become an exact decimal, never a float. One sheet at a time; each call is answered exactly once.
+  - The minimum iOS rises from 16.0 to **17.1**, which Square's SDK requires.
+  - Square's framework carries a nested framework. A last build phase runs Square's `setup` script to move it out and re-sign it; the unsigned CI build signs it ad hoc. CI's build job now fails if any nested framework is left in the app.
+- **Merchant ID and entitlement** (`.github/workflows/ios.yml`, `ios-app/scripts/asc.mjs applepay`):
+  - The TestFlight job turns on the Apple Pay capability for `com.roundsdrinks.app` and creates the merchant ID `merchant.com.roundsdrinks.app.sandbox` through the App Store Connect API.
+  - It also makes Square's payment processing certificate from `ios-app/applepay/square-sandbox.csr`, once that file exists. The certificate is printed as a build notice, to upload to Square.
+  - The App ID still has to be linked to the merchant ID in the Apple developer portal: the API has no field for that.
+  - The job adds the `com.apple.developer.in-app-payments` entitlement and the Info.plist entry **only when the signing profile already carries that merchant ID**. Until then the build ships without Apple Pay instead of failing, and says so in a warning.
+- **Checkout page** (`public/app.js`: `checkNativeApplePay`, `nativeApplePayNote`, `nativeApplePaySource`):
+  - In the app with Square on, the Apple Pay tile is greyed out with the reason: "Checking…", "Update the app" (an older build without the plugin), "Not set up yet" (no merchant ID in this build) or "Add a card in Wallet". It becomes choosable once the phone says it can pay.
+  - Closing the sheet sends nothing and shows no error.
+  - With the simulator (the live site today), Apple Pay says "Needs Square", as on the web, and the app is never asked.
+  - Account settings list Apple Pay again as a default in the app.
+- **Rule change, recorded:** `ios-app.spec` used to assert that the app hides Apple Pay. It now asserts that Apple Pay is shown and Google Pay hidden, because the user asked for Apple Pay in the app.
+- **Tests:**
+  - New `ios-app.spec` test with Square's sandbox faked and the plugin faked. It covers each greyed-out reason; that a closed sheet sends nothing; and that the nonce is sent as `sourceId` with method `apple_pay`. The sheet's `amountCents` must equal the total the guest saw and the order's `expectedTotal`.
+  - Mutants caught: no Wallet-card check, a close treated as an error, amount off by a cent, Google Pay shown in the app.
+- **Not verified:**
+  - Swift compiles only in CI, and no phone has run it. Only a real iPhone with a real card in Wallet proves the sheet and Square's token. The Square sandbox doesn't charge the card.
+  - Square's docs don't say whether an In-App Payments Apple Pay nonce works with a bar's OAuth token (connected bars), or with a delayed-capture hold (`autocomplete: false`). The server uses both for every method. Proving it needs a sandbox test on a phone.
+- **Steps only the user can do:**
+  1. Square Developer Console, Sandbox → Apple Pay → Add Sandbox Certificate: download the CSR and send it. It gets committed as `ios-app/applepay/square-sandbox.csr`.
+  2. Upload the certificate the next TestFlight build prints back to Square.
+  3. Apple developer portal → Identifiers → `com.roundsdrinks.app` → Apple Pay Payment Processing → Edit → tick `merchant.com.roundsdrinks.app.sandbox`.
+  4. Then a new build carries Apple Pay. It shows only where the server runs Square (sandbox); the live site runs the simulator.
+
 ## Checkout in the iPhone app shows fewer ways to pay (2026-12-11, user question)
+
+- **Superseded** by "Native Apple Pay in the iPhone app" above: Apple Pay is back in the app through a native plugin. Google Pay stays hidden.
 
 - On purpose since 2026-12-10 (`payPicker` in `public/app.js`; see "iPhone app, first build"): in the app, the Apple Pay and Google Pay tiles are left out, leaving Square's card form (and Venmo, "coming soon"). The website still shows all of them.
 - Why: the app is a web page inside Apple's WKWebView, and the Capacitor bridge adds scripts to it. WebKit turns Apple Pay on the web off in any web view that adds scripts that way. Google Pay is not offered in iPhone apps.
   - Apple developer forums: https://developer.apple.com/forums/thread/113943 and https://developer.apple.com/forums/thread/696572
   - WebKit bug 205730: https://bugs.webkit.org/show_bug.cgi?id=205730
-- Ways to bring Apple Pay back, not built (they need the owner's go-ahead):
-  - native Apple Pay through PassKit with Square's In-App Payments SDK (a native plugin, a merchant ID and a new TestFlight build);
-  - or show the tiles greyed out with "Use the website for Apple Pay".
+- Ways to bring Apple Pay back: native Apple Pay was chosen and built (above). The other option was greyed-out tiles that say "Use the website for Apple Pay".
 
 ## Undo: no clock, "Are you sure?", and a log by bartender (2026-12-11, user request)
 

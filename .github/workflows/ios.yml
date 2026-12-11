@@ -48,8 +48,20 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/compile.log" | grep -E '(error|warning):|BUILD (SUCCEEDED|FAILED)' || true
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/compile.log" | grep -E '(error|warning):|BUILD (SUCCEEDED|FAILED)' || true
           grep -q 'BUILD SUCCEEDED' "$RUNNER_TEMP/compile.log"
+
+      # Square's SDK (Apple Pay) nests a framework inside its own; the App Store refuses that. The "Square In-App Payments
+      # setup" build phase moves it out. Checked here on the built app, so a broken phase fails before any upload.
+      - name: Check the app's frameworks
+        run: |
+          app="$(find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2 -name 'App.app' -type d | head -n 1)"
+          [ -n "$app" ] || { echo "::error title=frameworks::The built App.app was not found."; exit 1; }
+          ls "$app/Frameworks" || true
+          [ -d "$app/Frameworks/SquareInAppPaymentsSDK.framework" ] || { echo "::error title=frameworks::SquareInAppPaymentsSDK.framework is not in the app."; exit 1; }
+          nested="$(find "$app/Frameworks" -mindepth 3 -name '*.framework' -type d | sed "s|$app/||" | head -n 5)"
+          [ -z "$nested" ] || { echo "::error title=frameworks::Nested frameworks left in the app: $(echo $nested)"; exit 1; }
+          echo "No nested frameworks."
 
       - name: Report errors on the commit
         if: failure()
@@ -70,6 +82,7 @@ jobs:
       contents: write
     env:
       BUNDLE_ID: com.roundsdrinks.app
+      APPLE_PAY_SANDBOX_MERCHANT: merchant.com.roundsdrinks.app.sandbox
       PROJECT: ios-app/ios/App/App.xcodeproj
       HAS_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' }}
       HAS_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE != '' }}
@@ -112,6 +125,9 @@ jobs:
           echo "TEAM_ID=$(node scripts/asc.mjs team "$BUNDLE_ID")" >> "$GITHUB_ENV"
           node scripts/asc.mjs app "$BUNDLE_ID"
           node scripts/asc.mjs capabilities "$BUNDLE_ID"
+          # Apple Pay (ios-app/plugins/rounds-pay): Square sandbox merchant ID; its certificate once Square's request is committed.
+          node scripts/asc.mjs applepay "$BUNDLE_ID" "$APPLE_PAY_SANDBOX_MERCHANT" applepay/square-sandbox.csr \
+            || echo "::warning title=Apple Pay::Setup did not finish (see the error above). This build still ships, without Apple Pay."
 
       # Signing without a Mac or a registered iPhone: one Apple Distribution certificate whose private key is made once,
       # encrypted with the SIGNING_PASSPHRASE secret and kept on the `signing` branch (ios-app/scripts/signing_key.py),
@@ -178,6 +194,26 @@ jobs:
             || { grep -iE 'error|forbidden|not allowed|limit|already' "$RUNNER_TEMP/signing.log" | tail -n 9 | while IFS= read -r line; do echo "::error title=signing::$(printf '%s' "$line" | cut -c1-900)"; done; exit 1; }
           keychain add-certificates >> "$RUNNER_TEMP/signing.log" 2>&1
           xcode-project use-profiles --project "$PROJECT" >> "$RUNNER_TEMP/signing.log" 2>&1
+          # Apple Pay only when the App Store profile carries the merchant ID (ticked on the App ID in the developer portal; the
+          # API cannot do that). Otherwise the build ships without it: the plugin reports ready: false and the page greys it out.
+          entitled=false
+          for profile in "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision; do
+            [ -f "$profile" ] || continue
+            security cms -D -i "$profile" > "$RUNNER_TEMP/profile.plist" 2>/dev/null || continue
+            [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" 2>/dev/null)" = "$TEAM_ID.$BUNDLE_ID" ] || continue
+            if /usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.in-app-payments' "$RUNNER_TEMP/profile.plist" 2>/dev/null | grep -qxF "    $APPLE_PAY_SANDBOX_MERCHANT"; then entitled=true; fi
+          done
+          if [ "$entitled" = true ]; then
+            ENT=ios-app/ios/App/App/App.entitlements
+            PLIST=ios-app/ios/App/App/Info.plist
+            /usr/libexec/PlistBuddy -c 'Delete :com.apple.developer.in-app-payments' "$ENT" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c 'Add :com.apple.developer.in-app-payments array' -c "Add :com.apple.developer.in-app-payments:0 string $APPLE_PAY_SANDBOX_MERCHANT" "$ENT"
+            /usr/libexec/PlistBuddy -c 'Delete :RoundsApplePayMerchants' "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c 'Add :RoundsApplePayMerchants dict' -c "Add :RoundsApplePayMerchants:sandbox string $APPLE_PAY_SANDBOX_MERCHANT" "$PLIST"
+            echo "::notice title=Apple Pay::On in this build ($APPLE_PAY_SANDBOX_MERCHANT, Square sandbox)."
+          else
+            echo "::warning title=Apple Pay::Off in this build: the App Store profile does not carry $APPLE_PAY_SANDBOX_MERCHANT. In the developer portal, open Identifiers, $BUNDLE_ID, Apple Pay Payment Processing, Edit, and tick it; the next build picks it up."
+          fi
           grep -iE 'profile|certificate' "$RUNNER_TEMP/signing.log" | grep -viE 'private|BEGIN' | tail -n 6 || true
           xcode-project build-ipa --project "$PROJECT" --scheme App --archive-xcargs "CURRENT_PROJECT_VERSION=$BUILD" \
             --ipa-directory "$RUNNER_TEMP/ipa" --disable-xcpretty > "$RUNNER_TEMP/archive.log" 2>&1 \

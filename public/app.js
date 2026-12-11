@@ -1325,6 +1325,7 @@ async function start({ picked = false, fresh = false } = {}) {
     if (demoStored() && options?.demo && !state.invite && !state.resetToken && !state.verifyToken) return enterDemo();
     if (!options?.demo) try { sessionStorage.removeItem('rounds:demo'); } catch { /* Nothing stored. */ }
     if (squareOn()) showPaymentMode();
+    checkNativeApplePay();
     state.bars = Array.isArray(bars) ? bars : [];
     // A reset link opens its form first, before any bar picker. A confirmation link goes straight to sign-in too.
     if ((state.resetToken || state.verifyToken) && options?.signUp) state.venueId ??= firstBar();
@@ -3199,15 +3200,37 @@ const payIcons = {
 };
 function appleMarkSmall() { return appleMark.replace('class="provider-mark"', ''); }
 
+// Apple Pay in the iPhone app goes through the app's own RoundsPay plugin (PassKit + Square's In-App Payments SDK), because
+// Apple Pay on the web doesn't run inside an app's web view. Google Pay has no iPhone path, so the app never shows it.
+// null: not asked yet. { missing: true }: this build has no RoundsPay (an older TestFlight build).
+let nativeApplePay = null;
+function checkNativeApplePay() {
+  if (!nativeApp || !squareOn() || !state.payOptions?.applicationId) return Promise.resolve(nativeApplePay = null);
+  return native('RoundsPay', 'status', { applicationId: state.payOptions.applicationId })
+    .then(status => { nativeApplePay = { ready: status?.ready === true, hasCard: status?.hasCard === true }; })
+    .catch(() => { nativeApplePay = { missing: true }; });
+}
+// Why the app's Apple Pay tile is greyed out, or '' when it can be used.
+function nativeApplePayNote() {
+  if (!nativeApplePay) return 'Checking…';
+  if (nativeApplePay.missing) return 'Update the app';
+  if (!nativeApplePay.ready) return 'Not set up yet';
+  if (!nativeApplePay.hasCard) return 'Add a card in Wallet';
+  return '';
+}
+const appHides = method => nativeApp && method === 'google_pay';
+
 function payPicker(step = 0) {
-  const offered = (state.payOptions?.methods ?? ['simulated']).filter(method => !(nativeApp && (method === 'apple_pay' || method === 'google_pay')));
+  const appApplePay = nativeApp && squareOn() ? nativeApplePayNote() : null;
+  const offered = (state.payOptions?.methods ?? ['simulated'])
+    .filter(method => !appHides(method) && !(nativeApp && method === 'apple_pay' && appApplePay !== ''));
   const preferred = state.account?.settings?.payMethod;
   const first = offered.includes(preferred) ? preferred : offered[0];
   const methods = (squareOn() ? ['card', 'apple_pay', 'google_pay', 'venmo'] : ['simulated', 'card', 'apple_pay', 'google_pay', 'venmo'])
-    .filter(method => !(nativeApp && (method === 'apple_pay' || method === 'google_pay')));
+    .filter(method => !appHides(method));
   const tiles = methods.map(method => {
     const on = offered.includes(method);
-    const note = method === 'venmo' ? 'Coming soon' : on ? '' : 'Needs Square';
+    const note = method === 'venmo' ? 'Coming soon' : on ? '' : method === 'apple_pay' && appApplePay ? appApplePay : 'Needs Square';
     return `<label class="pay-tile${on ? '' : ' is-off'}" data-method="${method}"><input type="radio" name="method" value="${method}"${method === first ? ' checked' : ''}${on ? '' : ' disabled'}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${note ? `<span class="pay-note">${note}</span>` : ''}</label>`;
   }).join('');
   return `<fieldset class="pay-methods"><legend>${step ? stepTitle(step, 'Pay with') : 'Pay with'}</legend><div class="pay-grid">${tiles}</div>
@@ -3253,6 +3276,15 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
   if (!squareOn()) return;
   squareMethods = {};
   walletRequests = [];
+  // The app's Apple Pay doesn't need Square's web script, so it's ready even if the card field can't load.
+  if (nativeApp) {
+    if (!nativeApplePay) await checkNativeApplePay();
+    if (!$('#checkout-form')) return;
+    const note = nativeApplePayNote();
+    if (note) disableTile('apple_pay', note);
+    else { squareMethods.apple_pay = nativeApplePaySource(amount); enableTile('apple_pay'); }
+    sync();
+  }
   try {
     const Square = await loadSquare();
     // With connected bars each bar takes payments at its own Square location.
@@ -3283,6 +3315,30 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
   } catch (error) {
     payError(`${error.message ?? 'Square could not be reached.'} Nothing was charged. Try again in a moment.`);
   }
+}
+
+// Same shape as Square's web methods: tokenize() resolves { status, token }. The app shows Apple's sheet and returns
+// Square's one-time nonce; the server places the hold with it exactly as it does with a web Apple Pay token.
+function nativeApplePaySource(amount) {
+  return {
+    async tokenize() {
+      try {
+        const result = await native('RoundsPay', 'pay', { applicationId: state.payOptions.applicationId, amountCents: amount(), label: state.options?.venues?.[state.venueId] ?? 'Rounds' });
+        return { status: 'OK', token: result?.nonce };
+      } catch (error) {
+        if (error?.code === 'cancelled') return { status: 'Cancel' };
+        throw error;
+      }
+    },
+  };
+}
+
+function enableTile(method) {
+  const tile = document.querySelector(`.pay-tile[data-method="${method}"]`);
+  if (!tile) return;
+  tile.classList.remove('is-off');
+  tile.querySelector('input').disabled = false;
+  tile.querySelector('.pay-note')?.remove();
 }
 
 function disableTile(method, note) {
@@ -3465,7 +3521,7 @@ function accountPage() {
   }
   const settings = account.settings ?? {};
   const tips = tipOptions.map(bps => `<label class="chip-choice"><input type="radio" name="defaultTipBps" value="${bps}"${settings.defaultTipBps === bps ? ' checked' : ''}><span>${bps ? `${bps / 100}%` : 'No tip'}</span></label>`).join('');
-  const pays = ['card', 'apple_pay', 'google_pay', 'venmo'].filter(method => !(nativeApp && (method === 'apple_pay' || method === 'google_pay'))).map(method => `<label class="pay-tile${method === 'venmo' ? ' is-off' : ''}"><input type="radio" name="payMethod" value="${method}"${settings.payMethod === method ? ' checked' : ''}${method === 'venmo' ? ' disabled' : ''}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${method === 'venmo' ? '<span class="pay-note">Coming soon</span>' : ''}</label>`).join('');
+  const pays = ['card', 'apple_pay', 'google_pay', 'venmo'].filter(method => !appHides(method)).map(method => `<label class="pay-tile${method === 'venmo' ? ' is-off' : ''}"><input type="radio" name="payMethod" value="${method}"${settings.payMethod === method ? ' checked' : ''}${method === 'venmo' ? ' disabled' : ''}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${method === 'venmo' ? '<span class="pay-note">Coming soon</span>' : ''}</label>`).join('');
   const bars = (state.bars ?? []).filter(bar => bar.onRounds).map(bar => `<option value="${escape(bar.id)}"${settings.homeVenue === bar.id ? ' selected' : ''}>${escape(bar.name)}</option>`).join('');
   const provider = squareOn() ? payNote() : 'Simulated payments: no card is asked for and no money moves.';
   return `<section class="account-page">${head}

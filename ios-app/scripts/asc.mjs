@@ -4,6 +4,14 @@
 //   node scripts/asc.mjs app <bundle id>    fails with a clear message if App Store Connect has no app for it
 //   node scripts/asc.mjs capabilities <bundle id>   turns on Push Notifications and Associated Domains for the
 //                                                   App ID when they are off (App.entitlements needs both)
+//   node scripts/asc.mjs applepay <bundle id> <merchant id> [csr file]
+//                                                   Apple Pay for the app (ios-app/plugins/rounds-pay): turns on Apple Pay for
+//                                                   the App ID, adds the merchant ID if the team has none by that name, and,
+//                                                   given Square's certificate signing request, makes the merchant ID's
+//                                                   payment processing certificate once. Prints that certificate (public,
+//                                                   no private key: Square holds it) as a notice, for uploading to Square.
+//                                                   Linking the merchant ID to the App ID is a portal step: the API has no
+//                                                   field for it (checked 2026-12-11).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createPrivateKey, sign } from 'node:crypto';
 
@@ -86,4 +94,48 @@ if (command === 'team') {
     stop(`Could not turn on ${label} for ${bundleId} (${response.status}: ${await reason(response)}). Tick it on the App ID in the developer portal (Identifiers), or give the API key Admin access.`);
   }
   console.log('Capabilities ready.');
+} else if (command === 'applepay') {
+  const [merchantIdentifier, csrPath] = process.argv.slice(4);
+  if (!/^merchant\.[a-z0-9][a-z0-9.-]{2,120}$/.test(merchantIdentifier ?? '')) stop('applepay needs a merchant ID such as merchant.com.example.app.');
+  const post = async (path, data) => fetch(`https://api.appstoreconnect.apple.com${path}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ data }) });
+  const found = await get(`/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=5`);
+  const bundle = found.data.find((row) => row.attributes.identifier === bundleId);
+  if (!bundle) stop(`The bundle ID ${bundleId} is not registered. Add it in the developer portal under Identifiers.`);
+  const capabilities = await get(`/v1/bundleIds/${bundle.id}/bundleIdCapabilities`);
+  if (!capabilities.data.some((row) => row.attributes.capabilityType === 'APPLE_PAY')) {
+    const response = await post('/v1/bundleIdCapabilities', { type: 'bundleIdCapabilities', attributes: { capabilityType: 'APPLE_PAY' },
+      relationships: { bundleId: { data: { type: 'bundleIds', id: bundle.id } } } });
+    if (!response.ok && response.status !== 409) stop(`Could not turn on Apple Pay for ${bundleId} (${response.status}: ${await reason(response)}). Tick Apple Pay Payment Processing on the App ID in the developer portal.`);
+    console.log(`Apple Pay turned on for ${bundleId}.`);
+  }
+  const merchants = await get(`/v1/merchantIds?filter[identifier]=${encodeURIComponent(merchantIdentifier)}&limit=5`);
+  let merchant = merchants.data.find((row) => row.attributes?.identifier === merchantIdentifier);
+  if (!merchant) {
+    const response = await post('/v1/merchantIds', { type: 'merchantIds', attributes: { identifier: merchantIdentifier, name: `Rounds ${merchantIdentifier.endsWith('.sandbox') ? 'sandbox' : 'app'}` } });
+    if (!response.ok) stop(`Could not add the merchant ID ${merchantIdentifier} (${response.status}: ${await reason(response)}). Add it in the developer portal under Identifiers, Merchant IDs.`);
+    merchant = (await response.json()).data;
+    console.log(`Merchant ID ${merchantIdentifier} added.`);
+  }
+  const certificates = await get(`/v1/merchantIds/${merchant.id}/certificates?filter[certificateType]=APPLE_PAY&limit=20`);
+  let certificate = certificates.data.find((row) => row.attributes?.activated !== false) ?? null;
+  if (!certificate && csrPath) {
+    let csr = '';
+    try { csr = readFileSync(csrPath, 'utf8'); } catch { /* No request from Square yet. */ }
+    // Square's request as downloaded (PEM) or bare base64; Apple takes the base64 body.
+    const body = csr.replace(/-----(BEGIN|END)[A-Z ]*-----/g, '').replace(/\s+/g, '');
+    if (body) {
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body)) stop(`${csrPath} is not a certificate signing request. Save the file Square's Developer Console gives under Apple Pay as it is.`);
+      const response = await post('/v1/certificates', { type: 'certificates', attributes: { certificateType: 'APPLE_PAY', csrContent: body },
+        relationships: { merchantId: { data: { type: 'merchantIds', id: merchant.id } } } });
+      if (!response.ok) stop(`Apple refused the Apple Pay certificate request (${response.status}: ${await reason(response)}).`);
+      certificate = (await response.json()).data;
+      console.log(`Apple Pay payment processing certificate made for ${merchantIdentifier}.`);
+    }
+  }
+  if (certificate?.attributes?.certificateContent) {
+    // Public certificate (DER, base64): upload it to Square's Developer Console, Apple Pay, as the .cer file.
+    console.log(`::notice title=Apple Pay certificate ${merchantIdentifier}::${certificate.attributes.certificateContent}`);
+  } else console.log(`::notice title=Apple Pay::${merchantIdentifier} has no payment processing certificate yet. Commit Square's certificate signing request as ios-app/applepay/square-sandbox.csr.`);
+  console.log('Apple Pay setup checked.');
 } else stop('Unknown command.');

@@ -1,0 +1,12 @@
+{
+  "name": "rounds-pay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Apple Pay for the Rounds iPhone app: Apple's payment sheet, turned into a one-time Square payment token by Square's In-App Payments SDK. Local Capacitor plugin (Swift Package Manager).",
+  "license": "UNLICENSED",
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    }
+  }
+}

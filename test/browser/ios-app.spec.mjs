@@ -29,8 +29,10 @@ test.beforeEach(async () => {
 });
 test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
 
-async function inApp(browser, { cancel = false } = {}) {
-  const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+// square: the page is told Square's sandbox is on (see squareSandbox), which needs Square's script past this server's CSP and
+// requests that reach the test's routes rather than the service worker.
+async function inApp(browser, { cancel = false, square = false } = {}) {
+  const page = await (await browser.newContext({ viewport: { width: 390, height: 844 }, ...(square ? { bypassCSP: true, serviceWorkers: 'block' } : {}) })).newPage();
   await page.addInitScript((cancelled) => {
     // Kept in sessionStorage: signing in reloads the page, as the web sign-in does.
     const log = () => JSON.parse(sessionStorage.getItem('nativeCalls') ?? '[]');
@@ -42,6 +44,17 @@ async function inApp(browser, { cancel = false } = {}) {
         if (plugin === 'RoundsApple') {
           if (cancelled) throw Object.assign(new Error('The user canceled the sign-in.'), { code: 'canceled' });
           return { code: `code-${options.nonce}`, givenName: 'Ada', familyName: 'Okafor' };
+        }
+        // Apple Pay (RoundsPay). The test sets how the phone answers in sessionStorage 'applePay':
+        // { status: { ready, hasCard } | 'missing', answers: ['cancel' | nonce, ...] }, one answer per sheet.
+        if (plugin === 'RoundsPay') {
+          const setup = JSON.parse(sessionStorage.getItem('applePay') ?? '{"status":"missing","answers":[]}');
+          if (setup.status === 'missing') throw Object.assign(new Error('"RoundsPay" plugin is not implemented on ios'), { code: 'UNIMPLEMENTED' });
+          if (method === 'status') return setup.status;
+          const answer = setup.answers.shift();
+          sessionStorage.setItem('applePay', JSON.stringify(setup));
+          if (answer === 'cancel') throw Object.assign(new Error('Apple Pay was closed. Nothing was charged.'), { code: 'cancelled' });
+          return { nonce: answer };
         }
         return {};
       },
@@ -65,8 +78,8 @@ test('in the iPhone app, sign-in offers the native Apple sheet and email, not Go
   expect(exchanges.at(-1).client_id).toBe('com.example.app');
   await page.getByRole('button', { name: 'Account settings for Ada Okafor' }).click();
   await expect(page.getByRole('heading', { name: 'Ada Okafor' })).toBeVisible();
-  // Settings and checkout leave out Apple Pay and Google Pay, which cannot run inside the app; the card form stays.
-  await expect(page.locator('input[name="payMethod"][value="apple_pay"]')).toHaveCount(0);
+  // Google Pay has no iPhone path, so the app leaves it out. Apple Pay stays a choice: the app pays with it natively.
+  await expect(page.locator('input[name="payMethod"][value="apple_pay"]')).toHaveCount(1);
   await expect(page.locator('input[name="payMethod"][value="google_pay"]')).toHaveCount(0);
   await page.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
@@ -78,11 +91,92 @@ test('in the iPhone app, sign-in offers the native Apple sheet and email, not Go
   await expect(page.getByLabel('Last name', { exact: true })).toHaveValue('Okafor');
   await expect(page.getByRole('group', { name: 'Pay with' })).toBeVisible();
   await expect(page.locator('input[name="method"][value="card"]')).toHaveCount(1);
-  for (const method of ['apple_pay', 'google_pay']) await expect(page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(0);
+  await expect(page.locator('input[name="method"][value="google_pay"]')).toHaveCount(0);
+  // With the labelled simulator there is no Square, so Apple Pay is greyed out exactly as on the web, and the app is never asked.
+  await expect(page.locator('.pay-tile[data-method="apple_pay"]')).toContainText('Needs Square');
+  await expect(page.locator('input[name="method"][value="apple_pay"]')).toBeDisabled();
+  expect(await page.evaluate(() => window.nativeCalls.filter(call => call.plugin === 'RoundsPay'))).toEqual([]);
   await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByText(/authoriz/i).first()).toBeVisible();
   // Toasts tap the phone: a success buzz through the app's Haptics plugin.
   await expect.poll(() => page.evaluate(() => window.nativeCalls.some(call => call.plugin === 'Haptics'))).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+// Square sandbox as the page sees it, with Square's web script faked: its card field draws nothing and is never used here.
+async function squareSandbox(page, orders) {
+  await page.route('**/api/payment-options', route => route.fulfill({ json: { data: { provider: 'square_sandbox', label: 'Square sandbox', live: false,
+    applicationId: 'sandbox-sq0idb-TESTAPP', locationId: 'LTEST', sdk: 'https://sandbox.web.squarecdn.com/v1/square.js', methods: ['card', 'apple_pay', 'google_pay'] } } }));
+  await page.route('https://sandbox.web.squarecdn.com/v1/square.js', route => route.fulfill({ contentType: 'text/javascript', body: `window.Square = { payments: () => ({
+    card: async () => ({ attach: async () => {}, tokenize: async () => ({ status: 'OK', token: 'cnon:card-test' }) }),
+    paymentRequest: () => ({}), applePay: async () => { throw new Error('web Apple Pay asked for in the app'); }, googlePay: async () => { throw new Error('no'); } }) };` }));
+  // The server here runs the simulator, so the order is caught on its way out and its request kept.
+  await page.route('**/api/orders', route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    orders.push(route.request().postDataJSON());
+    return route.fulfill({ status: 402, json: { error: { code: 'PAYMENT_DECLINED', message: 'Declined in this test.' } } });
+  });
+}
+const setApplePay = (page, setup) => page.evaluate(value => sessionStorage.setItem('applePay', JSON.stringify(value)), setup);
+const applePayTile = page => page.locator('.pay-tile[data-method="apple_pay"]');
+
+test('in the iPhone app with Square, Apple Pay runs through the app: greyed out until the phone can pay, and its nonce places the hold', async ({ browser }) => {
+  const page = await inApp(browser, { square: true });
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  const orders = [];
+  await squareSandbox(page, orders);
+  await page.goto(`${address}/?venue=oconnors`);
+  await page.getByRole('button', { name: 'Continue with Apple' }).click();
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  const checkout = async () => {
+    await page.getByRole('button', { name: 'Check out your round' }).click();
+    const adult = page.getByRole('button', { name: 'I’m 21 or older' });
+    if (await adult.isVisible().catch(() => false)) await adult.click();
+    await expect(page.getByRole('group', { name: 'Pay with' })).toBeVisible();
+  };
+  const close = () => page.keyboard.press('Escape');
+
+  // An app build without RoundsPay: Apple Pay can't be chosen and says why.
+  await checkout();
+  await expect(applePayTile(page)).toContainText('Update the app');
+  await expect(page.locator('input[name="method"][value="apple_pay"]')).toBeDisabled();
+  await expect(page.locator('input[name="method"][value="google_pay"]')).toHaveCount(0);
+  await close();
+
+  // RoundsPay is there but this build has no merchant ID, then a phone with Apple Pay but no card in Wallet.
+  for (const [status, note] of [[{ ready: false, hasCard: false }, 'Not set up yet'], [{ ready: true, hasCard: false }, 'Add a card in Wallet']]) {
+    await setApplePay(page, { status, answers: [] });
+    await page.reload();
+    await checkout();
+    await expect(applePayTile(page)).toContainText(note);
+    await expect(page.locator('input[name="method"][value="apple_pay"]')).toBeDisabled();
+    await close();
+  }
+  expect(orders).toEqual([]);
+
+  // Ready: the first sheet is closed (nothing sent, no error), the second returns Square's nonce.
+  await setApplePay(page, { status: { ready: true, hasCard: true }, answers: ['cancel', 'cnon:apple-test'] });
+  await page.reload();
+  await checkout();
+  await expect(applePayTile(page).locator('.pay-note')).toHaveCount(0);
+  await applePayTile(page).click();
+  const submit = page.locator('#pay-submit');
+  await expect(submit).toHaveText(/^Hold \$\d+\.\d\d with Apple Pay$/);
+  const shownCents = Math.round(Number((await submit.textContent()).match(/\$([\d.]+)/)[1]) * 100);
+  await submit.click();
+  await expect(submit).toBeEnabled();
+  await expect(page.locator('#pay-error')).toBeHidden();
+  expect(orders).toEqual([]);
+  await submit.click();
+  await expect.poll(() => orders.length).toBe(1);
+  expect(orders[0].payment).toEqual({ method: 'apple_pay', sourceId: 'cnon:apple-test' });
+  // The sheet asked for exactly the total the guest saw, in cents, which is also what the server is told to expect.
+  const sheets = await page.evaluate(() => window.nativeCalls.filter(call => call.plugin === 'RoundsPay' && call.method === 'pay').map(call => call.options));
+  expect(sheets).toHaveLength(2);
+  for (const sheet of sheets) expect(sheet).toEqual({ applicationId: 'sandbox-sq0idb-TESTAPP', amountCents: shownCents, label: expect.stringMatching(/O.Connor/) });
+  expect(orders[0].expectedTotal).toBe(shownCents);
+  const statuses = await page.evaluate(() => window.nativeCalls.filter(call => call.plugin === 'RoundsPay' && call.method === 'status').map(call => call.options));
+  expect(new Set(statuses.map(options => options.applicationId))).toEqual(new Set(['sandbox-sq0idb-TESTAPP']));
   expect(errors).toEqual([]);
 });
 
