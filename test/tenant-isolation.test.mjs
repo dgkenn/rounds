@@ -30,6 +30,8 @@ const ROUTES = [
   ['GET', '/api/staff/directory'], ['GET', '/api/staff'], ['POST', '/api/staff/invites'], ['POST', '/api/staff/grant'],
   ['POST', '/api/staff/invites/revoke'], ['POST', '/api/staff/remove'], ['GET', '/api/venue-qr'],
   ['GET', '/api/orders'], ['GET', '/api/dashboard'], ['POST', '/api/orders'], ['POST', '/api/menu/availability'], ['POST', '/api/config'],
+  // VIP marks: managers only, per bar, and only for a guest who ordered at that bar (test/claim-ranking.test.mjs).
+  ['POST', '/api/vips'],
   // The ops status takes no session at all, only ROUNDS_OPS_TOKEN (test/ops-alerts.test.mjs: token, 404 when off, no guest data).
   ['GET', '/api/ops/status'],
   // Diagnostics read: ops token only, no session (test/client-errors.test.mjs: 404 without a token, 403 with a wrong one).

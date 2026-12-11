@@ -71,6 +71,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
     if (method === 'POST' && path === '/api/orders') return { status: 201, data: await service.checkout(actor, body) };
     if (method === 'POST' && path === '/api/menu/availability') return { data: service.setItemAvailability(actor, body) };
     if (method === 'POST' && path === '/api/config') return { data: service.updateConfig(actor, body) };
+    if (method === 'POST' && path === '/api/vips') return { data: service.markVip(actor, body) };
     if (method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
       if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
       return { data: await service.reconcile(actor) };

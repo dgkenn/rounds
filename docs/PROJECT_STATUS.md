@@ -2,6 +2,50 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Smart "Rounds to claim" order, set by the manager (2026-12-11, user request)
+
+The user asked for "a smart ranking system configurable by the manager. Big tippers/VIPs first then people who have been
+waiting the longest." Design: `docs/superpowers/specs/2026-12-11-claim-ranking-design.md`.
+
+**The rule (`src/claim-ranking.mjs`).** A VIP or big tipper gets a **head start** of a few minutes. The list is sorted as if
+they had ordered that much earlier, and a VIP who tips big gets both head starts.
+- Head starts are capped (VIP ≤ 15 min, tip ≤ 10 min). Anyone who has waited longer than that beyond a VIP is still ahead,
+  so nobody is skipped forever.
+- The server ranks the list, so every bartender's phone shows the same order.
+- Ranking only orders the list. Payment, ownership and claim rules are unchanged.
+
+**Manager controls.** Preferences → "Rounds to claim":
+- smart or first come, first served;
+- VIP head start (default 5 min) and big-tip head start (default 2 min);
+- the big-tip threshold (default 25%);
+- the VIP list, with Remove.
+
+"Mark VIP" / "Remove VIP" sit on each order in Orders & refunds. VIPs are per bar (`venue_vips`). Only guests who have
+ordered or opened a tab at that bar can be marked, and only by a manager. Marking and unmarking are journaled, and deleting
+an account removes its marks. Staff lists carry `vip` and `queue: { position, headStartMinutes, reasons }`; guest views
+carry neither. Bartenders see a purple "VIP" chip and stripe next to the existing "Big tip" chip.
+
+**Tests.**
+- `test/claim-ranking.test.mjs` has 3 tests:
+  - the rule;
+  - VIPs per bar, refusals, guest privacy, settings validation, journal, claimed orders drop out, account deletion;
+  - HTTP 403 for a bartender.
+- `test/browser/claim-ranking.spec.mjs`: a manager marks a VIP, the bartender list reorders, first come, first served
+  reorders it again, and settings save.
+- Mutation checks, each making a test fail:
+  - no head start: 2 fail;
+  - ranking given to guests: 1 fails;
+  - the "ordered here" check off: 1 fails.
+- Rule change: `big-tip.spec` "with big tips switched off" now also sets the manager's big-tip head start to 0. Big tips
+  rank by the manager's setting even when the guest-facing big-tip lights are off. Its assertions are unchanged.
+- Two guards caught real gaps on the first run, and the code was fixed, not the tests:
+  - `load-fixes`: a list item must equal the single-order read. The ranking moved into the order view, which works it
+    out from all of the bar's waiting rounds. Each list computes it once.
+  - `tenant-isolation`: every route must be listed. `/api/vips` was added, pointing at its scoping tests.
+- A second mutation check on the move: ranking fields for guests fail the test.
+- Runs: `npm test` 424 tests, 423 pass, 1 skipped, 0 fail. Full browser suite 93/93.
+- Not verified: WebKit lane and live check, pending deploy.
+
 ## "Order a round" first, and the guest hears who claimed their order (2026-12-11, user request)
 
 **Start page.** The user kept tapping "Start a tab" when they meant to order. After picking a bar that runs tabs, "Order a

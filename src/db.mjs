@@ -486,6 +486,13 @@ export function openRoundsDb(path) {
   addColumn('venue_config', 'max_open_rounds', 'INTEGER NOT NULL DEFAULT 3 CHECK(max_open_rounds BETWEEN 1 AND 5)');
   addColumn('venue_config', 'bar_seats', 'INTEGER NOT NULL DEFAULT 0 CHECK(bar_seats BETWEEN 0 AND 60)');
   addColumn('venue_config', 'table_count', 'INTEGER NOT NULL DEFAULT 0 CHECK(table_count BETWEEN 0 AND 60)');
+  // "Rounds to claim" order (docs/superpowers/specs/2026-12-11-claim-ranking-design.md): head starts and VIPs, per bar.
+  addColumn('venue_config', 'claim_ranking', "TEXT NOT NULL DEFAULT 'smart' CHECK(claim_ranking IN ('smart', 'fifo'))");
+  addColumn('venue_config', 'vip_head_start', 'INTEGER NOT NULL DEFAULT 5 CHECK(vip_head_start BETWEEN 0 AND 15)');
+  addColumn('venue_config', 'tip_head_start', 'INTEGER NOT NULL DEFAULT 2 CHECK(tip_head_start BETWEEN 0 AND 10)');
+  addColumn('venue_config', 'big_tip_bps', 'INTEGER NOT NULL DEFAULT 2500 CHECK(big_tip_bps BETWEEN 1500 AND 5000)');
+  db.exec(`CREATE TABLE IF NOT EXISTS venue_vips (venue_id TEXT NOT NULL, customer_id TEXT NOT NULL, name TEXT NOT NULL,
+    marked_by TEXT NOT NULL, marked_at INTEGER NOT NULL, PRIMARY KEY (venue_id, customer_id))`);
   // Monitoring (src/alerts.mjs). A manager's phone can subscribe to alerts; guests' subscriptions stay 'customer'.
   addColumn('push_subscriptions', 'role', "TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','manager'))");
   // One row per alert condition, so a restart neither re-sends open alerts nor forgets to say when they clear.

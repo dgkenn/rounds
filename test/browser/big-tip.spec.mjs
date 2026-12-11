@@ -72,6 +72,9 @@ test('the bartender sees big tips first, marked, without changing anyone else’
 
 test('with big tips switched off, nothing mentions them and the list keeps its order', async ({ page }) => {
   await start();
+  // Rule change (2026-12-11, user): bartenders' list ranks big tips by the manager's setting (src/claim-ranking.mjs), so
+  // "switched off" now also means the manager set no big-tip head start.
+  app.service.updateConfig({ venueId, id: 'manager-a', role: 'manager' }, { tipHeadStart: 0 });
   await guestOrder('guest-3', 'Generous', 3000);
   await guestOrder('guest-1', 'Later', 2000);
   await page.goto(address);

@@ -780,6 +780,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/orders') { adultOnly(); return json(201, { data: await svc.checkout(actor, await bodyOf(req)) }); }
         if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: svc.setItemAvailability(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/config') return json(200, { data: svc.updateConfig(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/vips') return json(200, { data: svc.markVip(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/provider/check') { await bodyOf(req); return json(200, { data: await svc.checkProviderNow(actor) }); }
         if (req.method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
           await bodyOf(req);

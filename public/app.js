@@ -1679,10 +1679,15 @@ function waitingOrders() {
   // First come, first served (big tips still jump ahead): the guest who has waited longest is at the top.
   const waiting = state.orders.filter(order => !order.ownerId && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting')
     .sort((a, b) => a.createdAt - b.createdAt);
+  // The server ranks the list for staff (src/claim-ranking.mjs: head starts for VIPs and big tips, set by the manager), so
+  // every bartender's phone shows the same order. An older server without a ranking: big tips first, then oldest first.
+  if (waiting.every(order => order.queue)) return waiting.sort((a, b) => a.queue.position - b.queue.position);
   return [...waiting.filter(order => order.bigTip === true), ...waiting.filter(order => order.bigTip !== true)];
 }
 
-const bigTipChip = order => (order.bigTip === true ? '<span class="chip chip-big-tip">Big tip</span>' : '');
+// Why a round sits where it does in Rounds to claim: a VIP, a big tip, or both.
+const bigTipChip = order => `${order.vip === true ? '<span class="chip chip-vip">VIP</span>' : ''}${
+  order.bigTip === true || order.queue?.reasons?.includes('big-tip') ? '<span class="chip chip-big-tip">Big tip</span>' : ''}`;
 
 function claimPanel() {
   // Any browser with a camera can scan: the built-in QR reader where there is one, the bundled decoder elsewhere (iPhone, iPad).
@@ -1718,7 +1723,7 @@ function claimRows() {
   const words = search.split(/\s+/u).filter(Boolean);
   const matches = waitingOrders().filter(order => words.every(word => lookupMatch(order, word)));
   if (!matches.length) return empty(search ? 'No matching orders' : 'No orders waiting', search ? 'Check the code or last name with the guest.' : 'Authorized orders appear here when guests check out.');
-  return matches.map(order => option(`${identitySpan(order)}<span class="claim-guest">${guestSpan(order, `${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</span><span class="row-go">Claim</span>`, 'claim', order.id, { className: `claim-row${order.bigTip === true ? ' is-big-tip' : ''}`, disabled: prohibited() || Boolean(state.config?.paused), ariaLabel: `Review order ${order.word} ${order.number}` })).join('');
+  return matches.map(order => option(`${identitySpan(order)}<span class="claim-guest">${guestSpan(order, `${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</span><span class="row-go">Claim</span>`, 'claim', order.id, { className: `claim-row${order.bigTip === true || order.queue?.reasons?.includes('big-tip') ? ' is-big-tip' : ''}${order.vip === true ? ' is-vip' : ''}`, disabled: prohibited() || Boolean(state.config?.paused), ariaLabel: `Review order ${order.word} ${order.number}` })).join('');
 }
 
 function ticket(order) {
@@ -1895,8 +1900,9 @@ function refundPanel() {
     const transferable = order.ownerId && payment === 'capture_confirmed' && (['preparing', 'ready'].includes(order.fulfillment) || resumable(order));
     const actions = [cancelable ? option('Cancel', 'cancel-order', order.id, { className: 'btn btn-small btn-danger', disabled: prohibited() }) : '', transferable ? option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() }) : '',
       resumable(order) ? option('Resume', 'resume', order.id, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Resume order ${order.word} ${order.number}` }) : '',
-      pending || refundable ? option(pending ? 'Retry refund' : 'Refund', 'refund', order.id, { className: 'btn btn-small', disabled: prohibited() || !state.durable }) : ''].join('');
-    return `<article class="manager-order">${identity(order)}<div class="manager-order-info"><h3>${escape(order.customerName)}, ${escape(say(order.word))}</h3><p>${escape(timestamp(order.createdAt))}, ${escape(staffName(order.ownerId) ?? 'Unassigned')}</p><div class="chip-row">${paymentChip(order)}${chip(human(order.fulfillment))}${issueChip(order)}${chip(`POS ${human(order.pos.state).toLowerCase()}`)}</div></div>
+      pending || refundable ? option(pending ? 'Retry refund' : 'Refund', 'refund', order.id, { className: 'btn btn-small', disabled: prohibited() || !state.durable }) : '',
+      order.customerId ? option(order.vip ? 'Remove VIP' : 'Mark VIP', 'vip', `${order.customerId}|${order.vip ? 0 : 1}`, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `${order.vip ? 'Remove VIP' : 'Mark VIP'}: ${order.customerName}` }) : ''].join('');
+    return `<article class="manager-order">${identity(order)}<div class="manager-order-info"><h3>${escape(order.customerName)}, ${escape(say(order.word))}</h3><p>${escape(timestamp(order.createdAt))}, ${escape(staffName(order.ownerId) ?? 'Unassigned')}</p><div class="chip-row">${order.vip ? chip('VIP', 'vip') : ''}${paymentChip(order)}${chip(human(order.fulfillment))}${issueChip(order)}${chip(`POS ${human(order.pos.state).toLowerCase()}`)}</div></div>
       <div class="manager-order-actions"><strong>${money(order.money.total)}</strong>${order.payment.refunded ? `<p>${money(order.payment.refunded)} refunded</p>` : ''}${actions ? `<div class="button-row">${actions}</div>` : ''}</div></article>`;
   }).join('')}${more}</div></section>`;
 }
@@ -2031,6 +2037,11 @@ function preferencesPanel() {
   const check = (name, label, hint = '') => `<label class="check-field"><input type="checkbox" name="${name}"${config[name] ? ' checked' : ''}${off}><span>${label}${hint ? `<small>${hint}</small>` : ''}</span></label>`;
   const number = (id, name, label, value, min, max, step = 1) => `<div class="field"><label for="${id}">${label}</label><input id="${id}" name="${name}" type="number" inputmode="numeric" min="${min}" max="${max}" step="${step}" value="${escape(value)}"${off}></div>`;
   const routes = Object.entries(routeLabels).map(([value, label]) => `<option value="${value}"${config.posRoute === value ? ' selected' : ''}>${label}</option>`).join('');
+  const rankChoice = (value, label, hint) => `<label class="check-field"><input type="radio" name="claimRanking" value="${value}"${(config.claimRanking ?? 'smart') === value ? ' checked' : ''}${off}><span>${label}<small>${hint}</small></span></label>`;
+  const vips = state.dashboard?.vips ?? [];
+  const vipList = `<div class="vip-list"><h3>VIPs at this bar</h3>${vips.length
+    ? `<ul>${vips.map(entry => `<li><span>${escape(entry.name)}</span>${option('Remove', 'vip', `${entry.customerId}|0`, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Remove VIP: ${entry.name}` })}</li>`).join('')}</ul>`
+    : '<p class="fine-print">None yet. Mark a guest as a VIP from their order in Orders.</p>'}</div>`;
   const idChoice = (value, label, hint) => `<label class="check-field"><input type="radio" name="idCheck" value="${value}"${config.idCheck === value ? ' checked' : ''}${off}><span>${label}<small>${hint}</small></span></label>`;
   const spots = [...Array.from({ length: config.barSeats ?? 0 }, (_, index) => `bar-${index + 1}`), ...Array.from({ length: config.tables ?? 0 }, (_, index) => `table-${index + 1}`)];
   const codes = !spots.length ? '<p class="fine-print">Set a number of seats or tables, save, and a code for each appears here to print.</p>'
@@ -2047,6 +2058,14 @@ function preferencesPanel() {
       ${number('max-open', 'maxOpenRounds', 'Rounds, or drink requests on a tab, one guest can have waiting', config.maxOpenRounds ?? 3, 1, 5)}
       ${check('pickupScan', 'Claim rounds only by scanning the guest’s pickup QR', 'Stops a round going to the wrong person on a busy night.')}
       ${check('allowTransfers', 'Bartenders can hand a round to another bartender', 'Managers always can.')}</div></section>
+    <section class="panel">${panelHeading('Rounds to claim')}<div class="panel-body stack">
+      <p class="fine-print">The order bartenders see waiting rounds in. A head start counts as if the guest had ordered that many minutes earlier, so nobody waits forever.</p>
+      ${rankChoice('smart', 'VIPs and big tippers get a head start', 'Then whoever has waited longest.')}
+      ${rankChoice('fifo', 'First come, first served', 'No head starts.')}
+      ${number('vip-head', 'vipHeadStart', 'VIP head start (minutes)', config.vipHeadStart ?? 5, 0, 15)}
+      ${number('tip-head', 'tipHeadStart', 'Big-tip head start (minutes)', config.tipHeadStart ?? 2, 0, 10)}
+      ${number('big-tip', 'bigTipPercent', 'A big tip is at least (%)', (config.bigTipBps ?? 2500) / 100, 15, 50)}
+      ${vipList}</div></section>
     <section class="panel">${panelHeading('Bar tabs')}<div class="panel-body stack">
       ${check('tabsEnabled', 'Guests can open a tab')}
       ${check('tabSelfOrder', 'Guests order onto their tab from their phone', 'Each drink waits for a bartender to pour it, and only poured drinks are charged.')}
@@ -2929,6 +2948,16 @@ async function sendRefund(order, amount, retry) {
   }, order => paymentLabels[order.payment.state] ?? 'Refund state refreshed.');
 }
 
+// A manager marks a guest a VIP at this bar (or not): their rounds get a head start in Rounds to claim.
+function vipAction(customerId, vip) {
+  return perform(async () => {
+    const result = await request('/vips', { method: 'POST', body: { customerId, vip } });
+    if (state.dashboard) state.dashboard = { ...state.dashboard, vips: result.vips };
+    state.orders = state.orders.map(order => (order.customerId === customerId ? { ...order, vip } : order));
+    return result;
+  }, vip ? 'Marked as a VIP. Their rounds get a head start in Rounds to claim.' : 'No longer a VIP here.');
+}
+
 async function managerAction(path, body, success) {
   return perform(async () => {
     const result = await request(`/${path}`, { method: 'POST', body });
@@ -3767,6 +3796,7 @@ const actionHandlers = {
   claim: id => orderDialog(findOrder(id), 'claim'),
   serve: id => orderDialog(findOrder(id), 'serve'),
   transfer: id => orderDialog(findOrder(id), 'transfer'),
+  vip: value => { const [customerId, on] = String(value).split('|'); return vipAction(customerId, on === '1'); },
   'cancel-order': id => orderDialog(findOrder(id), 'cancel'),
   'confirm-receipt': id => orderDialog(findOrder(id), 'confirm'),
   issue: id => orderDialog(findOrder(id), 'issue'),
@@ -3960,10 +3990,13 @@ document.addEventListener('submit', event => {
       const on = fields.get(key) === 'on';
       if (on !== Boolean(state.config[key])) changes[key] = on;
     }
+    const ranking = fields.get('claimRanking');
+    if (ranking && ranking !== (state.config.claimRanking ?? 'smart')) changes.claimRanking = ranking;
     const idCheck = fields.get('idCheck');
     if (idCheck && idCheck !== state.config.idCheck) changes.idCheck = idCheck;
     const numbers = { tabHold: Math.round(Number(fields.get('tabHold')) * 100), tabCloseHour: Number(fields.get('tabCloseHour')),
-      tabGraceMinutes: Number(fields.get('tabGraceMinutes')), maxOpenRounds: Number(fields.get('maxOpenRounds')), barSeats: Number(fields.get('barSeats')), tables: Number(fields.get('tables')) };
+      tabGraceMinutes: Number(fields.get('tabGraceMinutes')), maxOpenRounds: Number(fields.get('maxOpenRounds')), barSeats: Number(fields.get('barSeats')), tables: Number(fields.get('tables')),
+      vipHeadStart: Number(fields.get('vipHeadStart')), tipHeadStart: Number(fields.get('tipHeadStart')), bigTipBps: Math.round(Number(fields.get('bigTipPercent')) * 100) };
     for (const [key, value] of Object.entries(numbers)) if (Number.isSafeInteger(value) && value !== state.config[key]) changes[key] = value;
     if (changes.barSeats !== undefined || changes.tables !== undefined) state.spotQr = null;
     return Object.keys(changes).length ? managerAction('config', changes, 'Preferences saved.').then(() => loadSpotQr()) : toast('No setting changed.');

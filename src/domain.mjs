@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { popularity, starterCatalog } from './catalog.mjs';
+import { rankWaiting, rankingDefaults, rankingLimits } from './claim-ranking.mjs';
 import { moveRenamedVenues, venueInfo, venueList, venues } from './venues.mjs';
 import { BridgeError } from './bridge/errors.mjs';
 import { addDays, businessDate, isBusinessDate, nextDate, nextLocalHour } from './bridge/business-date.mjs';
@@ -118,6 +119,11 @@ const configFields = Object.freeze({
   maxOpenRounds: { column: 'max_open_rounds', valid: integerBetween(1, 5) },
   barSeats: { column: 'bar_seats', valid: integerBetween(0, 60) },
   tables: { column: 'table_count', valid: integerBetween(0, 60) },
+  // "Rounds to claim" order (src/claim-ranking.mjs).
+  claimRanking: { column: 'claim_ranking', valid: (value) => ['smart', 'fifo'].includes(value) },
+  vipHeadStart: { column: 'vip_head_start', valid: integerBetween(0, rankingLimits.vipHeadStart) },
+  tipHeadStart: { column: 'tip_head_start', valid: integerBetween(0, rankingLimits.tipHeadStart) },
+  bigTipBps: { column: 'big_tip_bps', valid: integerBetween(...rankingLimits.bigTipBps) },
 });
 const encodeConfig = (value) => (typeof value === 'boolean' ? Number(value) : value);
 // Toast has no preparation times: estimates by category, editable by the manager, always labelled estimated.
@@ -400,6 +406,8 @@ export class RoundsService {
       idCheck: row?.id_check ?? 'bartender', roundsEnabled: row ? Boolean(row.rounds_enabled) : true,
       tabSelfOrder: row ? Boolean(row.tab_self_order) : true, tabSavedCards: row ? Boolean(row.tab_saved_cards) : true,
       walkoutClose: row ? Boolean(row.walkout_close) : true, pickupScan: Boolean(row?.pickup_scan),
+      claimRanking: row?.claim_ranking ?? rankingDefaults.claimRanking, vipHeadStart: row?.vip_head_start ?? rankingDefaults.vipHeadStart,
+      tipHeadStart: row?.tip_head_start ?? rankingDefaults.tipHeadStart, bigTipBps: row?.big_tip_bps ?? rankingDefaults.bigTipBps,
       allowTransfers: row ? Boolean(row.allow_transfers) : true, maxOpenRounds: row?.max_open_rounds ?? 3,
       barSeats: row?.bar_seats ?? 0, tables: row?.table_count ?? 0 };
   }
@@ -629,7 +637,7 @@ export class RoundsService {
     return this.#db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY position').all(orderId);
   }
 
-  #view(row, actor, lines = this.#lines(row.id)) {
+  #view(row, actor, lines = this.#lines(row.id), ranking = null) {
     const customerToken = actor.role === 'customer' && actor.id === row.customer_id &&
       row.payment_state === 'authorization_confirmed' && Date.now() < row.expires_at;
     // Guests see their own order, not the venue's POS, settlement or provider bookkeeping.
@@ -647,7 +655,12 @@ export class RoundsService {
       expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
       issue: row.service_issue ? (staff ? JSON.parse(row.service_issue) : { reason: JSON.parse(row.service_issue).reason }) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route }),
       ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }),
-      ...(this.#bigTip && { bigTip: JSON.parse(row.checkout_request).tipBps >= this.#bigTip.minTipBps }) };
+      ...(this.#bigTip && { bigTip: JSON.parse(row.checkout_request).tipBps >= this.#bigTip.minTipBps }),
+      ...(staff && this.#rankFields(row, ranking ?? this.#ranking(row.venue_id))) };
+  }
+
+  #rankFields(row, { vips, ranked }) {
+    return { vip: vips.has(row.customer_id), ...(ranked.has(row.id) && { queue: ranked.get(row.id) }) };
   }
 
   refundsFor(actor, id) {
@@ -670,6 +683,45 @@ export class RoundsService {
     return this.#views(rows, actor);
   }
 
+  // Staff views only: every bartender's phone shows the same "Rounds to claim" order, worked out here (src/claim-ranking.mjs)
+  // from all of this bar's waiting rounds, so a single order reads the same as it does in the list. Guests never see it.
+  #ranking(venueId) {
+    const vips = new Set(this.#db.prepare('SELECT customer_id FROM venue_vips WHERE venue_id = ?').all(venueId).map((row) => row.customer_id));
+    const waiting = this.#db.prepare(`SELECT id, customer_id, created_at, checkout_request FROM orders WHERE venue_id = ? AND owner_id IS NULL
+      AND closed_at IS NULL AND payment_state = 'authorization_confirmed' AND fulfillment = 'waiting'`).all(venueId);
+    const ranked = rankWaiting(waiting.map((row) => ({ id: row.id, createdAt: row.created_at, tipBps: JSON.parse(row.checkout_request).tipBps ?? 0,
+      vip: vips.has(row.customer_id) })), this.config(venueId));
+    return { vips, ranked };
+  }
+
+  // A manager marks a guest who has ordered or opened a tab at this bar as a VIP here (head start in "Rounds to claim").
+  markVip(actor, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const { customerId, vip } = request;
+    requireCondition(typeof customerId === 'string' && customerId.length > 0 && customerId.length <= 200 && typeof vip === 'boolean',
+      422, 'invalid_vip', 'Say which guest and whether they are a VIP.');
+    transaction(this.#db, () => {
+      const guest = this.#db.prepare(`SELECT customer_name AS name FROM (SELECT customer_name, created_at FROM orders WHERE venue_id = ? AND customer_id = ?
+        UNION ALL SELECT customer_name, created_at FROM tabs WHERE venue_id = ? AND customer_id = ?) ORDER BY created_at DESC LIMIT 1`)
+        .get(actor.venueId, customerId, actor.venueId, customerId);
+      requireCondition(guest, 404, 'guest_not_found', 'That guest has not ordered at this bar.');
+      if (vip) {
+        this.#db.prepare(`INSERT INTO venue_vips(venue_id, customer_id, name, marked_by, marked_at) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(venue_id, customer_id) DO UPDATE SET name = excluded.name`).run(actor.venueId, customerId, guest.name, actor.id, Date.now());
+      } else {
+        this.#db.prepare('DELETE FROM venue_vips WHERE venue_id = ? AND customer_id = ?').run(actor.venueId, customerId);
+      }
+      this.#event(actor.venueId, null, vip ? 'guest.vip_marked' : 'guest.vip_unmarked', actor.id, null, { customerId });
+    });
+    return { vips: this.#vips(actor.venueId) };
+  }
+
+  #vips(venueId) {
+    return this.#db.prepare('SELECT customer_id, name, marked_at FROM venue_vips WHERE venue_id = ? ORDER BY name')
+      .all(venueId).map((row) => ({ customerId: row.customer_id, name: row.name, markedAt: row.marked_at }));
+  }
+
   // Managers only: every order of the venue, newest first, a page at a time (refunds of a past night, lookups).
   // `before` is the number of the oldest order already shown; the answer's `before` asks for the next page, or is null.
   orderHistory(actor, { before = null, limit = 50 } = {}) {
@@ -688,7 +740,10 @@ export class RoundsService {
     const lines = new Map(rows.map((row) => [row.id, []]));
     for (const line of this.#db.prepare(`SELECT * FROM order_lines WHERE order_id IN (SELECT value FROM json_each(?))
       ORDER BY order_id, position`).all(JSON.stringify(rows.map((row) => row.id)))) lines.get(line.order_id).push(line);
-    return rows.map((row) => this.#view(row, actor, lines.get(row.id)));
+    // One ranking per venue for the whole list (a staff list is one bar's).
+    const rankings = new Map();
+    const ranking = (venueId) => (actor.role === 'customer' ? null : rankings.get(venueId) ?? rankings.set(venueId, this.#ranking(venueId)).get(venueId));
+    return rows.map((row) => this.#view(row, actor, lines.get(row.id), ranking(row.venue_id)));
   }
 
   getOrder(actor, id) {
@@ -1864,6 +1919,7 @@ export class RoundsService {
   forgetPerson(userId) {
     requireCondition(typeof userId === 'string' && userId.length > 0, 422, 'invalid_person', 'Which account to forget is missing.');
     const { pushSubscriptions, appDevices } = this.forgetAppDevices(userId);
+    this.#db.prepare('DELETE FROM venue_vips WHERE customer_id = ?').run(userId);
     // A saved card on an open tab is removed with the account, so no bigger hold is ever placed on it. The tab itself stays
     // open within the hold the guest approved; the bartender closes it as usual.
     const released = transaction(this.#db, () => this.#db.prepare('SELECT id, venue_id, version FROM tabs WHERE customer_id = ?').all(userId)
@@ -3048,6 +3104,7 @@ export class RoundsService {
         .map((row) => ({ id: row.id, orderId: row.order_id, type: row.type, actorId: row.actor_id, version: row.version,
           createdAt: row.created_at, detail: JSON.parse(row.detail) })),
       reconciliation: this.#compareSimulator(actor.venueId, accounting),
+      vips: this.#vips(actor.venueId),
       closeoutExport: this.#closeoutExport(actor.venueId, accounting),
       integrations: [
         this.payments.kind === 'simulator'

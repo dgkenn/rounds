@@ -494,6 +494,11 @@ dialog::backdrop { background: #070B18d0; }
 .big-tip-mark { justify-self: start; padding: 4px 12px; border-radius: var(--r-control); background: #0E1630; color: #F6D58E; font-family: var(--display); font-weight: 800; font-size: 1.25rem; line-height: 1.1; }
 .pickup-hero.is-handoff .big-tip-mark { justify-self: center; margin-bottom: 8px; }
 .chip-big-tip { color: #0E1630; border-color: #F2B33D; background: #F2B33D; font-weight: 600; }
+.chip-vip { color: #0E1630; border-color: #C9A8FF; background: #C9A8FF; font-weight: 700; margin-right: 4px; }
+button.claim-row.is-vip { box-shadow: inset 4px 0 0 #C9A8FF; padding-left: 12px; }
+.vip-list h3 { margin: 6px 0; font-size: 1rem; }
+.vip-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.vip-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .claim-row.is-big-tip { box-shadow: inset 3px 0 0 #F2B33D; padding-left: 8px; }
 .claim-guest { display: grid; gap: 4px; justify-items: start; min-width: 0; }
 .ticket-heading .chip-big-tip { margin-top: 4px; }
