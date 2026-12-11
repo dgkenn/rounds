@@ -4859,7 +4859,7 @@ const actionHandlers = {
   'exit-demo': exitDemo,
   'change-bar': () => { state.pickBar = true; state.barSearch = ''; render(); },
   'passkey-sign-in': passkeySignIn,
-  'passkey-remove': id => accountCall('/account/passkey-remove', { id }, 'Passkey removed. It no longer signs in to your account.'),
+  'passkey-remove': id => accountCall('/account/passkey-remove', { id }, 'Passkey removed. It no longer signs in, and any other phone it signed in is signed out.'),
   'apple-native': async value => {
     if (state.busy) return;
     state.busy = true;

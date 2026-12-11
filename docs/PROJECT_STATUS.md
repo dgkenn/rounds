@@ -222,9 +222,10 @@ Design: `docs/superpowers/specs/2026-12-11-passkeys-design.md`.
   - Google or Apple proving the email of an account nobody had confirmed removes its passkeys. Someone who signed up with another person's email can't keep a way in.
   - A Google or Apple account adds its first password only within 15 minutes of signing in, the same rule as for adding Face ID. Before this, a stolen session could set a password and use it to add a passkey.
   - Not changed: removing a passkey needs no password, so a stolen session could remove one. That locks nobody out, because the password still works.
+  - **Closed 2026-12-11 (review nit):** removing a passkey now also signs out every other device that passkey signed in (a lost phone). Each sign-in records which passkey opened it (`user_sessions.passkey_id`, added on start like the other late columns); the device doing the removing stays signed in, and password, Google and Apple sign-ins are untouched. The toast says so. Test: `passkeys.test` "removing a passkey signs out the other devices it signed in, and nothing else". Mutation checks, each caught: the sign-in not recording its passkey; the remover signed out too; no sign-ins ended; every sign-in ended.
 
 Tests:
-- `test/passkeys.test.mjs` (12), with a software authenticator (ES256, a hand-built "none" attestation). It covers:
+- `test/passkeys.test.mjs` (13), with a software authenticator (ES256, a hand-built "none" attestation). It covers:
   - add, then sign in;
   - a replayed challenge, another browser's challenge, no cookie, wrong origin, wrong host, unknown challenge;
   - no user verification, on add and on sign-in;

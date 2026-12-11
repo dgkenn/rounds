@@ -106,6 +106,9 @@ export class Identity {
     for (const column of ["settings TEXT NOT NULL DEFAULT '{}'", 'adult_confirmed_at INTEGER']) {
       try { db.exec(`ALTER TABLE users ADD COLUMN ${column}`); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
     }
+    // Which passkey opened a sign-in, so removing the passkey ends the sign-ins it opened on other devices (null: a password,
+    // Google or Apple). Added after launch, like the columns above.
+    try { db.exec('ALTER TABLE user_sessions ADD COLUMN passkey_id TEXT'); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
     this.sweep();
     // A new owner password in the server settings ends every owner sign-in made with the old one (security finding 10).
     db.exec('CREATE TABLE IF NOT EXISTS identity_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -313,10 +316,10 @@ export class Identity {
 
   // ---- Browser sign-ins (HttpOnly cookie) ---------------------------------------------------------------------------
 
-  createSession(userId, remember) {
+  createSession(userId, remember, { passkeyId = null } = {}) {
     const value = token();
-    this.#db.prepare('INSERT INTO user_sessions VALUES (?, ?, ?, ?)')
-      .run(digest(value), userId, Number(Boolean(remember)), Date.now() + (remember ? rememberSeconds * 1000 : browserSessionMs));
+    this.#db.prepare('INSERT INTO user_sessions (token_hash, user_id, remember, expires_at, passkey_id) VALUES (?, ?, ?, ?, ?)')
+      .run(digest(value), userId, Number(Boolean(remember)), Date.now() + (remember ? rememberSeconds * 1000 : browserSessionMs), passkeyId);
     return value;
   }
 
@@ -461,10 +464,18 @@ export class Identity {
     return result.changes === 1;
   }
 
-  removePasskey(userId, id) {
+  // Removing a passkey also ends every sign-in it opened (a lost phone), except the one doing the removing (keepSession).
+  removePasskey(userId, id, keepSession = null) {
     this.#user(userId);
-    const result = this.#db.prepare('DELETE FROM passkeys WHERE user_id = ? AND id = ?').run(userId, typeof id === 'string' ? id : '');
-    if (!result.changes) throw fail(404, 'PASSKEY_NOT_FOUND', 'That passkey is not on your account.');
+    const passkeyId = typeof id === 'string' ? id : '';
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.#db.prepare('DELETE FROM passkeys WHERE user_id = ? AND id = ?').run(userId, passkeyId);
+      if (!result.changes) throw fail(404, 'PASSKEY_NOT_FOUND', 'That passkey is not on your account.');
+      this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND passkey_id = ? AND token_hash != ?')
+        .run(userId, passkeyId, isToken(keepSession) ? digest(keepSession) : '');
+      this.#db.exec('COMMIT');
+    } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
     return this.passkeysFor(userId);
   }
 

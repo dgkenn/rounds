@@ -310,3 +310,30 @@ test('a Google or Apple account adds a first password only within 15 minutes of 
   await identity.setPassword(userId, { next: 'my own password 12' }, identity.createSession(userId, false));
   db.close();
 });
+
+// Review nit, closed 2026-12-11: removing a passkey also ends the sign-ins it opened on other devices (a lost phone), so
+// "Remove" really takes that phone off the account. The device doing the removing stays signed in, and so do sign-ins made
+// with a password.
+test('removing a passkey signs out the other devices it signed in, and nothing else', async (t) => {
+  const { call, cookieOf, signUp, addPasskey, signInWith } = await setup(t);
+  const laptop = await signUp('ada@example.com');
+  const phoneKey = authenticator();
+  const otherKey = authenticator();
+  assert.equal((await addPasskey(laptop, phoneKey)).status, 200);
+  assert.equal((await addPasskey(laptop, otherKey)).status, 200);
+  const lostPhone = cookieOf(await signInWith(phoneKey));
+  const lostPhoneAgain = cookieOf(await signInWith(phoneKey));
+  const tablet = cookieOf(await signInWith(otherKey));
+  const password = cookieOf(await call('/api/login', { body: { username: 'ada@example.com', password: guestPassword } }));
+  for (const cookie of [lostPhone, lostPhoneAgain, tablet, password]) assert.equal((await call('/api/account', { cookie })).status, 200);
+
+  // From the laptop: remove the lost phone's passkey. Both of its sign-ins end; the rest stay.
+  assert.equal((await call('/api/account/passkey-remove', { cookie: laptop, body: { id: phoneKey.id } })).status, 200);
+  assert.equal((await call('/api/account', { cookie: lostPhone })).status, 401);
+  assert.equal((await call('/api/account', { cookie: lostPhoneAgain })).status, 401);
+  for (const cookie of [laptop, tablet, password]) assert.equal((await call('/api/account', { cookie })).status, 200);
+
+  // Removing a passkey from the device it signed in keeps that device signed in (it just took the passkey off).
+  assert.equal((await call('/api/account/passkey-remove', { cookie: tablet, body: { id: otherKey.id } })).status, 200);
+  assert.equal((await call('/api/account', { cookie: tablet })).status, 200);
+});

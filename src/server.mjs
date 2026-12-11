@@ -571,7 +571,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             takeChallenge: (challenge) => Boolean(taken = identity.takePasskeyChallenge(challenge, 'sign-in', { binder })) });
           if (!taken || !identity.usePasskey(found.credential.id, found.credential.counter, newCounter)) throw fail(401, 'PASSKEY_FAILED', 'Face ID sign-in didn’t work. Try again, or use your password.');
           addressFailures.forgive(address);
-          res.setHeader('Set-Cookie', [passkeyCookie(''), ...accountCookie(identity.createSession(found.userId, taken.remember), taken.remember)]);
+          res.setHeader('Set-Cookie', [passkeyCookie(''), ...accountCookie(identity.createSession(found.userId, taken.remember, { passkeyId: found.credential.id }), taken.remember)]);
           return json(200, { data: { ...identity.profile(found.userId), required: true } });
         }
         if (req.method === 'POST' && path === '/api/signup') {
@@ -688,7 +688,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             identity.addPasskey(signedIn, { ...added, name: deviceName(req.headers['user-agent']) });
             return json(200, { data: profile() });
           }
-          if (action === 'passkey-remove') { identity.removePasskey(signedIn, body.id); return json(200, { data: profile() }); }
+          if (action === 'passkey-remove') { identity.removePasskey(signedIn, body.id, accountToken); return json(200, { data: profile() }); }
           if (action === 'confirm-age') { identity.confirmAdult(signedIn); return json(200, { data: profile() }); }
           if (action === 'password') {
             await checked(() => identity.setPassword(signedIn, { current: body.current, next: body.next }, accountToken));
