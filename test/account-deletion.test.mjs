@@ -17,10 +17,10 @@ test('forgetPerson removes every push subscription of that account and nobody el
   svc.subscribePush({ venueId, id: 'user-ada', role: 'customer' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/ada-phone', keys: keys() });
   svc.subscribePush({ venueId, id: 'user-ada', role: 'manager' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/ada-ipad', keys: keys() });
   svc.subscribePush({ venueId, id: 'user-bo', role: 'customer' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/bo-phone', keys: keys() });
-  assert.deepEqual(svc.forgetPerson('user-ada'), { pushSubscriptions: 2 });
-  assert.deepEqual(svc.forgetPerson('user-ada'), { pushSubscriptions: 0 });
+  assert.deepEqual(svc.forgetPerson('user-ada'), { pushSubscriptions: 2, appDevices: 0 });
+  assert.deepEqual(svc.forgetPerson('user-ada'), { pushSubscriptions: 0, appDevices: 0 });
   assert.throws(() => svc.forgetPerson(''), (error) => error.status === 422);
   // Bo's phone still gets notices.
   svc.subscribePush({ venueId, id: 'user-bo', role: 'customer' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/bo-phone', keys: keys() });
-  assert.deepEqual(svc.forgetPerson('user-bo'), { pushSubscriptions: 1 });
+  assert.deepEqual(svc.forgetPerson('user-bo'), { pushSubscriptions: 1, appDevices: 0 });
 });

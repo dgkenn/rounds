@@ -467,6 +467,8 @@ dialog::backdrop { background: #070B18d0; }
 .handoff-number.long { font-size: min(56vw, 36svh); }
 .handoff-word { font-family: var(--display); font-weight: 800; font-size: clamp(2.2rem, 11vw, 4rem); line-height: 1; }
 .handoff-tip { margin-top: 16px; font-size: .85rem; font-weight: 600; }
+/* The app turns the brightness up itself (RoundsDevice), so the hint is only for browsers. */
+.in-app .handoff-tip { display: none; }
 .pickup-hero.is-black.is-handoff { background: var(--order); color: #000; }
 .pickup-hero.is-black.is-handoff::after { background: var(--order); }
 .pickup-hero.is-handoff .black-mark { margin-bottom: 8px; color: #000; }

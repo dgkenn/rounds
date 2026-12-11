@@ -37,6 +37,9 @@ const ROUTES = [
   ['GET', '/api/closeouts'], ['GET', '/api/closeouts/draft/:date'], ['POST', '/api/closeouts/:date/issue'],
   ['POST', '/api/closeouts/:id/entered'], ['POST', '/api/closeouts/:id/verify'], ['POST', '/api/closeouts/:id/waive'],
   ['POST', '/api/simulator/toast/enter'], ['POST', '/api/demo/patron'], ['GET', '/api/push/key'], ['POST', '/api/push/subscribe'],
+  // The iPhone app's notification address: every role registers its own phone; a person can only unbind their own
+  // (test/app-notifications.test.mjs: venue and person scoping, rebinding, mutation-checked).
+  ['POST', '/api/push/app'], ['POST', '/api/push/app/remove'],
   ['GET', '/api/tabs'], ['POST', '/api/tabs'], ['GET', '/api/tabs/:id'], ['GET', '/api/tabs/:id/qr'],
   ...['drinks', 'remove', 'tip', 'raise', 'close', 'card'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
   // A bar's own Square account: managers of that venue only; the callback is spent by its single-use state (test/square-connect.test.mjs).

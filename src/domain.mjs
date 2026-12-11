@@ -4,6 +4,7 @@ import { popularity, prototypeCatalog } from './catalog.mjs';
 import { BridgeError } from './bridge/errors.mjs';
 import { addDays, businessDate, isBusinessDate, nextDate, nextLocalHour } from './bridge/business-date.mjs';
 import { createVapidKeys, isPushEndpoint, isPushKeys, sendWebPush } from './push.mjs';
+import { deviceGone, isDeviceToken, worthRetry } from './notice-rules.mjs';
 import { buildCloseout, matchChecks, verifyCloseout } from './bridge/closeout.mjs';
 import { openRoundsDb, openRoundsDbReadOnly, transaction } from './db.mjs';
 import { ProviderSimulator, SimulatorRetry } from './simulator.mjs';
@@ -244,19 +245,27 @@ export class RoundsService {
   #closed = false;
   // Web Push transport for the bar-close notice: { fetchImpl, subject } or null (demo, tests and local runs send nothing).
   #push = null;
+  // APNs transport for the iPhone app: { send(token, payload, options), close() } (src/apns.mjs), or null.
+  #apns = null;
+  #noticeKick = null;
+  #noticeRun = null;
   // In-process: a second attempt on a key joins the running one instead of calling the provider again.
   #inflight = new Map();
 
   // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
   // staff: { isBartender(venueId, id) }, who may own and work orders. Defaults to the local Bartender A and B.
   constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
-    payments = (simulator) => new SimulatorPayments(simulator), push = null,
+    payments = (simulator) => new SimulatorPayments(simulator), push = null, apns = null,
     holdLimits = { perHour: maxHoldsPerHour, declinesPerHour: maxDeclinesPerHour } }) {
     this.#staff = staff;
     this.#holdLimits = holdLimits;
     if (push) {
       if (typeof push.fetchImpl !== 'function' || !/^(https:\/\/|mailto:)/.test(push.subject ?? '')) throw new Error('Web Push needs a fetch function and an https: or mailto: subject');
       this.#push = { fetchImpl: push.fetchImpl, subject: push.subject };
+    }
+    if (apns) {
+      if (typeof apns.send !== 'function') throw new Error('APNs needs a send function');
+      this.#apns = apns;
     }
     if (black) {
       if (!Number.isSafeInteger(black.minTipBps) || black.minTipBps < 0 || black.minTipBps > 10000) throw new Error('Rounds Black needs a minimum tip between 0 and 10000 basis points');
@@ -304,6 +313,8 @@ export class RoundsService {
   close() {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#noticeKick) clearImmediate(this.#noticeKick);
+    this.#apns?.close?.();
     this.payments?.close?.();
     this.simulator?.close();
     this.#db.close();
@@ -642,6 +653,7 @@ export class RoundsService {
       .run(...Object.values(changes), Date.now(), order.id, order.version);
     if (update.changes !== 1) throw new Error('Order fencing invariant failed');
     this.#event(order.venue_id, order.id, type, actorId, order.version + 1, detail);
+    this.#orderNotice(order, changes);
   }
 
   // Money still on its way on this venue's payment account: holds not yet captured or released, open tabs, saved cards, pending or
@@ -1593,6 +1605,10 @@ export class RoundsService {
         const current = this.#tab(row.id);
         if (current.state !== 'open' || current.notified_at !== null) return null;
         this.#advanceTab(current, { notified_at: now }, 'tab.closing_notice', 'tab-worker');
+        // In the same transaction: the tab is marked notified only together with its queued phone notice.
+        this.#queueNotice(current.venue_id, { role: 'customer', personId: current.customer_id }, { kind: 'closing',
+          title: 'Bar’s closing', body: 'Close your tab with your bartender. Open tabs close by themselves soon.', url: '/#tab', collapseId: `closing-${current.id}` },
+        { transports: ['apns'] });
         return current;
       });
       if (tab) notices.push(this.#notifyGuest(tab.venue_id, tab.customer_id, { title: 'Bar’s closing',
@@ -1632,7 +1648,8 @@ export class RoundsService {
   // A deleted account's notification addresses (as guest and as manager, at every bar). Its orders stay as receipts.
   forgetPerson(userId) {
     requireCondition(typeof userId === 'string' && userId.length > 0, 422, 'invalid_person', 'Which account to forget is missing.');
-    return { pushSubscriptions: Number(this.#db.prepare('DELETE FROM push_subscriptions WHERE customer_id = ?').run(userId).changes) };
+    return { pushSubscriptions: Number(this.#db.prepare('DELETE FROM push_subscriptions WHERE customer_id = ?').run(userId).changes),
+      appDevices: Number(this.#db.prepare('DELETE FROM apns_devices WHERE person_id = ?').run(userId).changes) };
   }
 
   // A guest subscribes for tab notices; a manager subscribes a phone for monitoring alerts (src/alerts.mjs).
@@ -1662,6 +1679,176 @@ export class RoundsService {
       const status = await sendWebPush(subscription, payload, { keys, subject: this.#push.subject, fetchImpl: this.#push.fetchImpl });
       if ([404, 410].includes(status) && !this.#closed) this.#db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(subscription.endpoint);
     }));
+  }
+
+  // ---- Notifications for the iPhone app (APNs) and browsers (Web Push) ---------------------------------------------------
+  // A notice is queued in the same transaction as the change it announces (notice_outbox), sent after commit, retried for up
+  // to 15 minutes while Apple or the push service can't be reached, then dropped. It never changes an order or moves money.
+  // Guests hear about their own orders only; bartenders about their own venue's new orders.
+
+  pushOptions() { return { web: Boolean(this.#push), app: Boolean(this.#apns) }; }
+
+  // The app reports its device token after the person allows notifications. The token moves to whoever signed in last.
+  registerAppDevice(actor, request) {
+    requireActor(actor, this.#staff, 'customer', 'bartender', 'manager');
+    expectInput(request);
+    requireCondition(this.#apns, 404, 'push_unavailable', 'Notifications are not set up on this server.');
+    requireCondition(isDeviceToken(request.token), 422, 'invalid_device', 'This phone’s notification address is not valid.');
+    const token = request.token.toLowerCase();
+    transaction(this.#db, () => {
+      // A phone that changes hands drops anything still queued for the last person (a retry could carry their pickup code).
+      const before = this.#db.prepare('SELECT venue_id, person_id, role FROM apns_devices WHERE token = ?').get(token);
+      if (before && (before.venue_id !== actor.venueId || before.person_id !== actor.id || before.role !== actor.role)) {
+        this.#db.prepare(`DELETE FROM notice_outbox WHERE transport = 'apns' AND target = ?`).run(token);
+      }
+      this.#db.prepare(`INSERT INTO apns_devices(token, venue_id, person_id, role, created_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(token) DO UPDATE SET venue_id = excluded.venue_id, person_id = excluded.person_id, role = excluded.role, created_at = excluded.created_at`)
+        .run(token, actor.venueId, actor.id, actor.role, Date.now());
+      this.#db.prepare(`DELETE FROM apns_devices WHERE venue_id = ? AND person_id = ? AND role = ? AND token NOT IN
+        (SELECT token FROM apns_devices WHERE venue_id = ? AND person_id = ? AND role = ? ORDER BY created_at DESC LIMIT 5)`)
+        .run(actor.venueId, actor.id, actor.role, actor.venueId, actor.id, actor.role);
+    });
+    return { registered: true };
+  }
+
+  // Before signing out the app unbinds its phone, so the next person to use it doesn't get this person's notices.
+  unregisterAppDevice(actor, request) {
+    requireActor(actor, this.#staff, 'customer', 'bartender', 'manager');
+    expectInput(request);
+    requireCondition(isDeviceToken(request.token), 422, 'invalid_device', 'This phone’s notification address is not valid.');
+    const token = request.token.toLowerCase();
+    const removed = transaction(this.#db, () => {
+      const count = Number(this.#db.prepare('DELETE FROM apns_devices WHERE token = ? AND person_id = ?').run(token, actor.id).changes);
+      if (count) this.#db.prepare(`DELETE FROM notice_outbox WHERE transport = 'apns' AND target = ?`).run(token);
+      return count;
+    });
+    return { removed };
+  }
+
+  // "Sign out other devices" (a lost phone) and removal from a bar's staff: the person's phones stop hearing anything, including
+  // notices still waiting to be retried. The phone in hand registers again on its next load.
+  forgetAppDevices(personId, { venueId = null, roles = null } = {}) {
+    return transaction(this.#db, () => {
+      const devices = this.#db.prepare('SELECT token, venue_id, role FROM apns_devices WHERE person_id = ?').all(personId)
+        .filter((row) => (venueId === null || row.venue_id === venueId) && (roles === null || roles.includes(row.role)));
+      for (const { token } of devices) {
+        this.#db.prepare('DELETE FROM apns_devices WHERE token = ?').run(token);
+        this.#db.prepare(`DELETE FROM notice_outbox WHERE transport = 'apns' AND target = ?`).run(token);
+      }
+      return { appDevices: devices.length };
+    });
+  }
+
+  // Inside a transaction: one outbox row per device that should hear this.
+  #queueNotice(venueId, { role, personId = null }, notice, { transports = ['apns', 'web'] } = {}) {
+    const now = Date.now();
+    const insert = this.#db.prepare(`INSERT INTO notice_outbox(venue_id, transport, target, payload, next_attempt_at, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    let queued = 0;
+    if (this.#apns && transports.includes('apns')) {
+      const devices = personId
+        ? this.#db.prepare('SELECT token FROM apns_devices WHERE venue_id = ? AND role = ? AND person_id = ?').all(venueId, role, personId)
+        : this.#db.prepare('SELECT token, person_id FROM apns_devices WHERE venue_id = ? AND role = ?').all(venueId, role)
+          // Someone removed from the bar's staff no longer hears about its orders.
+          .filter((row) => role !== 'bartender' || this.#staff.isBartender(venueId, row.person_id));
+      const payload = JSON.stringify({ aps: { alert: { title: notice.title, body: notice.body }, sound: 'default', 'thread-id': notice.kind,
+        ...(Number.isSafeInteger(notice.badge) && { badge: notice.badge }) }, url: notice.url, kind: notice.kind, collapseId: notice.collapseId ?? null });
+      for (const { token } of devices) { insert.run(venueId, 'apns', token, payload, now, now + 15 * 60_000, now); queued += 1; }
+    }
+    // Browser notices go to guests only (managers' browsers get monitoring alerts, src/alerts.mjs).
+    if (this.#push && transports.includes('web') && role === 'customer' && personId) {
+      const payload = JSON.stringify({ title: notice.title, body: notice.body, url: notice.url, tag: 'rounds-order' });
+      for (const { endpoint } of this.#db.prepare(`SELECT endpoint FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? AND role = 'customer'`).all(venueId, personId)) {
+        insert.run(venueId, 'web', endpoint, payload, now, now + 15 * 60_000, now);
+        queued += 1;
+      }
+    }
+    if (queued) this.#kickNotices();
+  }
+
+  // After the current transaction commits (setImmediate runs after this synchronous work), send what is due.
+  #kickNotices() {
+    if (this.#noticeKick || this.#closed) return;
+    this.#noticeKick = setImmediate(() => { this.#noticeKick = null; this.flushNotices().catch(() => {}); });
+    this.#noticeKick.unref?.();
+  }
+
+  #pickupCode(order) {
+    const title = (value) => String(value).toLowerCase().replace(/(^|[\s-])\p{L}/gu, (letter) => letter.toUpperCase());
+    return `${title(colors[order.number % colors.length])} ${title(order.word)} ${order.number}`;
+  }
+
+  #orderNotice(order, changes) {
+    if (!this.#push && !this.#apns) return;
+    const guest = { role: 'customer', personId: order.customer_id };
+    const code = this.#pickupCode(order);
+    if (changes.payment_state === 'authorization_confirmed' && changes.fulfillment === 'waiting' && !order.tab_id) {
+      const drinks = this.#lines(order.id).length;
+      const waiting = this.#db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE venue_id = ? AND fulfillment = 'waiting'
+        AND payment_state = 'authorization_confirmed' AND closed_at IS NULL`).get(order.venue_id).n;
+      this.#queueNotice(order.venue_id, { role: 'bartender' }, { kind: 'new-order', title: 'New order waiting',
+        body: `${code}: ${drinks} ${drinks === 1 ? 'drink' : 'drinks'}.`, url: '/', badge: Number(waiting), collapseId: order.id });
+    }
+    // Only the capture itself: a declined refund also returns the order to capture_confirmed, and must not repeat these.
+    const captured = changes.payment_state === 'capture_confirmed' && (order.payment_state === 'authorization_confirmed' ||
+      (order.payment_state.startsWith('capture_') && order.payment_state !== 'capture_confirmed'));
+    if (captured && order.tab_id) {
+      const total = JSON.parse(order.money).total;
+      this.#queueNotice(order.venue_id, guest, { kind: 'tab-closed', title: 'Your tab is closed',
+        body: `$${(total / 100).toFixed(2)} charged to your card. Thanks for coming in.`, url: '/#orders', collapseId: order.id });
+    } else if (captured && changes.fulfillment === 'preparing') {
+      this.#queueNotice(order.venue_id, guest, { kind: 'claimed', title: 'Your bartender has your order',
+        body: `Making it now. Your pickup code is ${code}.`, url: '/#orders', collapseId: order.id });
+    } else if (changes.fulfillment === 'ready' && order.fulfillment !== 'ready' && !order.tab_id && (!changes.payment_state || captured)) {
+      const ready = this.#db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE venue_id = ? AND customer_id = ? AND fulfillment = 'ready'
+        AND closed_at IS NULL`).get(order.venue_id, order.customer_id).n;
+      this.#queueNotice(order.venue_id, guest, { kind: 'ready', title: 'Your drinks are ready',
+        body: `Head to the bar and show ${code}.`, url: '/#orders', badge: Math.max(1, Number(ready)), collapseId: order.id });
+    }
+  }
+
+  // Sends what is due. Called after a queued notice commits and on each worker tick (retries). One run at a time.
+  flushNotices() {
+    this.#noticeRun ??= this.#sendNotices().finally(() => { this.#noticeRun = null; });
+    return this.#noticeRun;
+  }
+
+  async #sendNotices() {
+    for (let round = 0; round < 10 && !this.#closed; round += 1) {
+      const now = Date.now();
+      this.#db.prepare('DELETE FROM notice_outbox WHERE expires_at <= ? OR attempts >= 5').run(now);
+      const due = this.#db.prepare('SELECT * FROM notice_outbox WHERE next_attempt_at <= ? ORDER BY id LIMIT 50').all(now);
+      if (!due.length) return;
+      // Leased for a minute so an overlapping caller (another process on the same database) doesn't send it twice.
+      const lease = this.#db.prepare('UPDATE notice_outbox SET next_attempt_at = ?, attempts = attempts + 1 WHERE id = ? AND next_attempt_at = ?');
+      const mine = due.filter((row) => lease.run(now + 60_000, row.id, row.next_attempt_at).changes === 1);
+      await Promise.all(mine.map(async (row) => {
+        const result = await this.#deliver(row);
+        if (this.#closed) return;
+        if (worthRetry(result)) {
+          this.#db.prepare('UPDATE notice_outbox SET next_attempt_at = ? WHERE id = ?').run(Date.now() + 15_000 * 2 ** row.attempts, row.id);
+          return;
+        }
+        this.#db.prepare('DELETE FROM notice_outbox WHERE id = ?').run(row.id);
+        if (deviceGone(result)) {
+          if (row.transport === 'apns') this.#db.prepare('DELETE FROM apns_devices WHERE token = ?').run(row.target);
+          else this.#db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(row.target);
+        }
+      }));
+    }
+  }
+
+  async #deliver(row) {
+    const payload = JSON.parse(row.payload);
+    if (row.transport === 'apns') {
+      if (!this.#apns) return { status: 400, reason: 'off' };
+      const { collapseId, ...body } = payload;
+      return this.#apns.send(row.target, body, { collapseId: collapseId ?? undefined });
+    }
+    const subscription = this.#db.prepare('SELECT * FROM push_subscriptions WHERE endpoint = ?').get(row.target);
+    if (!subscription || !this.#push) return { status: 400, reason: 'off' };
+    const status = await sendWebPush(subscription, payload, { keys: this.#vapidKeys(), subject: this.#push.subject, fetchImpl: this.#push.fetchImpl });
+    return { status: [404, 410].includes(status) ? 410 : status };
   }
 
   updateConfig(actor, patch) {
@@ -1903,6 +2090,7 @@ export class RoundsService {
 
   async tick({ force = false } = {}) {
     await this.#runWork(force);
+    try { await this.flushNotices(); } catch (error) { console.error('Notices skipped', { error: error?.message }); }
     await this.#reverifyCloseouts(force);
     // Compare with the payment provider's own records: what a webhook flagged at once, everything else every ten minutes.
     const sweep = force || Date.now() - this.#lastAudit >= auditInterval;

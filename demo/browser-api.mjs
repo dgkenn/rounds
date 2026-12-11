@@ -93,7 +93,10 @@ export function createDemoApi() {
       if (!['bartender', 'manager'].includes(actor.role)) throw fail(403, 'FORBIDDEN', 'Staff access is required.');
       return { status: 201, data: await demoPatron(service, actor.venueId) };
     }
-    if (method === 'GET' && path === '/api/push/key') return { data: { publicKey: service.pushKey() } };
+    if (method === 'GET' && path === '/api/push/key') return { data: { publicKey: service.pushKey(), app: service.pushOptions().app } };
+    // The stand-alone demo has no APNs: the service refuses, as on a server without the key.
+    if (method === 'POST' && path === '/api/push/app') return { data: service.registerAppDevice(actor, body) };
+    if (method === 'POST' && path === '/api/push/app/remove') return { data: service.unregisterAppDevice(actor, body) };
     if (method === 'POST' && path === '/api/push/subscribe') return { data: service.subscribePush(actor, body) };
     if (method === 'GET' && path === '/api/tabs') return { data: service.listTabs(actor) };
     if (method === 'POST' && path === '/api/tabs') return { status: 201, data: await service.openTab(actor, body) };

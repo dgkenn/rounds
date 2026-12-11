@@ -2,6 +2,51 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## iPhone app: notifications, cues and phone features (2026-12-10, user request)
+
+The user asked for a brainstorm of native features, then for them to be built (to lower App Review 4.2 risk), starting
+with haptic and sound feedback on a QR scan. Brainstorm, decisions and design:
+[docs/superpowers/specs/2026-12-10-iphone-native-features-design.md](superpowers/specs/2026-12-10-iphone-native-features-design.md).
+
+- **Cues** (`public/app.js`, `cue()`):
+  - One buzz-and-tone pattern each for a scan, a missed scan, a charge, a failed charge, a new order (bartender, at most every 5 s), drinks ready (guest), a handoff and a closed tab.
+  - Native haptics in the app, `navigator.vibrate` in browsers.
+  - Short Web Audio tones, which can be turned off under Account → On this phone.
+  - A guest's open screen also says "Your drinks are ready. Show <code> at the bar."
+- **App push (APNs)** (`src/apns.mjs`, `src/notice-rules.mjs`, `src/domain.mjs`):
+  - The bartender hears "New order waiting", with the waiting count as the badge.
+  - The guest hears "Your bartender has your order" (after capture is confirmed), "Your drinks are ready", "Your tab is closed" (after capture) and the bar's closing notice.
+  - Each notice is written to `notice_outbox` in the same transaction as the order or tab change, and sent after commit.
+  - Retries back off up to 5 attempts within 15 minutes. A device that Apple reports gone is deleted.
+  - Device tokens (`POST /api/push/app`, `/api/push/app/remove`) are bound to the person, role and venue that signed in last, with five per person.
+  - The demo world never gets an APNs client.
+  - Settings: `APNS_KEY_ID`, `APNS_PRIVATE_KEY`, `APPLE_TEAM_ID`. Problems are logged by setting name only.
+- **Universal links:** `/.well-known/apple-app-site-association` is served when `APPLE_TEAM_ID` is set. It sends `/auth`, `/api`, `/privacy`, `/support` and `/demo` to the browser.
+- **Native** (`ios-app/`):
+  - A `RoundsDevice` plugin: full brightness while a pickup code shows (restored in the background), the screen kept awake, the rating prompt after a guest's third handoff, QR reading with Vision (falling back to jsQR) and badge clearing.
+  - `@capacitor/push-notifications` 9.0.2, with the token passed on from the app delegate.
+  - Push and Associated Domains entitlements. The TestFlight job turns both on for the App ID (`scripts/asc.mjs capabilities`).
+  - The cloud simulator compile passed (commit a32e983).
+- **Tests:**
+  - `app-notifications` (11): tokens, rebinding and limits, no APNs, the guest and bartender flow, a rolled-back change queues nothing, retry/gone/expiry, the tab total, the HTTP/2 sender against a fake Apple (JWT verified), the routes and the AASA file, and the review fixes below.
+  - `accounts`: one new test for sign-out-others and staff removal.
+  - Browser `ios-native.spec` (4): two phones with cues, notifications, brightness and the rating prompt; notification taps and links stay on this site; Vision scanning; the older-app jsQR fallback.
+- **Rule change:** `forgetPerson` now returns `{ pushSubscriptions, appDevices }`. `account-deletion` expects `appDevices: 0`, and the tenant-isolation route list has the two new routes.
+- **Mutation checks** (guard broken, test red, restored):
+  - Venue filter; person filter; gone device kept; unbinding someone else's phone; token not rebound; no retry; no order notices.
+  - Links followed off-site; every role asked for permission on first load.
+  - The review fixes: rebind or unbind keeping queued notices; no staff filter; claimed repeated on a declined refund; sign-out-others not wired; `//host` paths followed.
+  - One survivor: the staff-removal route cleanup is covered twice, since the send-time staff check already stops the notice.
+- **Independent review** (a fresh agent). Fixed:
+  - (medium) A queued retry could reach the next person to sign in on the same phone. Rebind and unbind now drop that phone's queued notices.
+  - A declined refund re-sent "Your bartender has your order".
+  - Removed staff kept getting new-order notices. They are now filtered when notices are queued, and their phones are forgotten on removal.
+  - "Sign out other devices" now forgets the person's phones; the phone in hand binds itself again.
+  - The bar's closing notice is now queued in the same transaction as the tab change.
+  - A same-site link with a `//host` path could move the app's web view off-site. Such links are now ignored.
+- **Re-run** (2026-12-11, Linux cloud container, Node 24): `npm test` 353 tests, 352 pass, 1 skipped, 0 fail; browser suite 79/79.
+- **Not verified:** nothing has reached a real iPhone yet. Delivery, badges, sounds, Vision speed, brightness restore, universal links and the rating prompt need a TestFlight build and the APNs key. Apple never shows the rating prompt in TestFlight. Builds run straight from Xcode use Apple's development push service, which this server does not call.
+
 ## iPhone app, first build (2026-12-10, user request)
 
 `ios-app/` is a Capacitor 9 app that shows the live site, plus native Sign in with Apple, haptics, status bar, splash
@@ -34,7 +79,7 @@ has no Mac. Details and limits: [ios-app/README.md](../ios-app/README.md).
   - Nothing has compiled on a Mac yet; the first workflow run is the first compile.
   - Native sign-in against Apple for real; this needs the user's App ID grouped with the Sign in with Apple key.
   - App Review acceptance (guideline 4.2).
-  - No APNs push. Apple Pay is not in the app.
+  - Apple Pay is not in the app. (APNs push: see the section above.)
 
 ## Remaining low/medium security findings (2026-12-10)
 

@@ -13,6 +13,7 @@ Read the annotations with `scripts/ios-build-status.sh <sha>`. The annotation ti
 | "Apple refused the API key" (401) | The key was revoked, or the Key ID and Issuer ID don't match. |
 | "ASC_KEY_P8 is not a valid .p8 key" | The secret was pasted without its BEGIN and END lines, or it was cut short. |
 | "The App Store Connect key settings are missing" | One of the three secrets is empty. |
+| "Could not turn on Push Notifications / Associated Domains" | The key may not edit identifiers. The user ticks both capabilities on the App ID (developer portal → Identifiers), or gives the key Admin access. Re-run. |
 | "The API key is not allowed to do this" (403) | The key's role is too low. It needs App Manager or Admin, plus access to certificates. |
 
 ## compile (simulator, unsigned)
@@ -32,6 +33,7 @@ Read the annotations with `scripts/ios-build-status.sh <sha>`. The annotation ti
 | `No Accounts` / `No signing certificate "iOS Distribution" found` | The key can't create certificates. It needs a Team key with App Manager or Admin and "Access to Certificates, Identifiers & Profiles". Or the team has hit the certificate limit: the user revokes an unused distribution certificate. |
 | `No profiles for 'com.roundsdrinks.app' were found` | `-allowProvisioningUpdates` or the `-authenticationKey*` flags are missing on that step, or the App ID lacks a capability that the entitlements ask for. |
 | `Provisioning profile ... doesn't include the com.apple.developer.applesignin entitlement` | Enable Sign in with Apple on the App ID (grouped with the primary App ID used by the web Services ID). Re-run. |
+| `... doesn't include the aps-environment entitlement` / `... com.apple.developer.associated-domains` | The App ID lacks Push Notifications or Associated Domains. See the `capabilities` annotation above, or the user ticks them on the App ID. Re-run. |
 | `requires a development team` | `TEAM_ID` is empty, because the `asc.mjs team` step failed earlier. Read that annotation. |
 
 ## export (upload to App Store Connect)

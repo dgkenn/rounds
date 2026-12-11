@@ -16,6 +16,7 @@ import { barDirectory } from './bars.mjs';
 import { SquarePayments, squareSettings } from './payments/square-provider.mjs';
 import { SquareConnections, SquareConnectError } from './payments/square-connect.mjs';
 import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
+import { ApnsClient, apnsSettings } from './apns.mjs';
 import { businessDate } from './bridge/business-date.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
 import { ToastClient } from './bridge/toast/client.mjs';
@@ -55,6 +56,15 @@ const bearerMatches = (header, token) => typeof header === 'string' && header.st
   timingSafeEqual(createHash('sha256').update(header.slice(7)).digest(), createHash('sha256').update(token).digest());
 
 // Live Toast reads are opt-in: all three credentials AND ROUNDS_TOAST_LIVE_READ=1. Otherwise the labelled simulator is used.
+// The iPhone app's notifications, from APNS_KEY_ID, APNS_PRIVATE_KEY and APPLE_TEAM_ID. Wrong settings turn them off with a
+// message naming the setting (never its value) instead of stopping the server.
+function apnsClient(env = process.env) {
+  const settings = apnsSettings(env);
+  if (!settings) return null;
+  if (settings.problems) { console.error(`App notifications are off: ${settings.problems.join('; ')}.`); return null; }
+  return new ApnsClient(settings);
+}
+
 export function toastSettings(env = process.env) {
   const live = env.ROUNDS_TOAST_LIVE_READ === '1' && Boolean(env.TOAST_CLIENT_ID && env.TOAST_CLIENT_SECRET && env.TOAST_RESTAURANT_GUID);
   return live
@@ -114,6 +124,9 @@ function etagMatches(header, tag) {
 export async function createApplication({ dataDir = resolve(root, 'data'), host = '127.0.0.1', mode = 'simulation', workerInterval = 2000, rateLimit = 600, black = null,
   owner = null, publicHost = null, bigTip = null, oauth = { google: null, apple: null }, square = null, demo = false, durableStorage = false, mailer = null,
   applePayDomainAssociation = null, clientAddress = null, supportEmail = null,
+  // The iPhone app: apns = an APNs client (src/apns.mjs) for its notifications; appLinks = { teamId, bundleId } for the
+  // apple-app-site-association file that lets the bar's QR codes and pickup links open the app.
+  apns = null, appLinks = null,
   // Monitoring (src/alerts.mjs): opsToken turns on GET /api/ops/status; alertWebhookUrl gets alerts as Slack/Discord JSON.
   // extraChecks add checks to both; clock is for tests.
   opsToken = null, alertWebhookUrl = null, alertFetch = fetch, alertLog = undefined, extraChecks = [], clock = Date.now } = {}) {
@@ -160,6 +173,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     ...(identity && { staff: identity }),
     // Bar-close notices go out only from the hosted app, signed for its public address.
     ...(publicHost && { push: { fetchImpl: fetch, subject: `https://${publicHost}` } }),
+    // The iPhone app's notifications; never for the demo world (it is built separately below, without them).
+    ...(apns && { apns }),
     // Square sandbox (test cards only) when its three settings are present; otherwise the labelled simulator.
     ...(square && { payments: () => new SquarePayments({ environment: square.environment,
       ...(connections ? { connections } : { accessToken: square.accessToken, locationId: square.locationId }),
@@ -230,6 +245,14 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     ...(publicHost ? [clearLegacyCookie] : [])];
   // Ties a Google or Apple round trip to this browser. Apple answers with a cross-site POST, so it must be SameSite=None.
   const binderCookie = (value) => `rounds_signin=${value}; Path=/auth/; HttpOnly; Max-Age=${value ? 600 : 0}; ${publicHost ? 'SameSite=None; Secure' : 'SameSite=Lax'}`;
+  if (appLinks && (!/^[A-Z0-9]{10}$/.test(appLinks.teamId ?? '') || !/^[A-Za-z0-9.-]{3,155}$/.test(appLinks.bundleId ?? ''))) throw new Error('App links need a 10-character Team ID and a bundle ID.');
+  const appId = appLinks && `${appLinks.teamId}.${appLinks.bundleId}`;
+  const appLinksFile = appLinks ? JSON.stringify({
+    applinks: { details: [{ appIDs: [appId], components: [
+      ...['/auth/*', '/api/*', '/.well-known/*', '/privacy', '/support', '/demo*'].map((path) => ({ '/': path, exclude: true })),
+      { '/': '/*' }] }] },
+    webcredentials: { apps: [appId] },
+  }) : null;
   const supportContact = supportEmail
     ? `Email <a href="mailto:${encodeURIComponent(supportEmail).replace('%40', '@')}">${supportEmail.replace(/[&<>"']/g, '')}</a>.`
     : 'Ask the staff at your bar, who can reach the Rounds team.';
@@ -526,7 +549,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             await checked(() => identity.setPassword(signedIn, { current: body.current, next: body.next }, accountToken));
             return json(200, { data: profile() });
           }
-          if (action === 'sign-out-others') return json(200, { data: { ended: identity.endOtherSessions(signedIn, accountToken) } });
+          if (action === 'sign-out-others') {
+            const ended = identity.endOtherSessions(signedIn, accountToken);
+            // A lost phone stops getting notices too; the app in hand registers again (public/app.js).
+            service.forgetAppDevices(signedIn);
+            return json(200, { data: { ended } });
+          }
           // Opening the emailed link while signed in to the account confirms its email.
           if (action === 'verify-email') { identity.verifyEmail(body.token, signedIn); return json(200, { data: profile() }); }
           if (action === 'resend-verification') {
@@ -631,7 +659,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           return json(200, { data: identity.staffOverview(actor.venueId) });
         }
         if (req.method === 'POST' && path === '/api/staff/invites/revoke') { const body = await bodyOf(req); requireOwner(); identity.revokeInvite(actor.venueId, body.id); return json(200, { data: identity.staffOverview(actor.venueId) }); }
-        if (req.method === 'POST' && path === '/api/staff/remove') { const body = await bodyOf(req); requireOwner(); identity.removeStaff(actor.venueId, body.userId); return json(200, { data: identity.staffOverview(actor.venueId) }); }
+        if (req.method === 'POST' && path === '/api/staff/remove') { const body = await bodyOf(req); requireOwner(); identity.removeStaff(actor.venueId, body.userId); if (typeof body.userId === 'string') service.forgetAppDevices(body.userId, { venueId: actor.venueId, roles: ['bartender', 'manager'] }); return json(200, { data: identity.staffOverview(actor.venueId) }); }
         if (req.method === 'GET' && path === '/api/venue-qr') {
           if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
           // The QR to print for the bar: it opens Rounds at this venue's menu.
@@ -706,7 +734,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (waitingPatrons >= 12) throw fail(409, 'DEMO_PATRONS_WAITING', 'Twelve sample guests are already waiting. Claim or serve some first.');
           return json(201, { data: await demoPatron(demoWorld.service, actor.venueId) });
         }
-        if (req.method === 'GET' && path === '/api/push/key') return json(200, { data: { publicKey: svc.pushKey() } });
+        if (req.method === 'GET' && path === '/api/push/key') return json(200, { data: { publicKey: svc.pushKey(), app: svc.pushOptions().app } });
+        if (req.method === 'POST' && path === '/api/push/app') return json(200, { data: svc.registerAppDevice(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/push/app/remove') return json(200, { data: svc.unregisterAppDevice(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/push/subscribe') return json(200, { data: svc.subscribePush(actor, await bodyOf(req)) });
         if (req.method === 'GET' && path === '/api/tabs') return json(200, { data: svc.listTabs(actor) });
         if (req.method === 'POST' && path === '/api/tabs') return json(201, { data: await svc.openTab(actor, await bodyOf(req)) });
@@ -808,6 +838,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
         return res.end(applePayDomainAssociation);
       }
+      // Universal links for the iPhone app (Apple fetches this from its CDN). Sign-in returns, the API and the store pages stay
+      // in the browser; everything else (the bar's QR, pickup links) opens the app when it is installed.
+      if (req.method === 'GET' && path === '/.well-known/apple-app-site-association' && appLinksFile) {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=3600' });
+        return res.end(appLinksFile);
+      }
       if (req.method !== 'GET' || !files.has(path)) throw fail(404, 'NOT_FOUND', 'That page does not exist.');
       const [name, type] = files.get(path);
       let content = await readFile(resolve(root, 'public', name));
@@ -863,12 +899,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     durableStorage: Boolean(process.env.LITESTREAM_BUCKET),
     // Apple Pay: the domain verification file Square gives you for this domain (see README).
     applePayDomainAssociation: process.env.APPLE_PAY_DOMAIN_ASSOCIATION || null,
+    // The iPhone app: APNS_KEY_ID + APNS_PRIVATE_KEY (+ APPLE_TEAM_ID) for its notifications; APPLE_TEAM_ID for its app links.
+    apns: publicHost ? apnsClient() : null,
+    appLinks: publicHost && /^[A-Z0-9]{10}$/.test(process.env.APPLE_TEAM_ID?.trim() ?? '')
+      ? { teamId: process.env.APPLE_TEAM_ID.trim(), bundleId: process.env.APPLE_BUNDLE_ID?.trim() || 'com.roundsdrinks.app' } : null,
     // The contact on /privacy and /support (the App Store listing links to both).
     supportEmail: /^[^\s@<>"']+@[^\s@<>"']+\.[a-z]{2,}$/i.test(process.env.ROUNDS_SUPPORT_EMAIL ?? '') ? process.env.ROUNDS_SUPPORT_EMAIL : null,
     // Monitoring: ROUNDS_OPS_TOKEN (32+ characters) turns on /api/ops/status; ROUNDS_ALERT_WEBHOOK_URL (https) receives alerts.
     opsToken: process.env.ROUNDS_OPS_TOKEN || null, alertWebhookUrl: process.env.ROUNDS_ALERT_WEBHOOK_URL || null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
   console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square?.environment === 'production' ? 'LIVE PAYMENTS — real cards are charged through Square.' : square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
+  console.log(app.service.pushOptions().app ? 'APP NOTIFICATIONS: on (APNs).' : 'APP NOTIFICATIONS: off (set APNS_KEY_ID and APNS_PRIVATE_KEY).');
   if (owner) console.log(`Sign-in options: email${oauth.google ? ', Google' : ''}${oauth.apple ? ', Apple' : ''}.`);
   if (owner) console.log(mailer.simulated ? 'EMAIL: simulated local outbox, nothing is sent (see /api/dev/outbox).' : mailer.configured ? `EMAIL: sent through ${mailer.provider === 'resend' ? 'Resend' : 'Postmark'}.` : 'EMAIL: not configured. Reset and confirmation links cannot be sent.');
   console.log(app.toastMode === 'live_read' ? 'LIVE TOAST READ — read-only menu and order reads from your Toast account.' : 'SIMULATED TOAST — no Toast account is contacted.');

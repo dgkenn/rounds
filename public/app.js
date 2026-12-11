@@ -140,13 +140,49 @@ function unlockAudio() {
 document.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
 document.addEventListener('keydown', unlockAudio, { capture: true });
 
-function feedback(kind) {
-  try { navigator.vibrate?.(kind === 'scan' ? 50 : [70, 90, 70]); } catch { /* Vibration is optional. */ }
+// One cue per moment that matters at the bar: a native haptic in the iPhone app (navigator.vibrate on Android browsers) and a
+// short tone. Bars are loud and hands are full, so the phone confirms without being looked at
+// (docs/superpowers/specs/2026-12-10-iphone-native-features-design.md). Tones can be turned off per device in Account.
+const cues = {
+  // Bartender
+  scan: { haptic: ['impact', 'HEAVY'], vibrate: 50, notes: [880, 1320] },
+  'scan-miss': { haptic: ['notification', 'WARNING'], vibrate: [40, 60, 40], notes: [330], hold: 0.26 },
+  captured: { haptic: ['notification', 'SUCCESS'], vibrate: [60, 50, 60], notes: [660, 880, 1320] },
+  'capture-failed': { haptic: ['notification', 'ERROR'], vibrate: [120, 80, 120], notes: [520, 330], hold: 0.2 },
+  'new-order': { haptic: ['impact', 'MEDIUM'], vibrate: 40, notes: [1046] },
+  tick: { haptic: ['selection'], vibrate: 10, notes: [] },
+  // Guest
+  claimed: { haptic: ['notification', 'SUCCESS'], vibrate: [70, 90, 70], notes: [660, 880, 1320] },
+  ready: { haptic: ['notification', 'SUCCESS'], again: 260, vibrate: [80, 60, 80, 60, 160], notes: [784, 988, 1175, 1568] },
+  served: { haptic: ['impact', 'LIGHT'], vibrate: 20, notes: [] },
+  'tab-closed': { haptic: ['notification', 'SUCCESS'], vibrate: 60, notes: [880, 660] },
+};
+let lastCueAt = 0;
+let lastNewOrderCue = 0;
+const soundsOn = () => { try { return localStorage.getItem('rounds:sounds') !== 'off'; } catch { return true; } };
+
+function nativeHaptic([kind, value]) {
+  if (kind === 'impact') return native('Haptics', 'impact', { style: value });
+  if (kind === 'selection') return native('Haptics', 'selectionStart').then(() => native('Haptics', 'selectionChanged')).then(() => native('Haptics', 'selectionEnd'));
+  return native('Haptics', 'notification', { type: value });
+}
+
+function cue(name) {
+  const spec = cues[name];
+  if (!spec) return;
+  lastCueAt = Date.now();
+  if (nativeApp) {
+    nativeHaptic(spec.haptic).catch(() => {});
+    if (spec.again) setTimeout(() => nativeHaptic(spec.haptic).catch(() => {}), spec.again);
+  } else {
+    try { navigator.vibrate?.(spec.vibrate); } catch { /* Vibration is optional. */ }
+  }
+  if (!spec.notes.length || !soundsOn()) return;
   try {
     audio ??= new AudioContext();
-    const notes = kind === 'scan' ? [880, 1320] : [660, 880, 1320];
     const start = audio.currentTime + 0.01;
-    notes.forEach((frequency, index) => {
+    const hold = spec.hold ?? 0.16;
+    spec.notes.forEach((frequency, index) => {
       const at = start + index * 0.09;
       const tone = audio.createOscillator();
       const level = audio.createGain();
@@ -154,19 +190,116 @@ function feedback(kind) {
       tone.frequency.value = frequency;
       level.gain.setValueAtTime(0.0001, at);
       level.gain.exponentialRampToValueAtTime(0.3, at + 0.01);
-      level.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+      level.gain.exponentialRampToValueAtTime(0.0001, at + hold);
       tone.connect(level).connect(audio.destination);
       tone.start(at);
-      tone.stop(at + 0.18);
+      tone.stop(at + hold + 0.02);
     });
   } catch { /* Sound is optional. */ }
+}
+
+// ---- iPhone app extras (native only; a browser never calls these) -------------------------------------------------------
+// The native side is ios-app/ios/App/App/CapacitorView.swift (RoundsDevice) and Capacitor's PushNotifications and App plugins.
+// The website is updated separately from the app, so every call tolerates an older app without the plugin.
+
+// The App Store rating prompt, once, after the guest's third round handed over. Apple decides whether it actually shows.
+function countHandoffs(count) {
+  if (!nativeApp) return;
+  try {
+    const total = Number(localStorage.getItem('rounds:handoffs') ?? 0) + count;
+    localStorage.setItem('rounds:handoffs', String(total));
+    if (total >= 3 && !localStorage.getItem('rounds:review-asked')) {
+      localStorage.setItem('rounds:review-asked', String(Date.now()));
+      setTimeout(() => native('RoundsDevice', 'requestReview').catch(() => {}), 2500);
+    }
+  } catch { /* No storage: no prompt. */ }
+}
+
+// Notifications in the app (APNs). Asked for at a moment that explains itself: after a guest's first checkout, or when staff
+// open their workspace. Once allowed, the phone's address is bound to whoever is signed in now (re-sent after a role switch).
+let appPush = { listening: false, token: null, boundTo: null };
+async function enableAppPush({ ask = false } = {}) {
+  if (!nativeApp || !state.session) return;
+  try {
+    const key = await request('/push/key');
+    if (!key.app) return;
+    let permission = await native('PushNotifications', 'checkPermissions');
+    if (permission.receive !== 'granted' && ask && permission.receive !== 'denied') permission = await native('PushNotifications', 'requestPermissions');
+    if (permission.receive !== 'granted') return;
+    if (!appPush.listening) {
+      appPush.listening = true;
+      window.Capacitor.addListener('PushNotifications', 'registration', registration => bindAppPush(registration?.value));
+      window.Capacitor.addListener('PushNotifications', 'pushNotificationReceived', () => refresh({ forceRender: true }));
+      window.Capacitor.addListener('PushNotifications', 'pushNotificationActionPerformed', action => openAppLink(action?.notification?.data?.url));
+    }
+    await native('PushNotifications', 'register');
+  } catch { /* Notifications are optional; the screen still updates on its own. */ }
+}
+
+async function bindAppPush(token) {
+  if (typeof token !== 'string' || !/^[0-9a-fA-F]{64,200}$/.test(token) || !state.session) return;
+  appPush.token = token;
+  const who = `${state.session.actor?.id ?? ''}:${state.role}:${state.venueId ?? ''}`;
+  if (appPush.boundTo === who) return;
+  try { await request('/push/app', { method: 'POST', body: { token } }); appPush.boundTo = who; } catch { /* Tried again next time. */ }
+}
+
+// Before signing out: this phone stops getting this person's notices.
+async function unbindAppPush() {
+  if (!appPush.token) return;
+  try { await request('/push/app/remove', { method: 'POST', body: { token: appPush.token } }); } catch { /* The next sign-in rebinds it anyway. */ }
+  appPush.boundTo = null;
+}
+
+// Only pages of this site: a notification or link can never send the app elsewhere.
+function openAppLink(target) {
+  if (typeof target !== 'string' || !target) return;
+  let url;
+  try { url = new URL(target, location.origin); } catch { return; }
+  // Another site, or a path such as //elsewhere.example (or /\elsewhere.example) that reads as another host: ignored.
+  if (url.origin !== location.origin || url.pathname.startsWith('//')) return;
+  const next = url.pathname + url.search + url.hash;
+  if (next === location.pathname + location.search + location.hash) return;
+  // Only the #part differs (a notification's #orders or #tab): no reload happens, so read it here.
+  if (url.pathname + url.search === location.pathname + location.search) {
+    history.replaceState(null, '', next);
+    takeLinks();
+    render();
+    return;
+  }
+  location.assign(url.href);
+}
+
+// Universal links: the bar's QR or a pickup link opened from the camera, Messages or Safari lands in the app.
+if (nativeApp && window.Capacitor?.addListener) {
+  try { window.Capacitor.addListener('App', 'appUrlOpen', event => openAppLink(event?.url)); } catch { /* Older app. */ }
+  native('App', 'getLaunchUrl').then(launch => {
+    const url = launch?.url;
+    if (!url) return;
+    try { if (sessionStorage.getItem('rounds:launch') === url) return; sessionStorage.setItem('rounds:launch', url); } catch { /* Opened once anyway. */ }
+    openAppLink(url);
+  }).catch(() => {});
+  // The icon's badge counts unseen notices; opening the app has seen them.
+  const clearBadge = () => { if (!document.hidden) native('RoundsDevice', 'clearBadge').catch(() => {}); };
+  clearBadge();
+  document.addEventListener('visibilitychange', clearBadge);
+}
+
+// The phone as a sign: full brightness while the pickup QR or hand-off screen shows (back to the person's own level after),
+// and no sleeping on it or on the bartender's board. Sent only when it changes.
+const deviceState = { bright: false, awake: false };
+function syncDevice(wantBright, wantAwake) {
+  if (!nativeApp) return;
+  if (wantBright !== deviceState.bright) { deviceState.bright = wantBright; native('RoundsDevice', 'brightness', { on: wantBright }).catch(() => {}); }
+  if (wantAwake !== deviceState.awake) { deviceState.awake = wantAwake; native('RoundsDevice', 'keepAwake', { on: wantAwake }).catch(() => {}); }
 }
 
 function toast(message, type = '') {
   const element = $('#toast');
   element.className = `toast${type ? ` toast-${type}` : ''}`;
   element.textContent = message;
-  if (message) haptic(type === 'error' ? 'ERROR' : type === 'warning' ? 'WARNING' : 'SUCCESS');
+  // A cue that just played already buzzed for this moment.
+  if (message && Date.now() - lastCueAt > 700) haptic(type === 'error' ? 'ERROR' : type === 'warning' ? 'WARNING' : 'SUCCESS');
   clearTimeout(toastTimer);
   if (message) toastTimer = setTimeout(() => { element.textContent = ''; }, 4500);
 }
@@ -306,7 +439,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     // The guest hears about their tab closing when the bartender (or last call) closes it.
     if (actor.role === 'customer' && state.revalidated) {
       const closedNow = tabs.find(tab => tab.state === 'closed' && state.tabs.some(previous => previous.id === tab.id && previous.state === 'open'));
-      if (closedNow) toast(`Your tab is closed: ${money(closedNow.order?.total ?? closedNow.money.total)}.`);
+      if (closedNow) { cue('tab-closed'); toast(`Your tab is closed: ${money(closedNow.order?.total ?? closedNow.money.total)}.`); }
     }
     if (dashboard) changes.dashboard = dashboard;
     const needsUpdate = key => JSON.stringify(state[key]) !== JSON.stringify(changes[key]);
@@ -320,8 +453,22 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     rerender = Object.keys(changes).some(needsUpdate) || rerender;
     // The guest's phone answers the bartender taking the order, which follows the scan and the ID check.
     if (actor.role === 'customer' && state.revalidated && orders.some(order => order.ownerId && state.orders.some(previous => previous.id === order.id && !previous.ownerId))) {
-      feedback('claimed');
+      cue('claimed');
       toast('Your bartender has your order.');
+    }
+    // Then that the drinks are made, and that they were handed over.
+    const became = (fulfillment) => orders.filter(order => order.fulfillment === fulfillment
+      && state.orders.some(previous => previous.id === order.id && previous.fulfillment !== fulfillment));
+    if (actor.role === 'customer' && state.revalidated) {
+      const ready = became('ready');
+      if (ready.length) { cue('ready'); toast(`Your drinks are ready. Show ${say(ready[0].color)} ${say(ready[0].word)} ${ready[0].number} at the bar.`); }
+      const served = became('served');
+      if (served.length) { cue('served'); countHandoffs(served.length); }
+    }
+    // A bartender hears a new order join the waiting list (at most every five seconds, only while the board is on screen).
+    if (actor.role === 'bartender' && state.revalidated && !document.hidden) {
+      const fresh = orders.filter(order => order.fulfillment === 'waiting' && !order.ownerId && !state.orders.some(previous => previous.id === order.id));
+      if (fresh.length && Date.now() - lastNewOrderCue > 5000) { lastNewOrderCue = Date.now(); cue('new-order'); }
     }
     // A manager's refund or cancel closes a round the bartender may be making: say so instead of letting the ticket vanish.
     // Compared with the last saved list, even after a failed poll or a reload, for rounds closed in the last half hour.
@@ -343,6 +490,8 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     Object.assign(state, changes);
     await Promise.all(saves);
     if (version !== workspaceVersion) return;
+    // In the app: staff are asked for notifications when their workspace opens; anyone who already allowed them is rebound.
+    if (!state.revalidated) enableAppPush({ ask: actor.role !== 'customer' });
     rerender = !state.revalidated || rerender;
     state.revalidated = true;
     // The push key, once, for a guest's last-call reminder or a manager's alerts (null when the server sends no notifications).
@@ -780,6 +929,7 @@ function exitDemo() {
 }
 
 async function signOut() {
+  await unbindAppPush();
   try { await request('/logout', { method: 'POST', body: {}, token: null }); } catch { /* The cookie expires on its own. */ }
   showSignIn();
   await forgetWorkspace({ preferences: true });
@@ -816,6 +966,8 @@ function takeLinks() {
   }
   // The last-call notification opens the guest's tab.
   if (hash === '#tab') { state.customerView = 'tab'; clean = true; }
+  // Order notifications open the guest's orders.
+  if (hash === '#orders') { state.customerView = 'orders'; clean = true; }
   if (hash.startsWith('#sign-in-error=')) { state.signInError = signInErrors[hash.slice(15)] ?? signInErrors.failed; clean = true; }
   // The bar's own QR: remembered, since the guest is standing in it.
   if (venue) { state.venueId = venue; remember('venue', venue); savePreference('venue', venue); params.delete('venue'); clean = true; }
@@ -1079,6 +1231,7 @@ let wakeRequest = null;
 async function syncWakeLock() {
   // A phone in line at the bar must not go dark on its QR either.
   const wanted = document.visibilityState === 'visible' && Boolean(document.querySelector('.pickup-hero.is-handoff, .pickup-hero.has-qr, dialog.qr-dialog[open]'));
+  syncDevice(wanted, wanted || (document.visibilityState === 'visible' && state.role === 'bartender' && Boolean(state.session)));
   if (wanted && !wakeLock && !wakeRequest && navigator.wakeLock) {
     wakeRequest = navigator.wakeLock.request('screen')
       .then(lock => { wakeLock = lock; lock.addEventListener?.('release', () => { if (wakeLock === lock) wakeLock = null; }); })
@@ -2023,6 +2176,7 @@ function accountPage() {
       <div class="field"><label for="account-bar">Your bar</label><select id="account-bar" name="homeVenue"><option value="">Ask me each time</option>${bars}</select><p class="field-hint">Opens first when you come back.</p></div>
       <button class="btn btn-primary" type="submit"${state.busy ? ' disabled' : ''}>Save settings</button>
     </form>
+    <div class="account-card stack"><h2>On this phone</h2><div class="list-row"><div><strong>Sounds</strong><p class="muted">A short tone when a code scans, a drink is ready or an order comes in. The phone still buzzes when they are off.</p></div>${option(soundsOn() ? 'On' : 'Off', 'toggle-sounds', '', { className: 'btn btn-small btn-quiet', pressed: soundsOn(), ariaLabel: `Sounds ${soundsOn() ? 'on' : 'off'}` })}</div></div>
     <form id="password-form" class="account-card stack">
       <h2>Sign-in and security</h2>
       <p class="muted">Signs in with ${ways.length ? ways.join(', ') : 'Google or Apple'}.</p>
@@ -2105,6 +2259,8 @@ async function sendCheckout(reviewed) {
       state.currentOrder = order.id;
       state.customerView = 'orders';
       window.scrollTo({ top: 0 });
+      // In the app: ask once whether to buzz when the drinks are ready (the moment the question makes sense).
+      enableAppPush({ ask: true });
       return order;
     } catch (error) {
       if (confirmedRejection(error)) {
@@ -2127,6 +2283,9 @@ function mutateOrder(order, action, body, message) {
   return perform(async () => {
     const result = await request(`/orders/${encodeURIComponent(order.id)}/${action}`, { method: 'POST', body });
     await saveOrder(result);
+    if (action === 'claim') cue(result.payment.state === 'capture_confirmed' ? 'captured' : 'capture-failed');
+    else if (action === 'prepare') cue('tick');
+    else if (action === 'serve') cue('served');
     if (action === 'claim') {
       state.scanToken = '';
       state.scanOrder = '';
@@ -2303,7 +2462,7 @@ function scanMiss(order) {
 async function applyScan(raw) {
   const scan = parseScan(raw);
   if (!scan) return false;
-  feedback('scan');
+  cue('scan');
   if (scan.tab) { await openScannedTab(scan.tab); return true; }
   let order = scan.id ? waitingOrders().find(entry => entry.id === scan.id) : undefined;
   // A guest who just checked out may not be on this device's list yet: fetch once before giving up.
@@ -2316,7 +2475,7 @@ async function applyScan(raw) {
   render();
   if (order) orderDialog(order, 'claim');
   else {
-    if (scan.id) toast(scanMiss(findOrder(scan.id)), 'warning');
+    if (scan.id) { cue('scan-miss'); toast(scanMiss(findOrder(scan.id)), 'warning'); }
     $('#lookup')?.focus();
   }
   return true;
@@ -2374,7 +2533,34 @@ function loadJsQR() {
   }).catch(error => { jsQRLoad = null; throw error; });
   return jsQRLoad;
 }
+// In the iPhone app, Apple's Vision reads the frame: faster than jsQR, and better with tilted, dim or glary phones. An app
+// without the RoundsDevice plugin (older build) or any native error falls back to jsQR for the rest of the scan.
+function nativeQrReader(fallback) {
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  let useFallback = false;
+  return async video => {
+    if (useFallback) return (await fallback())(video);
+    if (!video.videoWidth) return [];
+    const scale = Math.min(1, 1080 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    try {
+      const found = await native('RoundsDevice', 'detectQR', { image: canvas.toDataURL('image/jpeg', 0.7).split(',')[1] });
+      return typeof found?.value === 'string' && found.value ? [{ rawValue: found.value }] : [];
+    } catch {
+      useFallback = true;
+      return (await fallback())(video);
+    }
+  };
+}
+
 async function qrReader() {
+  if (nativeApp) {
+    let jsReader = null;
+    return nativeQrReader(async () => (jsReader ??= await jsQrReader()));
+  }
   if (window.BarcodeDetector) {
     try {
       const formats = await window.BarcodeDetector.getSupportedFormats?.() ?? ['qr_code'];
@@ -2384,6 +2570,10 @@ async function qrReader() {
       }
     } catch { /* Fall through to the bundled decoder. */ }
   }
+  return jsQrReader();
+}
+
+async function jsQrReader() {
   const jsQR = await loadJsQR();
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -2505,7 +2695,7 @@ async function demoCameraScan() {
 }
 
 async function demoPickGuest() {
-  feedback('scan');
+  cue('scan');
   try {
     const guest = await read(sessionKey('customer'));
     if (guest?.token) {
@@ -2706,6 +2896,7 @@ function tabHoldDialog({ title, amount, raise }) {
       const tab = saveTab(await request('/tabs', { method: 'POST', body: { firstName: String(form.get('firstName') ?? '').trim(), lastName: String(form.get('lastName') ?? '').trim(), idempotencyKey: crypto.randomUUID(), payment,
         ...(savingCard() && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}) } }));
       state.customerView = 'tab';
+      enableAppPush({ ask: true });
       return tab;
     }, tab => tab.state === 'open' ? 'Your tab is open. Order at the bar.' : tab.state === 'declined' ? { text: 'Your card didn’t take the hold. Nothing was charged.', type: 'warning' } : { text: 'Still checking your card. Nothing is charged while it does.', type: 'warning' });
   };
@@ -2835,9 +3026,19 @@ const actionHandlers = {
   category: category => { state.category = category; render(); },
   add: addItem,
   'sign-out': signOut,
+  'toggle-sounds': () => {
+    try { localStorage.setItem('rounds:sounds', soundsOn() ? 'off' : 'on'); } catch { /* Not saved; the switch shows the old value. */ }
+    if (soundsOn()) cue('captured');
+    render();
+  },
   'open-account': () => { state.accountPage = !state.accountPage; render(); window.scrollTo({ top: 0 }); },
   'close-account': () => { state.accountPage = false; render(); },
-  'sign-out-others': () => accountCall('/account/sign-out-others', {}, result => result.ended === 1 ? 'Signed out of 1 other device.' : `Signed out of ${result.ended} other devices.`),
+  'sign-out-others': () => accountCall('/account/sign-out-others', {}, result => {
+    // The server forgot every phone of this account, this one too: bind it again.
+    appPush.boundTo = null;
+    if (appPush.token) bindAppPush(appPush.token);
+    return result.ended === 1 ? 'Signed out of 1 other device.' : `Signed out of ${result.ended} other devices.`;
+  }),
   'delete-account': () => openDialog('Delete your account?', `<form class="stack"><p>This removes your sign-in, settings and any staff access. It cannot be undone.</p>${state.account?.hasPassword ? '<div class="field"><label for="delete-password">Your password</label><input id="delete-password" name="password" type="password" autocomplete="current-password" required></div>' : ''}<div class="field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" autocomplete="off" autocapitalize="characters" required pattern="DELETE"></div><button class="btn btn-danger wide">Delete my account</button></form>`, async form => {
     const done = await accountCall('/account/delete', { password: String(form.get('password') ?? ''), confirm: String(form.get('confirm') ?? '') }, 'Your account was deleted.');
     if (done) { dialog.close(); state.accountPage = false; state.account = null; showSignIn(); await forgetWorkspace({ preferences: true }); }

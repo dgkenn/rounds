@@ -451,3 +451,36 @@ test('Apple settings: a .p8 pasted with or without its BEGIN/END lines, newlines
     for (const line of body) assert.ok(!warnings[0].includes(line), 'a key line was logged');
   } finally { console.warn = warn; }
 });
+
+test('iPhone notices: "sign out other devices" and removal from staff forget the person’s phones', async (t) => {
+  const sent = [];
+  const apns = { async send(device, payload) { sent.push({ device, kind: payload.kind }); return { status: 200, reason: '' }; }, close() {} };
+  const { call, session, signUp, invite, placeOrder, ownerCookie, ownerManager, cookieOf } = await setup(t, { apns });
+  const phone = (n) => n.toString(16).padStart(2, '0').repeat(32);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  const sam = await signUp('sam@example.com', 'Sam Reyes');
+  const link = await invite('bartender', 'Sam');
+  assert.equal((await call('/api/invites/accept', { cookie: sam, body: { token: link.token } })).status, 200);
+  const bar = (await session(sam, 'bartender')).body.data;
+  assert.equal((await call('/api/push/app', { cookie: sam, token: bar.token, body: { token: phone(1) } })).status, 200);
+
+  const guestCookie = await signUp('guest@example.com', 'Guest');
+  const guest = (await session(guestCookie, 'customer')).body.data;
+  assert.equal((await call('/api/push/app', { cookie: guestCookie, token: guest.token, body: { token: phone(2) } })).status, 200);
+  await placeOrder(guestCookie, guest.token);
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.device), [phone(1)], 'Sam’s phone hears about the new order');
+
+  // Sam is removed from the staff: his phone hears nothing more from this bar.
+  assert.equal((await call('/api/staff/remove', { cookie: ownerCookie, token: ownerManager.token, body: { userId: bar.actor.id } })).status, 200);
+  await placeOrder(guestCookie, guest.token);
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.device), [phone(1)]);
+
+  // The guest signs out every other device from a laptop: the phone is forgotten as well (the app in hand binds itself again).
+  const laptop = cookieOf(await call('/api/login', { body: { username: 'guest@example.com', password: guestPassword } }));
+  assert.equal((await call('/api/account/sign-out-others', { cookie: laptop, body: {} })).body.data.ended, 1);
+  const again = (await session(laptop, 'customer')).body.data;
+  assert.deepEqual((await call('/api/push/app/remove', { cookie: laptop, token: again.token, body: { token: phone(2) } })).body.data, { removed: 0 });
+});

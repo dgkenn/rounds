@@ -372,6 +372,29 @@ export function openRoundsDb(path) {
       created_at INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS guest_push ON push_subscriptions(venue_id, customer_id);
+    -- The iPhone app's notification addresses (APNs device tokens). A token belongs to whoever signed in last on that phone.
+    CREATE TABLE IF NOT EXISTS apns_devices (
+      token TEXT PRIMARY KEY,
+      venue_id TEXT NOT NULL,
+      person_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('customer','bartender','manager')),
+      created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS apns_people ON apns_devices(venue_id, role, person_id);
+    -- Notification outbox: one row per delivery, written in the same transaction as the order or tab change it announces,
+    -- sent after commit and retried for a short while. A notice never changes an order or moves money.
+    CREATE TABLE IF NOT EXISTS notice_outbox (
+      id INTEGER PRIMARY KEY,
+      venue_id TEXT NOT NULL,
+      transport TEXT NOT NULL CHECK(transport IN ('apns','web')),
+      target TEXT NOT NULL,
+      payload TEXT NOT NULL CHECK(json_valid(payload)),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS notice_due ON notice_outbox(next_attempt_at);
     CREATE TABLE IF NOT EXISTS server_keys (
       name TEXT PRIMARY KEY,
       value TEXT NOT NULL

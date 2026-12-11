@@ -27,6 +27,7 @@ Signing is Xcode automatic signing with the App Store Connect API key (`-allowPr
 
 - The App Store Connect key lives only in GitHub Actions secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`. The user adds them; you never see, print, commit or upload a .p8.
 - The Sign in with Apple key (`APPLE_PRIVATE_KEY` on Render) is a different key. Never print it or the Services ID.
+- The APNs key (`APNS_KEY_ID`, `APNS_PRIVATE_KEY` on Render) is a third key. The user sets it on Render; never print or set it yourself.
 - In the workflow: key written with `umask 077` under `$RUNNER_TEMP/keys`, removed in an `always()` step; `npm ci --ignore-scripts` so no npm code runs beside the key; secrets reach steps through `env:`, never on a command line or in `echo`.
 - Live payments stay off. The app points at the labelled simulation unless the user changes `server.url` and the server's own gates.
 
@@ -37,7 +38,8 @@ Signing is Xcode automatic signing with the App Store Connect API key (`-allowPr
 3. Native Swift, plist, entitlements, Capacitor plugins or `capacitor.config.json`: this needs a new binary. Keep plugin methods small and resolve or reject every call exactly once. A second call while one is in flight is refused ("busy").
    - Adding a Capacitor plugin: `cd ios-app && npm install @capacitor/<name>@<major matching core>`, then `npx cap sync ios` and commit `package-lock.json` and the SPM changes in `ios/App/CapApp-SPM/Package.swift`.
    - New permission (camera, location, ...): add its usage string to `Info.plist`, or the upload is rejected.
-   - New capability (push, associated domains): add it to `App.entitlements` and enable it on the App ID in the developer portal. Automatic signing then regenerates the profile.
+   - New capability: add it to `App.entitlements` and enable it on the App ID. `scripts/asc.mjs capabilities` turns on Push Notifications and Associated Domains from CI; add any other type there too, or the user ticks it in the developer portal. Automatic signing then regenerates the profile.
+   - The app's own plugins: `RoundsApple` (Sign in with Apple) and `RoundsDevice` (brightness, keepAwake, requestReview, detectQR, clearBadge), both registered in `RoundsBridgeViewController.capacitorDidLoad`. The site's side is `test/browser/ios-native.spec.mjs`.
 4. Icons: `node ios-app/scripts/make-icons.mjs --preview=$SCRATCH/icon`, then Read `icon-preview.png` (masked, 512/180/120/60 px) and the 1024 icon. A CSS glow inside a scaled SVG group is scaled too: divide its size by the scale (the script's `mugK`). Takes about a minute (big blurs).
 5. You cannot run Xcode here. The simulator compile in CI is the check for Swift. Read Swift diffs carefully (optionals, main-thread UI, `@objc` names that JS calls).
 
