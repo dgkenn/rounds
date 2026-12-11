@@ -2,6 +2,97 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Manager "Tonight" page, guest tools and guest disputes (2026-12-11, plan item, owner decisions)
+
+Built from `docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md` §1–2, phases 1–3, and the owner's
+answers: disputes have no time limit and managers review them; blocking a guest and comps belong to the manager.
+
+**Tonight (opening page)**
+- `dashboard()` returns a read-only `tonight` block for this bar and business date, in whole cents:
+  - **Needs you**: payments to check, guest problems, held rounds, tab requests waiting over 5 minutes, POS not synced. Shown only when non-zero, in amber or red.
+  - **The rush**: waiting to claim (with the oldest wait), being made, ready but not picked up, average order-to-hand-off.
+  - **Money**: sales (captured tonight), tips, refunds, open tabs held.
+  - **People**: bartenders with rounds and average time, and VIPs here tonight.
+  - **Trend**: a sparkline of rounds per 15 minutes since the night began, with the same stretch last week as a grey dashed line. Each slot has a hover title, and there is a text summary.
+- Manager tabs are now Tonight, Orders & guests, Close out, Menu availability, Preferences, Advanced. The old six bookkeeping numbers moved to Advanced (with Sync and the event log).
+- **Test change:** simple-screens now looks for "Payments to check" under Advanced, not on the first page. That is where the number lives now; the assertion itself is unchanged.
+
+**Guest tools (managers only, this bar only)**
+- `POST /api/guests/search`: find a guest by code word, round number (`#12`), last name or name. LIKE wildcards are escaped.
+- `POST /api/guests/record`: one guest's page, with:
+  - rounds, each with its timeline and refunds;
+  - tabs, notes and disputes;
+  - remakes, VIP and block.
+- `POST /api/guests/note`: append-only notes. Triggers refuse edits and deletes.
+- `POST /api/guests/block`: a reason is required. A blocked guest gets `403 guest_blocked` on checkout and on opening a tab ("order at the counter"). Open rounds and tabs carry on, and every change is an event.
+- **Remake**: `POST /api/orders/:id/remake` (served rounds, a reason required) creates a ticket.
+  - Bartenders see it at the top of Making and mark it made (`GET /api/remakes`, `POST /api/remakes/:id/done`).
+  - No money or POS change.
+- **Refunds by drink or tip**: `refund()` also takes `lineId` (drink plus its tax) or `part: 'tip'`.
+  - The server computes the cents; an amount sent with them must match.
+  - One refund per drink and one for the tip (a failed one may be retried).
+  - An optional reason goes on the event.
+  - The existing rules still hold: operation key and retry reuse, refundable balance with pending reserved, grants and per-shift limits.
+  - The browser keeps the full request (drink, tip, reason) durably, so a retry reuses it.
+
+**Guest disputes ("Something wrong?")**
+- On any charged or handed-off round in My orders, with **no time limit**, the guest picks one of:
+  - wrong drink;
+  - never got it;
+  - charged twice;
+  - something else.
+  They can add a note.
+- `POST /api/orders/:id/dispute`. Only the round's own guest can open one, and asking again returns the open dispute (one open per round, unique index).
+- Managers on iPhone get a push (APNs). The problem shows under Needs you and on Orders & guests, with the round's age.
+- `POST /api/disputes/:id/close` sets the outcome (refunded / remade / no action) and an optional note that only managers see.
+  - The guest sees "A manager is looking at this", then the outcome.
+  - Bank chargebacks stay in the existing `disputes` table.
+
+**Tests**
+- `test/guests.test.mjs` (7):
+  - search, at this bar only;
+  - append-only notes;
+  - block on checkout and tabs;
+  - disputes with no time limit (400 days later), and that the manager's note never reaches the guest;
+  - remake moves no money;
+  - drink and tip refunds in exact cents, once each, with idempotent retry and a conflict;
+  - Tonight sums.
+- Tenant isolation lists every new route: another bar and every wrong role are refused.
+- `test/guests.test.mjs` also has the review-fix test (8 in all).
+- `test/browser/guest-disputes.spec.mjs` (2): the full flow on three phones (guest raises it, manager refunds the drink, has it remade and closes it, bartender remakes it, guest sees the outcome), and a blocked guest's message.
+
+**Mutation checks (all caught)**
+- No block on checkout.
+- A drink refunded twice.
+- A guest found across bars.
+- A drink amount not checked.
+- A dispute closed from another bar.
+- The manager's note leaking to the guest.
+
+**Independent review (fresh agent, did not write the code): three findings, all fixed with tests first**
+1. A typed amount and then the same drink by line refunded that drink twice (capped by the balance, but still twice).
+   - After a refund by amount, a drink or tip refund is refused (`typed_refund_exists`).
+   - The guest page then offers only "Refund an amount".
+2. A manager could close a problem as "refunded" (or "remade") when nothing was refunded (or no remake was asked for), and the guest was told so. Now `outcome_not_done`.
+   - The earlier dispute test now asks for the remake before closing as remade. That is a rule change, not a looser assertion.
+3. A remake did not end the 2-minute undo, so a round could be undone and handed over twice.
+   - A remake now sends the hand-off to the POS.
+   - `unserve` refuses while a remake exists (`remake_open`).
+
+Each fix was mutation-checked (guard removed: a test goes red).
+
+Noted, not changed: a bartender's `per_order` refund limit caps each refund, not the round's running total (as before).
+
+**Menu: tap a drink's name for more (plan item)**
+- A drink's name is a button with `aria-expanded`. It opens the full description (unclipped), its options ("Choose: Rocks or Frozen"), its category and its price. Tap again to fold it. Focus stays on the name.
+- `test/browser/menu-about.spec.mjs`.
+
+**Not built yet**
+- **Comps** (a one-time credit for the next round) are a separate change, designed in the spec §5. They alter the checkout total, the ledger and the Toast sheet.
+- Lead grants for guest tools (spec §2 permissions). Guest tools are manager-only for now.
+- Search by card last 4: the simulator and our records don't keep it.
+- Notes stay when a guest deletes their account. Orders keep the guest's name as a financial record already.
+
 ## History, undo hand-off, and bartender permissions (2026-12-11, plan item, owner decisions)
 
 Built from `docs/superpowers/specs/2026-12-11-bartender-app-strategy.md` §8–9 and the owner's answers:
@@ -1063,12 +1154,12 @@ Bug found and fixed while testing: on Staff & bar QR, the staff list arrived aft
 | `npm test` | 186 tests: 186 pass, 0 fail |
 | browser suite | 55 tests: 55 pass (the new staff-typing test included; `accounts.spec` also passed 6× repeated) |
 
-## Latest re-run (2026-12-09, Linux cloud container, Node 24.23.0)
+## Latest re-run (2026-12-11, Linux cloud container, Node 24.23.0)
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 186 tests: 186 pass, 0 fail |
-| `npm run test:browser` | 54 tests: 54 pass in a single run |
+| `npm test` | 443 tests: 442 pass, 1 skipped, 0 fail |
+| `npm run test:browser` | 103 tests: 103 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 

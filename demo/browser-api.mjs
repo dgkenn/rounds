@@ -13,7 +13,8 @@ import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
 import { entryMistakes, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../src/bridge/toast/simulator.mjs';
 
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
-  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve' });
+  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve',
+  remake: 'remakeRound', dispute: 'openDispute' });
 const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
   order: 'orderTabLine', pour: 'pourTabRequest' });
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
@@ -74,6 +75,15 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
     if (method === 'POST' && path === '/api/vips') return { data: service.markVip(actor, body) };
     if (method === 'GET' && path === '/api/grants') return { data: service.grantsFor(actor) };
     if (method === 'POST' && path === '/api/grants') return { data: service.setGrant(actor, body) };
+    // A manager's guest tools and guest disputes (docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md §2).
+    if (method === 'POST' && path === '/api/guests/search') { const input = body; return { data: service.findGuests(actor, input?.q) }; }
+    if (method === 'POST' && path === '/api/guests/record') { const input = body; return { data: service.guestRecord(actor, input?.customerId) }; }
+    if (method === 'POST' && path === '/api/guests/note') return { data: service.addGuestNote(actor, body) };
+    if (method === 'POST' && path === '/api/guests/block') return { data: service.blockGuest(actor, body) };
+    if (method === 'GET' && path === '/api/remakes') return { data: service.listRemakes(actor) };
+    const staffRecord = /^\/api\/(remakes|disputes)\/([a-zA-Z0-9_-]{1,100})\/(done|close)$/.exec(path);
+    if (method === 'POST' && staffRecord && staffRecord[1] === 'remakes' && staffRecord[3] === 'done') { body; return { data: service.finishRemake(actor, staffRecord[2]) }; }
+    if (method === 'POST' && staffRecord && staffRecord[1] === 'disputes' && staffRecord[3] === 'close') return { data: service.closeDispute(actor, staffRecord[2], body) };
     if (method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
       if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
       return { data: await service.reconcile(actor) };
@@ -133,7 +143,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
       }
       if (method === 'POST' && action && action !== 'qr') return { data: await service[tabActions[action]](actor, id, body) };
     }
-    const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|events|qr))?$/.exec(path);
+    const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|remake|dispute|events|qr))?$/.exec(path);
     if (match) {
       const [, id, action] = match;
       if (method === 'GET' && !action) return { data: service.getOrder(actor, id) };

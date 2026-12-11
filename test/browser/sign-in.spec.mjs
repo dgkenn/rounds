@@ -36,7 +36,7 @@ for (const [device, viewport] of [['phone', { width: 390, height: 844 }], ['lapt
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Manager', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Orders & refunds', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Orders & guests', exact: true })).toBeVisible();
 
     // Nothing on the page overflows sideways at this size.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -92,7 +92,7 @@ async function signInAsManager(page) {
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Manager', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Orders & refunds', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Orders & guests', exact: true })).toBeVisible();
   await expect.poll(async () => Object.keys(await storedEntries(page)).some(key => key.startsWith('dashboard:'))).toBe(true);
   expect(Object.keys(await storedEntries(page)).some(key => key.startsWith('session:'))).toBe(true);
 }

@@ -32,7 +32,7 @@ test('a manager marks a VIP and every bartender sees them first; first come, fir
   await expect(rows.nth(0).getByText('Big tip', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Manager', exact: true }).click();
-  await page.getByRole('button', { name: 'Orders & refunds', exact: true }).click();
+  await page.getByRole('button', { name: 'Orders & guests', exact: true }).click();
   await page.getByRole('button', { name: 'Mark VIP: Sam Regular', exact: true }).click();
   await expect(page.getByText('Marked as a VIP.', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove VIP: Sam Regular', exact: true })).toBeVisible();

@@ -146,6 +146,8 @@ const centsText = (cents) => `$${(cents / 100).toFixed(2)}`;
 const undoWindow = 2 * 60_000;
 // Permissions a manager can give a bartender (staff_grants). Limits apply to refunds only.
 const grantNames = Object.freeze(['refund', 'eighty_six', 'undo_others', 'history_all']);
+const disputeWords = Object.freeze({ wrong_drink: 'wrong drink', never_got: 'never got it', charged_twice: 'charged twice', other: 'something else' });
+const outcomeWords = Object.freeze({ refunded: 'refunded', remade: 'your drink is being remade', no_action: 'no change was made' });
 const capturedPayments = new Set(['capture_confirmed', 'partially_refunded', 'fully_refunded', 'refund_requested', 'refund_outcome_unknown']);
 
 export class DomainError extends Error {
@@ -659,11 +661,17 @@ export class RoundsService {
       word: row.word, color: colors[row.number % colors.length], number: row.number,
       ...(customerToken && { claimToken: row.claim_token }),
       ...(!staff && row.owner_id && { bartenderName: this.#bartenderName(row.venue_id, row.owner_id) }), createdAt: row.created_at, updatedAt: row.updated_at,
-      expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
+      expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null, dispute: this.#latestDispute(row.id),
       issue: row.service_issue ? (staff ? JSON.parse(row.service_issue) : { reason: JSON.parse(row.service_issue).reason }) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route, fromTab: row.tab_id !== null }),
       ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }),
       ...(this.#bigTip && { bigTip: JSON.parse(row.checkout_request).tipBps >= this.#bigTip.minTipBps }),
       ...(staff && this.#rankFields(row, ranking ?? this.#ranking(row.venue_id))) };
+  }
+
+  // The newest guest dispute on a round: the guest sees whether a manager is on it and the outcome, not the manager's note.
+  #latestDispute(orderId) {
+    const row = this.#db.prepare("SELECT state, kind, outcome FROM guest_disputes WHERE order_id = ? ORDER BY state = 'open' DESC, opened_at DESC LIMIT 1").get(orderId);
+    return row ? { state: row.state, kind: row.kind, outcome: row.outcome } : null;
   }
 
   #rankFields(row, { vips, ranked }) {
@@ -674,7 +682,10 @@ export class RoundsService {
     requireActor(actor, this.#staff, 'manager');
     const order = this.#scopedOrder(actor, id);
     return this.#db.prepare(`SELECT * FROM payment_operations WHERE order_id = ? AND kind = 'refund' ORDER BY created_at`).all(order.id)
-      .map((op) => ({ key: op.key, amount: JSON.parse(op.params).amount, state: op.state, businessDate: op.business_date, createdAt: op.created_at }));
+      .map((op) => {
+        const params = JSON.parse(op.params);
+        return { key: op.key, amount: params.amount, lineId: params.lineId ?? null, part: params.part ?? null, state: op.state, businessDate: op.business_date, createdAt: op.created_at };
+      });
   }
 
   // Guest: every order of their own, newest first. Staff (polled every few seconds by every staff device): what is still
@@ -716,6 +727,8 @@ export class RoundsService {
       requireCondition(actor.role === 'manager' || order.owner_id === actor.id || this.#grant(actor, 'undo_others'), 403, 'not_your_round',
         'Only the bartender who handed it off, or a manager, can undo this.');
       requireCondition(order.confirmed_at === null, 409, 'guest_confirmed', 'The guest confirmed they got it, so the hand-off stands.');
+      requireCondition(!this.#db.prepare('SELECT 1 FROM remakes WHERE order_id = ?').get(id), 409, 'remake_open',
+        'A manager asked for this round to be remade, so the hand-off stands.');
       requireCondition(order.payment_state === 'capture_confirmed', 409, 'undo_blocked', 'A refund is on this round, so the hand-off stands.');
       const sent = this.#db.prepare("SELECT 1 FROM outbox WHERE order_id = ? AND type = 'pos_serve'").get(id);
       requireCondition(Date.now() - order.closed_at <= undoWindow && !sent, 409, 'undo_window_closed',
@@ -837,6 +850,222 @@ export class RoundsService {
       .all(venueId).map((row) => ({ customerId: row.customer_id, name: row.name, markedAt: row.marked_at }));
   }
 
+  // A manager's guest tools (docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md §2). Everything is read
+  // and written at the manager's own bar only: another bar's rounds, tabs, notes and disputes are never found or shown.
+  #guestAtBar(venueId, customerId) {
+    requireCondition(typeof customerId === 'string' && customerId.length > 0 && customerId.length <= 200, 422, 'invalid_guest', 'Say which guest.');
+    const guest = this.#db.prepare(`SELECT customer_name AS name FROM (SELECT customer_name, created_at FROM orders WHERE venue_id = ? AND customer_id = ?
+      UNION ALL SELECT customer_name, created_at FROM tabs WHERE venue_id = ? AND customer_id = ?) ORDER BY created_at DESC LIMIT 1`)
+      .get(venueId, customerId, venueId, customerId);
+    requireCondition(guest, 404, 'guest_not_found', 'That guest has not ordered at this bar.');
+    return guest;
+  }
+
+  #blocked(venueId, customerId) {
+    return this.#db.prepare('SELECT reason, blocked_by, blocked_at FROM guest_blocks WHERE venue_id = ? AND customer_id = ?').get(venueId, customerId) ?? null;
+  }
+
+  // Search by code word, round number, last name or any part of the name. One row per guest, newest first.
+  findGuests(actor, query) {
+    requireActor(actor, this.#staff, 'manager');
+    const text = typeof query === 'string' ? query.trim().replace(/^#/, '') : '';
+    requireCondition(text.length >= 1 && text.length <= 60, 422, 'invalid_search', 'Type a code word, round number or name.');
+    const like = `%${text.replace(/[\\%_]/g, (match) => `\\${match}`)}%`;
+    const number = /^\d{1,9}$/.test(text) ? Number(text) : -1;
+    const rows = this.#db.prepare(`SELECT customer_id, customer_name, created_at FROM orders WHERE venue_id = ? AND (word LIKE ? ESCAPE '\\'
+        OR customer_name LIKE ? ESCAPE '\\' OR customer_last_name LIKE ? ESCAPE '\\' OR number = ?)
+      UNION ALL SELECT customer_id, customer_name, created_at FROM tabs WHERE venue_id = ? AND (word LIKE ? ESCAPE '\\' OR customer_name LIKE ? ESCAPE '\\')
+      ORDER BY created_at DESC LIMIT 400`).all(actor.venueId, like, like, like, number, actor.venueId, like, like);
+    const vips = new Set(this.#vips(actor.venueId).map((vip) => vip.customerId));
+    const guests = new Map();
+    for (const row of rows) {
+      if (guests.has(row.customer_id) || guests.size >= 20) continue;
+      const counts = this.#db.prepare(`SELECT (SELECT COUNT(*) FROM orders WHERE venue_id = ? AND customer_id = ?) AS rounds,
+        (SELECT COUNT(*) FROM guest_disputes WHERE venue_id = ? AND customer_id = ? AND state = 'open') AS open`)
+        .get(actor.venueId, row.customer_id, actor.venueId, row.customer_id);
+      guests.set(row.customer_id, { customerId: row.customer_id, name: row.customer_name, lastSeen: row.created_at, rounds: counts.rounds,
+        openDisputes: counts.open, vip: vips.has(row.customer_id), blocked: Boolean(this.#blocked(actor.venueId, row.customer_id)) });
+    }
+    return [...guests.values()];
+  }
+
+  // One guest at this bar: their rounds (each with its timeline), tabs, notes, disputes, VIP and block.
+  guestRecord(actor, customerId) {
+    requireActor(actor, this.#staff, 'manager');
+    const guest = this.#guestAtBar(actor.venueId, customerId);
+    const orders = this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? AND customer_id = ? ORDER BY number DESC LIMIT 50').all(actor.venueId, customerId);
+    const events = this.#db.prepare('SELECT * FROM events WHERE order_id = ? ORDER BY id');
+    const block = this.#blocked(actor.venueId, customerId);
+    return {
+      customerId, name: guest.name, vip: this.#vips(actor.venueId).some((vip) => vip.customerId === customerId),
+      blocked: block && { reason: block.reason, by: block.blocked_by, at: block.blocked_at },
+      rounds: this.#views(orders, actor).map((view) => ({ ...view, refunds: this.refundsFor(actor, view.id),
+        timeline: events.all(view.id).map((row) => ({ type: row.type, actorId: row.actor_id, at: row.created_at, detail: JSON.parse(row.detail) })) })),
+      tabs: this.#db.prepare('SELECT id, word, number, state, hold_amount, created_at, order_id FROM tabs WHERE venue_id = ? AND customer_id = ? ORDER BY created_at DESC LIMIT 20')
+        .all(actor.venueId, customerId).map((tab) => ({ id: tab.id, word: tab.word, number: tab.number, state: tab.state, held: tab.hold_amount,
+          createdAt: tab.created_at, orderId: tab.order_id })),
+      notes: this.#db.prepare('SELECT * FROM guest_notes WHERE venue_id = ? AND customer_id = ? ORDER BY created_at DESC').all(actor.venueId, customerId)
+        .map((row) => ({ id: row.id, orderId: row.order_id, by: row.author_id, body: row.body, at: row.created_at })),
+      disputes: this.#db.prepare('SELECT * FROM guest_disputes WHERE venue_id = ? AND customer_id = ? ORDER BY opened_at DESC').all(actor.venueId, customerId)
+        .map((row) => this.#disputeView(row)),
+      remakes: this.#db.prepare(`SELECT remakes.* FROM remakes JOIN orders ON orders.id = remakes.order_id WHERE remakes.venue_id = ? AND orders.customer_id = ?
+        ORDER BY requested_at DESC`).all(actor.venueId, customerId).map((row) => this.#remakeView(row)),
+    };
+  }
+
+  addGuestNote(actor, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const { customerId, orderId = null } = request;
+    const body = typeof request.body === 'string' ? request.body.trim() : '';
+    requireCondition(body.length >= 1 && body.length <= 500, 422, 'invalid_note', 'Write a note of up to 500 characters.');
+    transaction(this.#db, () => {
+      this.#guestAtBar(actor.venueId, customerId);
+      if (orderId !== null) requireCondition(this.#scopedOrder(actor, orderId).customer_id === customerId, 404, 'order_not_found', 'Order not found.');
+      const id = randomUUID();
+      this.#db.prepare('INSERT INTO guest_notes(id, venue_id, customer_id, order_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, actor.venueId, customerId, orderId, actor.id, body, Date.now());
+      this.#event(actor.venueId, orderId, 'guest.note_added', actor.id, null, { customerId, noteId: id });
+    });
+    return this.guestRecord(actor, customerId);
+  }
+
+  // Stops new rounds and tabs from this guest at this bar (they can still pay at the counter). Open rounds and tabs carry on.
+  blockGuest(actor, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const { customerId, blocked } = request;
+    const reason = typeof request.reason === 'string' ? request.reason.trim() : '';
+    requireCondition(typeof blocked === 'boolean' && (!blocked || (reason.length >= 1 && reason.length <= 200)), 422, 'invalid_block',
+      'Say why you are blocking this guest (up to 200 characters).');
+    transaction(this.#db, () => {
+      this.#guestAtBar(actor.venueId, customerId);
+      if (blocked) {
+        this.#db.prepare(`INSERT INTO guest_blocks(venue_id, customer_id, reason, blocked_by, blocked_at) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(venue_id, customer_id) DO UPDATE SET reason = excluded.reason, blocked_by = excluded.blocked_by, blocked_at = excluded.blocked_at`)
+          .run(actor.venueId, customerId, reason, actor.id, Date.now());
+      } else {
+        this.#db.prepare('DELETE FROM guest_blocks WHERE venue_id = ? AND customer_id = ?').run(actor.venueId, customerId);
+      }
+      this.#event(actor.venueId, null, blocked ? 'guest.blocked' : 'guest.unblocked', actor.id, null, { customerId, ...(blocked && { reason }) });
+    });
+    return this.guestRecord(actor, customerId);
+  }
+
+  #refuseBlocked(actor) {
+    requireCondition(!this.#blocked(actor.venueId, actor.id), 403, 'guest_blocked',
+      'This bar has paused ordering from your account. Please order at the counter.');
+  }
+
+  // A served round to make again, for whichever bartender picks it up. No charge, no POS change: the sale already happened.
+  remakeRound(actor, id, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const reason = typeof request.reason === 'string' ? request.reason.trim() : '';
+    requireCondition(reason.length >= 1 && reason.length <= 200, 422, 'invalid_remake', 'Say why it is being remade (up to 200 characters).');
+    const remakeId = transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      requireCondition(order.fulfillment === 'served' && order.tab_id === null, 409, 'not_handed_off', 'Only a round that was handed off can be remade.');
+      requireCondition(!this.#db.prepare('SELECT 1 FROM remakes WHERE order_id = ? AND done_at IS NULL').get(id), 409, 'remake_open',
+        'This round is already waiting to be remade.');
+      // A remake means the hand-off stands: it goes to the POS now and can no longer be undone (review finding).
+      this.#sendServedToPos(order);
+      const remake = randomUUID();
+      this.#db.prepare('INSERT INTO remakes(id, venue_id, order_id, reason, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(remake, actor.venueId, id, reason, actor.id, Date.now());
+      this.#event(actor.venueId, id, 'round_remake_requested', actor.id, null, { remakeId: remake, reason });
+      this.#queueNotice(actor.venueId, { role: 'bartender' }, { kind: 'remake', title: 'Remake a round', body: `#${order.number} ${order.word}: ${reason}`, url: '/' });
+      return remake;
+    });
+    return this.#remakeView(this.#db.prepare('SELECT * FROM remakes WHERE id = ?').get(remakeId));
+  }
+
+  #remakeView(row) {
+    const order = this.#order(row.order_id);
+    return { id: row.id, orderId: row.order_id, number: order.number, word: order.word, color: colors[order.number % colors.length],
+      customerName: order.customer_name, items: this.#lines(row.order_id).map((line) => ({ name: line.name, modifier: line.modifier })),
+      reason: row.reason, requestedBy: row.requested_by, requestedAt: row.requested_at, doneBy: row.done_by, doneAt: row.done_at };
+  }
+
+  listRemakes(actor) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    return this.#db.prepare('SELECT * FROM remakes WHERE venue_id = ? AND done_at IS NULL ORDER BY requested_at').all(actor.venueId)
+      .map((row) => this.#remakeView(row));
+  }
+
+  finishRemake(actor, remakeId) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    transaction(this.#db, () => {
+      const row = typeof remakeId === 'string' && this.#db.prepare('SELECT * FROM remakes WHERE id = ? AND venue_id = ?').get(remakeId, actor.venueId);
+      requireCondition(row, 404, 'remake_not_found', 'That remake is not at this bar.');
+      if (row.done_at !== null) return;
+      this.#db.prepare('UPDATE remakes SET done_by = ?, done_at = ? WHERE id = ?').run(actor.id, Date.now(), remakeId);
+      this.#event(actor.venueId, row.order_id, 'round_remade', actor.id, null, { remakeId });
+    });
+    return this.listRemakes(actor);
+  }
+
+  // The guest's "Something wrong?" on one of their rounds. No time limit (owner decision, 2026-12-11). It never moves money:
+  // a manager looks at it and decides. Asking twice about the same round returns the open dispute.
+  openDispute(actor, id, request) {
+    requireActor(actor, this.#staff, 'customer');
+    expectInput(request);
+    const { kind } = request;
+    const note = typeof request.note === 'string' ? request.note.trim() : '';
+    requireCondition(['wrong_drink', 'never_got', 'charged_twice', 'other'].includes(kind) && note.length <= 300, 422, 'invalid_dispute',
+      'Choose what went wrong. A note can be up to 300 characters.');
+    transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      if (this.#db.prepare(`SELECT 1 FROM guest_disputes WHERE order_id = ? AND state = 'open'`).get(id)) return;
+      const disputeId = randomUUID();
+      this.#db.prepare(`INSERT INTO guest_disputes(id, venue_id, customer_id, order_id, kind, note, state, opened_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`)
+        .run(disputeId, order.venue_id, actor.id, id, kind, note, Date.now());
+      this.#event(order.venue_id, id, 'guest.dispute_opened', actor.id, null, { disputeId, kind });
+      this.#queueNotice(order.venue_id, { role: 'manager' }, { kind: 'dispute', title: 'A guest says something went wrong',
+        body: `#${order.number} ${order.word}: ${disputeWords[kind]}`, url: '/' }, { transports: ['apns'] });
+    });
+    return this.getOrder(actor, id);
+  }
+
+  #disputeView(row) {
+    const order = this.#order(row.order_id);
+    return { id: row.id, orderId: row.order_id, number: order.number, word: order.word, customerId: row.customer_id, customerName: order.customer_name,
+      kind: row.kind, note: row.note, state: row.state, outcome: row.outcome, outcomeNote: row.outcome_note, openedAt: row.opened_at,
+      closedAt: row.closed_at, closedBy: row.closed_by, roundAt: order.created_at, total: JSON.parse(order.money).total, refunded: order.refunded };
+  }
+
+  #openDisputes(venueId) {
+    return this.#db.prepare(`SELECT * FROM guest_disputes WHERE venue_id = ? AND state = 'open' ORDER BY opened_at`).all(venueId).map((row) => this.#disputeView(row));
+  }
+
+  closeDispute(actor, disputeId, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const { outcome } = request;
+    const note = typeof request.note === 'string' ? request.note.trim() : '';
+    requireCondition(['refunded', 'remade', 'no_action'].includes(outcome) && note.length <= 300, 422, 'invalid_outcome',
+      'Choose refunded, remade or no action. A note can be up to 300 characters.');
+    const customerId = transaction(this.#db, () => {
+      const row = typeof disputeId === 'string' && this.#db.prepare('SELECT * FROM guest_disputes WHERE id = ? AND venue_id = ?').get(disputeId, actor.venueId);
+      requireCondition(row, 404, 'dispute_not_found', 'That dispute is not at this bar.');
+      requireCondition(row.state === 'open', 409, 'dispute_closed', 'This dispute is already closed.');
+      // The guest is told the outcome, so it must have happened (review finding).
+      const refunded = this.#order(row.order_id).refunded > 0 || this.#db.prepare(`SELECT 1 FROM payment_operations WHERE order_id = ? AND kind = 'refund'
+        AND state IN ('pending','unknown','succeeded')`).get(row.order_id);
+      requireCondition(outcome !== 'refunded' || refunded, 409, 'outcome_not_done', 'Nothing was refunded on this round yet. Refund it first, then close the problem.');
+      requireCondition(outcome !== 'remade' || this.#db.prepare('SELECT 1 FROM remakes WHERE order_id = ?').get(row.order_id), 409, 'outcome_not_done',
+        'No remake was asked for on this round. Use Remake first, then close the problem.');
+      this.#db.prepare(`UPDATE guest_disputes SET state = 'closed', outcome = ?, outcome_note = ?, closed_at = ?, closed_by = ? WHERE id = ?`)
+        .run(outcome, note || null, Date.now(), actor.id, disputeId);
+      this.#event(actor.venueId, row.order_id, 'guest.dispute_closed', actor.id, null, { disputeId, outcome });
+      const order = this.#order(row.order_id);
+      this.#queueNotice(actor.venueId, { role: 'customer', personId: row.customer_id }, { kind: 'dispute', title: 'A manager looked at your round',
+        body: `#${order.number}: ${outcomeWords[outcome]}`, url: '/' });
+      return row.customer_id;
+    });
+    return this.guestRecord(actor, customerId);
+  }
+
   // Managers only: every order of the venue, newest first, a page at a time (refunds of a past night, lookups).
   // `before` is the number of the oldest order already shown; the answer's `before` asks for the next page, or is null.
   orderHistory(actor, { before = null, limit = 50 } = {}) {
@@ -949,6 +1178,7 @@ export class RoundsService {
       // a retry of an existing one reuses its original authorization and parameters.
       requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
         'Add a card, Apple Pay or Google Pay to place this round.');
+      this.#refuseBlocked(actor);
       this.#holdBudget(actor);
       const config = this.config(actor.venueId);
       requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
@@ -1165,20 +1395,52 @@ export class RoundsService {
   async refund(actor, id, request) {
     requireActor(actor, this.#staff, 'manager', 'bartender');
     expectInput(request);
-    const { version, amount, idempotencyKey } = request;
+    const { version, idempotencyKey, lineId } = request;
     expectKey(idempotencyKey);
-    requireCondition(Number.isSafeInteger(amount) && amount > 0, 422, 'invalid_refund', 'Enter a positive refund amount in whole cents.');
+    // A refund is a typed amount, one drink (lineId) or the tip (part: 'tip'). For a drink or the tip the server works out the
+    // cents; an amount sent with them must match. A reason is kept on the event (the manager's guest page asks for one).
+    const part = lineId !== undefined ? 'line' : request.part === 'tip' ? 'tip' : null;
+    requireCondition(part !== 'line' || (typeof lineId === 'string' && lineId.length <= 100), 422, 'invalid_refund', 'Choose a drink on this round.');
+    requireCondition(request.part === undefined || request.part === 'tip', 422, 'invalid_refund', 'A refund is an amount, a drink or the tip.');
+    const reason = request.reason === undefined ? null : typeof request.reason === 'string' ? request.reason.trim().slice(0, 200) || null : false;
+    requireCondition(reason !== false, 422, 'invalid_refund', 'A reason is text.');
+    requireCondition(part !== null || (Number.isSafeInteger(request.amount) && request.amount > 0), 422, 'invalid_refund', 'Enter a positive refund amount in whole cents.');
+    requireCondition(request.amount === undefined || (Number.isSafeInteger(request.amount) && request.amount > 0), 422, 'invalid_refund',
+      'Enter a positive refund amount in whole cents.');
+    let amount = request.amount;
     const key = transaction(this.#db, () => {
       // A bartender refunds only with the manager's grant, inside its limits (checked here, in the same transaction as the
       // reservation, so two quick refunds can't together pass the shift limit).
       const grant = actor.role === 'bartender' ? this.#grant(actor, 'refund') : null;
       requireCondition(actor.role === 'manager' || grant, 403, 'forbidden', 'Refunds need a manager, or a manager’s permission. Ask a manager.');
       const order = this.#scopedOrder(actor, id);
+      if (part) {
+        const money = JSON.parse(order.money);
+        const line = part === 'line' && this.#db.prepare('SELECT unit_price FROM order_lines WHERE order_id = ? AND id = ?').get(id, lineId);
+        requireCondition(part === 'tip' || line, 404, 'line_not_found', 'Drink not found in this round.');
+        const cents = part === 'tip' ? money.tip : line.unit_price + centsAtRate(line.unit_price, money.taxBps ?? this.config(order.venue_id).taxBps);
+        requireCondition(cents > 0, 422, 'nothing_to_refund', part === 'tip' ? 'This round had no tip.' : 'This drink was free.');
+        requireCondition(amount === undefined || amount === cents, 422, 'refund_amount_mismatch', 'That amount is not this drink’s price. Reload and try again.');
+        amount = cents;
+      }
       const existing = this.#db.prepare(`SELECT key, params FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND client_key = ?`)
         .get(id, idempotencyKey);
       if (existing) {
-        requireCondition(JSON.parse(existing.params).amount === amount, 409, 'idempotency_conflict', 'This refund key belongs to a different refund.');
+        const stored = JSON.parse(existing.params);
+        requireCondition(stored.amount === amount && (stored.lineId ?? null) === (part === 'line' ? lineId : null) && (stored.part ?? null) === (part === 'tip' ? 'tip' : null),
+          409, 'idempotency_conflict', 'This refund key belongs to a different refund.');
         return existing.key;
+      }
+      // One refund per drink and one for the tip (a failed one can be tried again).
+      if (part) {
+        const taken = this.#db.prepare(`SELECT 1 FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND state != 'failed'
+          AND (json_extract(params, '$.lineId') = ? OR json_extract(params, '$.part') = ?)`).get(id, part === 'line' ? lineId : null, part === 'tip' ? 'tip' : null);
+        requireCondition(!taken, 409, 'already_refunded', part === 'tip' ? 'The tip was already refunded.' : 'This drink was already refunded.');
+        // A typed amount can't say which drink it covered, so after one the rest is refunded as an amount too (review finding:
+        // a typed refund of one drink then the same drink by line refunded it twice).
+        const typed = this.#db.prepare(`SELECT 1 FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND state != 'failed'
+          AND json_extract(params, '$.lineId') IS NULL AND json_extract(params, '$.part') IS NULL`).get(id);
+        requireCondition(!typed, 409, 'typed_refund_exists', 'This round already has a refund by amount. Refund the rest as an amount.');
       }
       expectVersion(order, version);
       const shift = businessDate(Date.now(), this.config(order.venue_id));
@@ -1201,7 +1463,7 @@ export class RoundsService {
       // A refund ends the undo window: the hand-off goes to the POS first, so the POS sees sale, hand-off, refund in order.
       if (order.fulfillment === 'served') this.#sendServedToPos(order);
       this.#advance(order, { payment_state: 'refund_requested', fulfillment: order.fulfillment === 'served' ? 'served' : 'held' },
-        'refund_requested', actor.id, { amount, businessDate: shift });
+        'refund_requested', actor.id, { amount, businessDate: shift, ...(part === 'line' && { lineId }), ...(part === 'tip' && { part: 'tip' }), ...(reason && { reason }) });
       // Refunds come out of the bar's part first; only money past it comes back out of Rounds' share. So a drink refunded is
       // the bar's alone, a full refund returns all of Rounds' share however it is split into steps, and the bar never pays out
       // more than it was paid (review finding 1). Earlier refunds followed the same rule, so what Rounds already returned
@@ -1212,7 +1474,8 @@ export class RoundsService {
       const barPart = total - roundsShare(total);
       const appFee = order.fulfillment === 'served' ? 0
         : Math.max(0, order.refunded + amount - barPart) - Math.max(0, order.refunded - barPart);
-      return this.#newPayment(order, 'refund', { amount, appFee }, idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
+      return this.#newPayment(order, 'refund', { amount, appFee, ...(part === 'line' && { lineId }), ...(part === 'tip' && { part: 'tip' }) },
+        idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
     });
     await this.#processPayment(key);
     // A declined refund is an answer the manager must see, on the first call and on every replay of its key.
@@ -1382,6 +1645,7 @@ export class RoundsService {
       }
       requireCondition(!this.payments.requiresSource || (payment?.sourceId && payment.method !== 'simulated'), 422, 'payment_required',
         'Add a card, Apple Pay or Google Pay to open a tab.');
+      this.#refuseBlocked(actor);
       this.#holdBudget(actor);
       const config = this.config(actor.venueId);
       requireCondition(config.tabsEnabled, 409, 'tabs_disabled', 'This bar is not running tabs right now. Order rounds in the app instead.');
@@ -3223,6 +3487,70 @@ export class RoundsService {
     return { refundsNotInToast: listed, toastGrossExceedsNetBy: listed.reduce((total, refund) => total + refund.amount, 0) };
   }
 
+  // The manager's opening page (docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md §1): tonight at this bar
+  // in a few numbers. Read-only, whole cents, from the same rows as everything else; nothing here moves money.
+  #tonight(venueId, accounting, now = Date.now()) {
+    const config = this.config(venueId);
+    const today = businessDate(now, config);
+    const nightStart = (at) => nextLocalHour(at - 24 * 3600_000, config.timeZone, config.closeoutHour);
+    const start = nightStart(now);
+    const open = this.#db.prepare(`SELECT * FROM orders WHERE venue_id = ? AND closed_at IS NULL AND tab_id IS NULL`).all(venueId);
+    const waiting = open.filter((order) => order.payment_state === 'authorization_confirmed' && !order.owner_id && order.expires_at > now);
+    const working = open.filter((order) => order.owner_id && ['capture_requested', 'capture_confirmed'].includes(order.payment_state));
+    const served = this.#db.prepare(`SELECT * FROM orders WHERE venue_id = ? AND business_date = ? AND fulfillment = 'served'
+      AND tab_id IS NULL AND closed_at IS NOT NULL`).all(venueId, today);
+    const average = (rows) => (rows.length ? Math.round(rows.reduce((sum, order) => sum + (order.closed_at - order.created_at), 0) / rows.length / 1000) : null);
+    const captures = this.#db.prepare(`SELECT orders.money, orders.owner_id FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
+      WHERE orders.venue_id = ? AND op.kind = 'capture' AND op.state = 'succeeded' AND orders.business_date = ?`).all(venueId, today)
+      .map((row) => JSON.parse(row.money));
+    const refunds = this.#db.prepare(`SELECT COALESCE(SUM(json_extract(op.params, '$.amount')), 0) AS cents FROM payment_operations AS op
+      JOIN orders ON orders.id = op.order_id WHERE orders.venue_id = ? AND op.kind = 'refund' AND op.state = 'succeeded' AND op.business_date = ?`)
+      .get(venueId, today).cents;
+    const tabRequests = this.#db.prepare(`SELECT COUNT(*) AS n FROM tab_lines JOIN tabs ON tabs.id = tab_lines.tab_id WHERE tabs.venue_id = ?
+      AND tabs.state = 'open' AND tab_lines.requested_at IS NOT NULL AND tab_lines.requested_at < ? AND tab_lines.poured_at IS NULL
+      AND tab_lines.removed_at IS NULL`).get(venueId, now - 5 * 60_000).n;
+    const bartenders = new Map();
+    for (const order of served) {
+      const entry = bartenders.get(order.owner_id) ?? { id: order.owner_id, rounds: 0, rows: [] };
+      entry.rounds += 1;
+      entry.rows.push(order);
+      bartenders.set(order.owner_id, entry);
+    }
+    for (const order of working) if (!bartenders.has(order.owner_id)) bartenders.set(order.owner_id, { id: order.owner_id, rounds: 0, rows: [] });
+    const vips = new Map(this.#vips(venueId).map((vip) => [vip.customerId, vip]));
+    const here = new Set([
+      ...this.#db.prepare('SELECT customer_id FROM orders WHERE venue_id = ? AND created_at >= ?').all(venueId, start).map((row) => row.customer_id),
+      ...this.#db.prepare(`SELECT customer_id FROM tabs WHERE venue_id = ? AND state IN ('opening','open')`).all(venueId).map((row) => row.customer_id)]);
+    // Rounds per 15 minutes since the night began, and the same stretch of the same night last week.
+    const slot = 15 * 60_000;
+    const buckets = (from, to) => {
+      const counts = Array.from({ length: Math.max(1, Math.ceil((to - from) / slot)) }, () => 0);
+      for (const row of this.#db.prepare('SELECT created_at FROM orders WHERE venue_id = ? AND created_at >= ? AND created_at < ?').all(venueId, from, to)) {
+        counts[Math.floor((row.created_at - from) / slot)] += 1;
+      }
+      return counts;
+    };
+    const weekAgo = nightStart(now - 7 * 24 * 3600_000);
+    return {
+      businessDate: today, nightStart: start,
+      needsYou: { unknownPayments: [...accounting.operations, ...accounting.tabOperations].filter((op) => ['pending', 'unknown'].includes(op.state)).length
+          + accounting.orders.filter((order) => order.payment_state === 'void_failed').length,
+        heldRounds: open.filter((order) => order.service_issue !== null).length, tabRequestsWaiting: tabRequests,
+        disputesOpen: this.#db.prepare(`SELECT COUNT(*) AS n FROM guest_disputes WHERE venue_id = ? AND state = 'open'`).get(venueId).n,
+        posNotSynced: accounting.outbox.filter((row) => row.state !== 'synced').length },
+      rush: { waitingToClaim: waiting.length, oldestWaitSeconds: waiting.length ? Math.round((now - Math.min(...waiting.map((order) => order.created_at))) / 1000) : null,
+        beingMade: working.filter((order) => order.fulfillment !== 'ready' && order.service_issue === null).length,
+        readyNotPicked: working.filter((order) => order.fulfillment === 'ready').length, averageSeconds: average(served) },
+      money: { sales: captures.reduce((sum, money) => sum + money.total, 0), tips: captures.reduce((sum, money) => sum + money.tip, 0), refunds,
+        openTabsHeld: this.#db.prepare(`SELECT COALESCE(SUM(hold_amount), 0) AS cents FROM tabs WHERE venue_id = ? AND state = 'open'`).get(venueId).cents },
+      people: { bartenders: [...bartenders.values()].map((entry) => ({ id: entry.id, name: this.#bartenderName(venueId, entry.id), rounds: entry.rounds,
+          averageSeconds: average(entry.rows), making: working.filter((order) => order.owner_id === entry.id).length }))
+          .sort((a, b) => b.rounds - a.rounds || b.making - a.making),
+        vipsHere: [...here].filter((id) => vips.has(id)).map((id) => vips.get(id)) },
+      trend: { slotMinutes: 15, tonight: buckets(start, now + 1), lastWeek: buckets(weekAgo, weekAgo + (now + 1 - start)) },
+    };
+  }
+
   dashboard(actor) {
     requireActor(actor, this.#staff, 'manager');
     const accounting = this.#accounting(actor.venueId);
@@ -3248,6 +3576,8 @@ export class RoundsService {
           createdAt: row.created_at, detail: JSON.parse(row.detail) })),
       reconciliation: this.#compareSimulator(actor.venueId, accounting),
       vips: this.#vips(actor.venueId),
+      tonight: this.#tonight(actor.venueId, accounting),
+      disputes: this.#openDisputes(actor.venueId),
       grants: this.#grants(actor.venueId),
       undos: this.#undos(actor.venueId),
       closeoutExport: this.#closeoutExport(actor.venueId, accounting),

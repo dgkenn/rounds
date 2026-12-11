@@ -35,6 +35,9 @@ const ROUTES = [
   ['GET', '/api/grants'],
   ['POST', '/api/grants'],
   ['GET', '/api/orders/:id/events'],
+  // A manager's guest tools and guest disputes (test/guests.test.mjs: bar boundaries, notes, blocks, remakes, refunds by drink).
+  ['POST', '/api/guests/search'], ['POST', '/api/guests/record'], ['POST', '/api/guests/note'], ['POST', '/api/guests/block'],
+  ['GET', '/api/remakes'], ['POST', '/api/remakes/:id/done'], ['POST', '/api/disputes/:id/close'],
   // The ops status takes no session at all, only ROUNDS_OPS_TOKEN (test/ops-alerts.test.mjs: token, 404 when off, no guest data).
   ['GET', '/api/ops/status'],
   // Diagnostics read: ops token only, no session (test/client-errors.test.mjs: 404 without a token, 403 with a wrong one).
@@ -56,7 +59,7 @@ const ROUTES = [
   ['GET', '/api/square/connection'], ['POST', '/api/square/connect'], ['POST', '/api/square/location'], ['POST', '/api/square/disconnect'],
   ['GET', '/api/square/oauth/callback'],
   ['GET', '/api/orders/:id'], ['GET', '/api/orders/:id/qr'],
-  ...['claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume', 'unserve'].map((action) => ['POST', `/api/orders/:id/${action}`]),
+  ...['claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume', 'unserve', 'remake', 'dispute'].map((action) => ['POST', `/api/orders/:id/${action}`]),
 ];
 
 test('every API route in src/server.mjs is listed here', async () => {
@@ -149,6 +152,11 @@ function recordRoutes(f) {
     ['POST', `/api/orders/${captured.id}/resume`, { version: captured.version }],
     ['POST', `/api/orders/${captured.id}/unserve`, { version: captured.version }],
     ['GET', `/api/orders/${captured.id}/events`],
+    ['POST', `/api/orders/${captured.id}/remake`, { reason: 'Wrong drink' }],
+    ['POST', `/api/orders/${captured.id}/dispute`, { kind: 'never_got' }],
+    ['POST', '/api/guests/record', { customerId: captured.customerId }],
+    ['POST', '/api/guests/note', { customerId: captured.customerId, body: 'A note' }],
+    ['POST', '/api/guests/block', { customerId: captured.customerId, blocked: true, reason: 'Testing' }],
     ['GET', `/api/tabs/${tab.id}`], ['GET', `/api/tabs/${tab.id}/qr`],
     ['POST', `/api/tabs/${tab.id}/drinks`, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true }],
     ['POST', `/api/tabs/${tab.id}/remove`, { lineId: tab.lines[0].id }],
@@ -270,12 +278,13 @@ test('role matrix: guests do no staff work, bartenders no manager work, staff no
     ['POST', '/api/menu/availability', { itemId: 'm0', available: false }], ['GET', '/api/bridge/status'], ['GET', '/api/menu/source'],
     ['POST', '/api/menu/import', {}], ['POST', '/api/menu/enabled', { itemId: 'm0', enabled: false }], ['POST', '/api/menu/prep', { itemId: 'm0', seconds: 600 }],
     ['GET', '/api/closeouts'], ['GET', `/api/closeouts/draft/${f.today}`], ['GET', '/api/venue-qr'],
-    pick('/publish'), pick(`${f.today}/issue`), pick('/entered'), pick('/verify'), pick('/waive'), pick('/api/simulator/toast/enter'), pick('/refund')];
-  const staffOnly = [['GET', '/api/staff/directory'], pick('/claim'), pick('/prepare'), pick('/serve'), pick('/transfer'), pick('/issue'), pick('/resume'),
+    pick('/publish'), pick(`${f.today}/issue`), pick('/entered'), pick('/verify'), pick('/waive'), pick('/api/simulator/toast/enter'), pick('/refund'),
+    pick('/remake'), pick('/guests/record'), pick('/guests/note'), pick('/guests/block'), ['POST', '/api/guests/search', { q: 'Ada' }]];
+  const staffOnly = [['GET', '/api/staff/directory'], ['GET', '/api/remakes'], pick('/claim'), pick('/prepare'), pick('/serve'), pick('/transfer'), pick('/issue'), pick('/resume'),
     pick('/drinks'), pick('/remove'), pick('/close')];
   const guestOnly = [['POST', '/api/orders', { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Staff', tipBps: 0, idempotencyKey: randomUUID() }],
     ['POST', '/api/tabs', { firstName: 'Staff', lastName: 'Member', idempotencyKey: randomUUID() }], pick('/confirm'), pick('/tip'), pick('/raise'),
-    ['GET', `/api/orders/${f.waiting.id}/qr`], ['GET', `/api/tabs/${f.tab.id}/qr`], ['POST', '/api/push/subscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {} }]];
+    ['GET', `/api/orders/${f.waiting.id}/qr`], ['GET', `/api/tabs/${f.tab.id}/qr`], pick('/dispute'), ['POST', '/api/push/subscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: {} }]];
   for (const [method, path, body] of [...managerOnly, ...staffOnly]) refused(await call(path, { ...here.guest, method, body }), [403], `guest ${method} ${path}`);
   for (const [method, path, body] of managerOnly) refused(await call(path, { ...here.bartender, method, body }), [403], `bartender ${method} ${path}`);
   for (const [method, path, body] of guestOnly) {

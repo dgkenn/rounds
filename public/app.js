@@ -295,7 +295,7 @@ const state = {
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
   directory: [], staffAdmin: null, inviteLink: null, venueQr: '', spotQr: null,
-  customerView: 'menu', managerView: 'overview', barView: null, makeBy: null, grants: {}, historyScope: 'mine', ticketMore: '', category: 'Popular', search: '',
+  customerView: 'menu', managerView: 'overview', guest: null, guestResults: null, guestQuery: '', remakes: [], expanded: new Set(), barView: null, makeBy: null, grants: {}, historyScope: 'mine', ticketMore: '', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabOrderSearch: '', tabChecked: new Set(), pushKey: null, spot: null,
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -695,7 +695,9 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     const tasks = [request('/menu', { token: actor.role === 'customer' && !state.demo ? null : token, conditional: true }), request('/orders', { token }),
       request('/tabs', { token }).catch(() => state.tabs)];
     if (actor.role === 'manager') tasks.push(request('/dashboard', { token }));
-    const [catalog, orders, tabs, dashboard] = await Promise.all(tasks);
+    if (actor.role === 'bartender') tasks.push(request('/remakes', { token }).catch(() => state.remakes));
+    const [catalog, orders, tabs, fourth] = await Promise.all(tasks);
+    const dashboard = actor.role === 'manager' ? fourth : undefined;
     if (version !== workspaceVersion || state.busy) return;
     rerender = setConnection(true) || rerender;
     const changes = { menu: catalog.items, config: catalog.config, orders, tabs };
@@ -705,6 +707,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
       if (closedNow) { cue('tab-closed'); toast(`Your tab is closed: ${money(closedNow.order?.total ?? closedNow.money.total)}.`); }
     }
     if (dashboard) changes.dashboard = dashboard;
+    if (actor.role === 'bartender' && Array.isArray(fourth)) changes.remakes = fourth;
     const needsUpdate = key => JSON.stringify(state[key]) !== JSON.stringify(changes[key]);
     const saves = [];
     if (!state.menuCached || needsUpdate('menu') || needsUpdate('config')) saves.push(write(catalogKey(), catalog));
@@ -1414,10 +1417,18 @@ function menuRows() {
   const visibleItems = state.menu.filter(item => (['All', 'Popular'].includes(category) || item.category === category) && words.every(word => clean(`${item.name} ${item.category} ${item.description}`).includes(word)));
   if (!visibleItems.length) return empty('No matching drinks', 'Try a different category, name, or ingredient.');
   const sorted = visibleItems.sort((a, b) => Number(b.available) - Number(a.available) || Number(clean(b.name).startsWith(search)) - Number(clean(a.name).startsWith(search)));
-  const row = item => `<article class="menu-card"><div class="menu-card-copy"><h3>${escape(item.name)}</h3>${item.description ? `<p>${escape(item.description)}</p>` : ''}</div>
+  // Tap a drink's name for the fuller story: the whole description, its options and how it's served (user request).
+  const row = item => {
+    const more = Boolean(item.description || item.modifiers?.length);
+    const open = more && state.expanded.has(item.id);
+    const id = `about-${String(item.id).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const name = more ? `<button type="button" class="menu-name" data-action="menu-expand" data-value="${escape(item.id)}" aria-expanded="${open}" aria-controls="${id}">${escape(item.name)}<span class="menu-chevron" aria-hidden="true"></span></button>` : escape(item.name);
+    const about = open ? `<div class="menu-about">${item.modifiers?.length ? `<p><strong>${item.requiredModifier ? 'Choose' : 'Comes'}:</strong> ${escape(item.modifiers.join(' or '))}</p>` : ''}<p>${escape(item.category)} · ${money(item.price)}</p></div>` : '';
+    return `<article class="menu-card${open ? ' is-open' : ''}"><div class="menu-card-copy" id="${id}"><h3>${name}</h3>${item.description ? `<p class="menu-description">${escape(item.description)}</p>` : ''}${about}</div>
       <span class="price">${money(item.price)}</span>${item.available
         ? option(item.modifiers?.length ? 'Options' : 'Add', 'add', item.id, { className: 'btn btn-small add-button', disabled: prohibited() || Boolean(state.config?.paused || state.basket.pending), ariaLabel: `Add ${item.name}` })
         : chip('Unavailable')}</article>`;
+  };
   if (category === 'Popular') return popularRows(row);
   if (words.length || category !== 'All') return sorted.map(row).join('');
   const groups = new Map();
@@ -1579,7 +1590,7 @@ function customerOrders() {
     current.fulfillment === 'served' && !current.confirmed ? option('Confirm receipt', 'confirm-receipt', current.id, { className: 'btn btn-primary', disabled: prohibited() }) : '',
   ].join('');
   return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : marquee(current) ? ' is-big-tip' : ''}" aria-labelledby="pickup-title"><h2 id="pickup-title" class="sr-only">Order status</h2>${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : marquee(current) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}<div aria-label="${escape(`${current.color} ${current.number}, ${current.word}`)}" role="img"><p class="pickup-name">${escape(say(current.color))} ${escape(current.number)}</p><p class="pickup-word">${escape(say(current.word))}</p></div>${qr ? `<p class="pickup-fallback">QR not scanning? Tell the bartender <strong>${escape(spoken)}</strong>${current.lastName ? ' and your last name' : ''}. Tap the QR to make it bigger.</p>` : ''}<div class="pickup-status"><strong>${escape(status)}</strong>${paymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</section>`}
-    <aside class="panel receipt">${panelHeading('Order details')}<div class="panel-body stack"><p class="fine-print">${escape(timestamp(current.createdAt))}, Simulated transaction</p>${current.items.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${line.quantity} × ${money(line.unitPrice)}</span></div>`).join('')}${priceLines(current.money)}${current.payment.refunded ? `<div class="receipt-line"><strong>Confirmed refunds</strong><span>${money(current.payment.refunded)}</span></div>` : ''}</div></aside>
+    <aside class="panel receipt">${panelHeading('Order details')}<div class="panel-body stack"><p class="fine-print">${escape(timestamp(current.createdAt))}, Simulated transaction</p>${current.items.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${line.quantity} × ${money(line.unitPrice)}</span></div>`).join('')}${priceLines(current.money)}${current.payment.refunded ? `<div class="receipt-line"><strong>Confirmed refunds</strong><span>${money(current.payment.refunded)}</span></div>` : ''}<div class="dispute-box">${disputeBox(current)}</div></div></aside>
     ${ordered.length > 1 ? `<section class="panel history">${panelHeading('Order history')}<div class="panel-body history-list">${ordered.map(order => option(`<strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><span>${escape(timestamp(order.createdAt))}, ${money(order.money.total)}</span>`, 'choose-order', order.id, { className: `history-button${order.id === current.id ? ' selected' : ''}`, pressed: order.id === current.id })).join('')}</div></section>` : ''}</div>`;
 }
 
@@ -1662,12 +1673,12 @@ function bartenderWorkspace() {
   const captured = paidRounds(mine);
   const held = mine.filter(order => !captured.includes(order));
   const lane = barLane(mine);
-  const counts = { new: waitingOrders().length + openRequests(), making: captured.length, tabs: state.tabs.filter(tab => tab.state === 'open').length };
+  const counts = { new: waitingOrders().length + openRequests(), making: captured.length + (state.remakes?.length ?? 0), tabs: state.tabs.filter(tab => tab.state === 'open').length };
   const staffSwitch = `<div class="station-switch" aria-label="Demo bartender">${['bartender-a', 'bartender-b'].map(id => option(escape(staffName(id)), 'staff', id, { className: `category${state.staff === id ? ' selected' : ''}`, disabled: state.busy, pressed: state.staff === id })).join('')}</div>`;
   const making = () => {
     const by = captured.length ? `<div class="make-by" role="group" aria-label="Show drinks">${[['drink', 'By drink'], ['round', 'By customer']].map(([key, label]) => option(label, 'make-by', key, { className: `make-by-button${makeBy() === key ? ' selected' : ''}`, pressed: makeBy() === key })).join('')}</div>` : '';
     const list = makeBy() === 'drink' && captured.length ? drinkBoard(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.');
-    return `${by}${list}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}`;
+    return `${remakeQueue()}${by}${list}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}`;
   };
   const main = lane === 'tabs' ? tabsBoard() : lane === 'history' ? historyBoard() : making();
   const label = lane === 'tabs' ? 'Tabs' : lane === 'history' ? 'History' : 'Making';
@@ -1817,6 +1828,8 @@ const eventWords = {
   capture_confirmed: 'Charged', preparation_updated: 'Drink marked', round_served: 'Handed off', round_unserved: 'Hand-off undone',
   receipt_acknowledged: 'Guest confirmed', refund_requested: 'Refund started', refund_confirmed: 'Refunded', ownership_transferred: 'Transferred',
   held: 'Held', service_resumed: 'Resumed', pos_synced: 'Sent to the POS', pos_blocked: 'POS waiting',
+  'guest.dispute_opened': 'Guest raised a problem', 'guest.dispute_closed': 'Problem closed', round_remake_requested: 'Remake asked',
+  round_remade: 'Remade', 'guest.note_added': 'Note added',
 };
 function eventLine(event) {
   const who = /^(bartender|manager|owner)/.test(event.actorId) || state.directory.some(person => person.id === event.actorId) ? staffName(event.actorId)
@@ -1988,6 +2001,240 @@ function unmake(lines) {
   }, 'Undone. Those drinks are back on the list.');
 }
 
+// The manager's opening page (docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md §1): tonight in a few
+// numbers, colour only where something needs action. Every number comes from the server's `tonight` block, in cents.
+const waitWords = seconds => (seconds === null || seconds === undefined ? '–' : seconds < 60 ? `${seconds}s` : `${Math.round(seconds / 60)} min`);
+function tonightTile(label, value, { tone = '', go = null, detail = '' } = {}) {
+  const body = `<strong>${escape(value)}</strong><span>${escape(label)}</span>${detail ? `<small>${escape(detail)}</small>` : ''}`;
+  const className = `tonight-tile${tone ? ` is-${tone}` : ''}`;
+  return go ? option(body, 'manager-view', go, { className, ariaLabel: `${label}: ${value}. Open` }) : `<div class="${className}">${body}</div>`;
+}
+
+// Rounds per 15 minutes since the night began; last week's same stretch in grey. One scale, both lines named below it.
+function sparkline(trend, start) {
+  const now = trend.tonight;
+  const last = trend.lastWeek;
+  const points = Math.max(now.length, 2);
+  const top = Math.max(1, ...now, ...last);
+  const width = 320;
+  const height = 64;
+  const pad = 5;
+  const step = (width - 2 * pad) / (points - 1);
+  const x = index => pad + index * step;
+  const y = value => height - pad - (value / top) * (height - 2 * pad);
+  const path = values => values.map((value, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join('');
+  const slot = trend.slotMinutes * 60_000;
+  const sum = values => values.reduce((total, value) => total + value, 0);
+  const hits = now.map((value, index) => `<rect x="${Math.max(0, x(index) - step / 2).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${height}" fill="transparent"><title>${escape(`${clock(start + index * slot)}: ${value} tonight, ${last[index] ?? 0} last week`)}</title></rect>`).join('');
+  const end = now.length - 1;
+  const summary = `${count(sum(now), 'round')} so far tonight, ${count(sum(last), 'round')} by this time last week`;
+  return `<figure class="sparkline"><svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${escape(`Rounds per 15 minutes: ${summary}`)}">
+    <path d="${path(last)}" class="spark-last"/><path d="${path(now)}" class="spark-now"/><circle cx="${x(end).toFixed(1)}" cy="${y(now[end]).toFixed(1)}" r="4" class="spark-dot"/>${hits}</svg>
+    <figcaption><span class="spark-key is-now">Tonight</span><span class="spark-key is-last">Same night last week</span><span class="spark-sum">${escape(summary)}</span></figcaption></figure>`;
+}
+
+function tonightPanel() {
+  const t = state.dashboard?.tonight;
+  if (!t) return `<section class="panel">${panelHeading('Tonight')}${empty('Tonight didn’t load', 'It loads when Rounds reconnects.')}</section>`;
+  const { needsYou: n, rush, money: cash, people } = t;
+  const needs = [
+    n.unknownPayments ? tonightTile('Payments to check', n.unknownPayments, { tone: 'danger', go: 'activity' }) : '',
+    n.disputesOpen ? tonightTile(n.disputesOpen === 1 ? 'Guest problem' : 'Guest problems', n.disputesOpen, { tone: 'warning', go: 'refunds' }) : '',
+    n.heldRounds ? tonightTile('Held rounds', n.heldRounds, { tone: 'warning', go: 'refunds' }) : '',
+    n.tabRequestsWaiting ? tonightTile('Tab requests over 5 min', n.tabRequestsWaiting, { tone: 'warning' }) : '',
+    n.posNotSynced ? tonightTile('Not on the POS yet', n.posNotSynced, { tone: 'warning', go: 'activity' }) : '',
+  ].join('');
+  const row = (title, tiles, className = '') => `<div class="tonight-row${className}"><h3>${title}</h3><div class="tonight-tiles">${tiles}</div></div>`;
+  const slow = rush.oldestWaitSeconds !== null && rush.oldestWaitSeconds >= 600;
+  const bartenders = people.bartenders.length
+    ? `<ul class="tonight-people">${people.bartenders.map(person => `<li><strong>${escape(person.name ?? staffName(person.id))}</strong><span>${escape(count(person.rounds, 'round'))}${person.averageSeconds !== null ? ` · ${escape(waitWords(person.averageSeconds))} avg` : ''}${person.making ? ` · making ${person.making}` : ''}</span></li>`).join('')}</ul>`
+    : '<p class="fine-print">No bartender has handed off a round tonight yet.</p>';
+  const vips = people.vipsHere.length ? `<div class="chip-row">${people.vipsHere.map(vip => chip(vip.name, 'vip')).join('')}</div>` : '';
+  return `<section class="tonight" aria-labelledby="tonight-title"><h2 id="tonight-title">Tonight <small>${escape(t.businessDate)}</small></h2>
+    ${needs ? row('Needs you', needs, ' is-needs') : '<p class="tonight-calm">Nothing needs you right now.</p>'}
+    ${row('The rush', `${tonightTile('Waiting to claim', rush.waitingToClaim, { tone: slow ? 'warning' : '', detail: rush.oldestWaitSeconds !== null ? `oldest ${waitWords(rush.oldestWaitSeconds)}` : '' })}${tonightTile('Being made', rush.beingMade)}${tonightTile('Ready, not picked up', rush.readyNotPicked)}${tonightTile('Order to hand-off', waitWords(rush.averageSeconds), { detail: 'average tonight' })}`)}
+    ${row('Money tonight', `${tonightTile('Sales', money(cash.sales))}${tonightTile('Tips', money(cash.tips))}${tonightTile('Refunds', money(cash.refunds))}${tonightTile('Open tabs held', money(cash.openTabsHeld))}`)}
+    <div class="tonight-row"><h3>People</h3>${bartenders}${vips ? `<h4>VIPs here</h4>${vips}` : ''}</div>
+    <div class="tonight-row"><h3>Rounds per 15 minutes</h3>${sparkline(t.trend, t.nightStart)}</div></section>`;
+}
+
+// Guests (spec §2): problems guests raised, finding a guest, and one guest's page with what a manager can do.
+const disputeKinds = { wrong_drink: 'Wrong drink', never_got: 'Never got it', charged_twice: 'Charged twice', other: 'Something else' };
+const outcomeLabels = { refunded: 'Refunded', remade: 'Remade', no_action: 'No action' };
+const ageWords = ms => { const days = Math.floor(ms / 86_400_000); return days >= 1 ? count(days, 'day') : ms >= 3_600_000 ? count(Math.floor(ms / 3_600_000), 'hour') : count(Math.max(1, Math.floor(ms / 60_000)), 'minute'); };
+
+function disputesPanel() {
+  const list = state.dashboard?.disputes ?? [];
+  if (!list.length) return '';
+  return `<section class="panel">${panelHeading('Guest problems', chip(`${list.length} open`, 'warning'))}<div class="panel-body stack">${list.map(entry => `<div class="list-row dispute-row"><div><strong>#${escape(entry.number)} ${escape(say(entry.word))} · ${escape(entry.customerName)}</strong><p>${escape(disputeKinds[entry.kind] ?? entry.kind)}${entry.note ? `: “${escape(entry.note)}”` : ''}</p><p class="fine-print">Raised ${escape(timestamp(entry.openedAt))} about a round from ${escape(ageWords(entry.openedAt - entry.roundAt))} earlier · ${money(entry.total)}${entry.refunded ? `, ${money(entry.refunded)} refunded` : ''}</p></div>${option('Open guest', 'guest-open', entry.customerId, { className: 'btn btn-small btn-primary', disabled: prohibited(), ariaLabel: `Open guest ${entry.customerName}` })}</div>`).join('')}</div></section>`;
+}
+
+function guestsPanel() {
+  const results = state.guestResults;
+  const form = `<form id="guest-search-form" class="invite-form" role="search"><div class="field"><label for="guest-q">Find a guest</label><input id="guest-q" name="q" type="search" placeholder="Code word, round number or name" autocomplete="off" maxlength="60" value="${escape(state.guestQuery)}"></div><button class="btn"${prohibited() ? ' disabled' : ''}>Search</button></form>`;
+  const list = results === null ? '' : results.length
+    ? `<div class="guest-results">${results.map(guest => option(`<strong>${escape(guest.name)}</strong><span>${escape(count(guest.rounds, 'round'))} · last ${escape(timestamp(guest.lastSeen))}${guest.vip ? ' · VIP' : ''}${guest.blocked ? ' · Blocked' : ''}${guest.openDisputes ? ` · ${escape(count(guest.openDisputes, 'open problem'))}` : ''}</span>`, 'guest-open', guest.customerId, { className: 'history-button', disabled: prohibited() })).join('')}</div>`
+    : '<p class="fine-print">No guest at this bar matches that.</p>';
+  return `<section class="panel">${panelHeading('Guests')}<div class="panel-body stack">${form}${list}</div></section>${state.guest ? guestPage(state.guest) : ''}`;
+}
+
+function guestPage(guest) {
+  const off = prohibited();
+  const head = `<div class="button-row">${option(guest.vip ? 'Remove VIP' : 'Mark VIP', 'vip', `${guest.customerId}|${guest.vip ? 0 : 1}`, { className: 'btn btn-small', disabled: off })}${option(guest.blocked ? 'Unblock' : 'Block at this bar', 'guest-block', guest.customerId, { className: `btn btn-small${guest.blocked ? '' : ' btn-danger'}`, disabled: off })}${option('Add a note', 'guest-note', '', { className: 'btn btn-small', disabled: off })}${option('Close', 'guest-close', '', { className: 'btn btn-small' })}</div>`;
+  const blocked = guest.blocked ? `<div class="notice warning"><p><strong>Blocked at this bar</strong> by ${escape(staffName(guest.blocked.by) ?? 'a manager')}, ${escape(timestamp(guest.blocked.at))}: ${escape(guest.blocked.reason)}</p></div>` : '';
+  const disputes = guest.disputes.map(entry => `<div class="list-row"><div><strong>#${escape(entry.number)} · ${escape(disputeKinds[entry.kind] ?? entry.kind)}</strong>${entry.note ? `<p>“${escape(entry.note)}”</p>` : ''}<p class="fine-print">${entry.state === 'open'
+    ? `Raised ${escape(timestamp(entry.openedAt))}, ${escape(ageWords(entry.openedAt - entry.roundAt))} after the round`
+    : `Closed ${escape(timestamp(entry.closedAt))} by ${escape(staffName(entry.closedBy) ?? 'a manager')}: ${escape(outcomeLabels[entry.outcome])}${entry.outcomeNote ? `. ${escape(entry.outcomeNote)}` : ''}`}</p></div>${entry.state === 'open' ? option('Close problem', 'dispute-close', entry.id, { className: 'btn btn-small btn-primary', disabled: off }) : ''}</div>`).join('');
+  const notes = guest.notes.map(note => `<li><span class="timeline-time">${escape(timestamp(note.at))}</span><span>${escape(note.body)}</span><span class="timeline-who">${escape(staffName(note.by) ?? 'Manager')}</span></li>`).join('');
+  return `<section class="panel guest-page" id="guest-page">${panelHeading(guest.name, `${guest.vip ? chip('VIP', 'vip') : ''}${guest.blocked ? chip('Blocked', 'warning') : ''}`)}<div class="panel-body stack">${head}${blocked}
+    ${disputes ? `<h3>Problems raised</h3>${disputes}` : ''}${notes ? `<h3>Notes</h3><ol class="timeline">${notes}</ol>` : ''}
+    <h3>Rounds at this bar</h3>${guest.rounds.map(guestRound).join('') || '<p class="fine-print">No rounds here yet.</p>'}</div></section>`;
+}
+
+function guestRound(order) {
+  const off = prohibited() || !state.durable;
+  const refundable = ['capture_confirmed', 'partially_refunded'].includes(order.payment.state) && !state.refunds[order.id];
+  const live = order.refunds.filter(entry => entry.state !== 'failed');
+  const used = new Set(live.map(entry => entry.lineId ?? entry.part));
+  // After a refund by amount, the rest is refunded by amount too (the server refuses a drink or the tip).
+  const byLine = refundable && !live.some(entry => !entry.lineId && !entry.part);
+  const lines = order.items.map(line => `<li><span>${escape(line.name)}${line.modifier ? ` <small>${escape(line.modifier)}</small>` : ''}</span><span>${money(line.unitPrice)}</span>${used.has(line.id) ? chip('Refunded')
+    : byLine && line.unitPrice > 0 ? option('Refund drink', 'refund-line', `${order.id}|${line.id}`, { className: 'btn btn-small', disabled: off, ariaLabel: `Refund ${line.name}` }) : ''}</li>`).join('');
+  const actions = [
+    state.refunds[order.id] ? option('Retry refund', 'refund', order.id, { className: 'btn btn-small', disabled: off }) : '',
+    byLine && order.money.tip > 0 && !used.has('tip') ? option(`Refund tip ${money(order.money.tip)}`, 'refund-tip', order.id, { className: 'btn btn-small', disabled: off }) : '',
+    refundable ? option('Refund an amount', 'refund-amount', order.id, { className: 'btn btn-small', disabled: off }) : '',
+    order.fulfillment === 'served' && !order.fromTab ? option('Remake', 'remake', order.id, { className: 'btn btn-small', disabled: prohibited() }) : '',
+    option('Note on this round', 'guest-note', order.id, { className: 'btn btn-small', disabled: prohibited() })].join('');
+  return `<details class="guest-round" data-order="${escape(order.id)}"${openGuestRounds.has(order.id) ? ' open' : ''}><summary><strong>#${escape(order.number)} ${escape(say(order.word))}</strong><span>${escape(timestamp(order.createdAt))} · ${money(order.money.total)}${order.payment.refunded ? ` · ${money(order.payment.refunded)} refunded` : ''}${order.dispute?.state === 'open' ? ' · problem raised' : ''}</span></summary>
+    <ul class="guest-lines">${lines}</ul>${priceLines(order.money)}<div class="button-row">${actions}</div><h4>What happened</h4><ol class="timeline">${order.timeline.map(eventLine).join('')}</ol></details>`;
+}
+
+// A guest's rounds stay open across redraws (a refund or a note redraws the page).
+const openGuestRounds = new Set();
+document.addEventListener('toggle', event => {
+  const round = event.target;
+  if (!round?.matches?.('.guest-round')) return;
+  if (round.open) openGuestRounds.add(round.dataset.order); else openGuestRounds.delete(round.dataset.order);
+}, true);
+const guestOrder = id => state.guest?.rounds.find(order => order.id === id) ?? findOrder(id);
+
+async function openGuest(customerId) {
+  return perform(async () => {
+    state.guest = await request('/guests/record', { method: 'POST', body: { customerId } });
+    state.managerView = 'refunds';
+    requestAnimationFrame(() => document.getElementById('guest-page')?.scrollIntoView({ block: 'start' }));
+  });
+}
+const reloadGuest = () => state.guest && request('/guests/record', { method: 'POST', body: { customerId: state.guest.customerId } }).then(guest => { state.guest = guest; render(); }).catch(() => {});
+
+function searchGuests(form) {
+  const q = String(new FormData(form).get('q') ?? '').trim();
+  state.guestQuery = q;
+  if (!q) { state.guestResults = null; render(); return; }
+  return perform(async () => { state.guestResults = await request('/guests/search', { method: 'POST', body: { q } }); });
+}
+
+// A refund of one drink, the tip or a typed amount. The server works out a drink's or the tip's cents; the request is kept on
+// this device (sendRefund) so a retry reuses the same key and parameters.
+function guestRefund(kind, value) {
+  const [orderId, lineId] = String(value).split('|');
+  const order = guestOrder(orderId);
+  if (!order || prohibited() || !state.durable) return;
+  const line = kind === 'line' ? order.items.find(item => item.id === lineId) : null;
+  const tax = cents => Number.isSafeInteger(order.money.taxBps) ? Math.floor((cents * order.money.taxBps + 5000) / 10000) : 0;
+  const max = order.money.total - (order.payment.refunded ?? 0);
+  const amount = kind === 'tip' ? order.money.tip : line ? line.unitPrice + tax(line.unitPrice) : max;
+  const what = kind === 'tip' ? `the ${money(amount)} tip` : line ? `${line.name}: ${money(amount)} with its tax` : `up to ${money(max)}`;
+  const amountField = kind === 'amount' ? `<label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" required autocomplete="off">` : '';
+  openDialog('Refund', `<form class="stack"><p><strong>${escape(order.customerName)}, #${escape(order.number)} ${escape(say(order.word))}</strong></p><p>Refund ${escape(what)} to the guest’s card.</p>${amountField}<label for="refund-reason">Reason${kind === 'amount' ? '' : ' (optional)'}</label><input type="text" id="refund-reason" name="reason" maxlength="200" autocomplete="off"${kind === 'amount' ? ' required' : ''}><button class="btn btn-danger">Refund</button></form>`, fields => {
+    const cents = kind === 'amount' ? asCents(fields.get('amount')) : amount;
+    if (kind === 'amount' && (!Number.isSafeInteger(cents) || cents < 1 || cents > max)) {
+      const input = $('#refund-amount');
+      input.setCustomValidity(`Enter an amount between $0.01 and ${money(max)}.`);
+      input.reportValidity();
+      return;
+    }
+    const reason = String(fields.get('reason') ?? '').trim();
+    dialog.close();
+    const extra = { ...(kind === 'line' && { lineId }), ...(kind === 'tip' && { part: 'tip' }), ...(reason && { reason }) };
+    return sendRefund(order, kind === 'line' && !Number.isSafeInteger(order.money.taxBps) ? undefined : cents, false, extra).then(reloadGuest);
+  });
+  $('#refund-amount')?.addEventListener('input', event => event.target.setCustomValidity(''));
+}
+
+function guestNote(orderId) {
+  const guest = state.guest;
+  if (!guest) return;
+  openDialog(orderId ? 'Note on this round' : 'Note on this guest', `<form class="stack"><label for="guest-note-body">Note (only managers see it; it can’t be edited later)</label><textarea id="guest-note-body" name="body" maxlength="500" rows="3" required></textarea><button class="btn btn-primary">Save note</button></form>`, fields => {
+    const body = String(fields.get('body') ?? '').trim();
+    if (!body) return;
+    dialog.close();
+    return perform(async () => { state.guest = await request('/guests/note', { method: 'POST', body: { customerId: guest.customerId, ...(orderId && { orderId }), body } }); }, 'Note saved.');
+  });
+}
+
+function guestBlock() {
+  const guest = state.guest;
+  if (!guest) return;
+  if (guest.blocked) return perform(async () => { state.guest = await request('/guests/block', { method: 'POST', body: { customerId: guest.customerId, blocked: false } }); }, `${guest.name} can order here again.`);
+  openDialog('Block at this bar', `<form class="stack"><p>${escape(guest.name)} won’t be able to order rounds or open tabs here from their phone until you unblock them. They can still pay at the counter. Open rounds and tabs carry on.</p><label for="block-reason">Reason</label><input type="text" id="block-reason" name="reason" maxlength="200" required autocomplete="off"><button class="btn btn-danger">Block</button></form>`, fields => {
+    const reason = String(fields.get('reason') ?? '').trim();
+    if (!reason) return;
+    dialog.close();
+    return perform(async () => { state.guest = await request('/guests/block', { method: 'POST', body: { customerId: guest.customerId, blocked: true, reason } }); }, `${guest.name} is blocked at this bar.`);
+  });
+}
+
+function remakeAsk(orderId) {
+  const order = guestOrder(orderId);
+  if (!order) return;
+  openDialog('Remake this round', `<form class="stack"><p>#${escape(order.number)} ${escape(say(order.word))}: ${escape(order.items.map(line => line.name).join(', '))}. The bartenders get it to make again. Nothing is charged.</p><label for="remake-reason">Why</label><input type="text" id="remake-reason" name="reason" maxlength="200" required autocomplete="off"><button class="btn btn-primary">Send to the bar</button></form>`, fields => {
+    const reason = String(fields.get('reason') ?? '').trim();
+    if (!reason) return;
+    dialog.close();
+    return perform(async () => { await request(`/orders/${encodeURIComponent(orderId)}/remake`, { method: 'POST', body: { reason } }); await reloadGuest(); }, 'Sent to the bartenders to remake.');
+  });
+}
+
+function disputeClose(id) {
+  const entry = state.guest?.disputes.find(item => item.id === id) ?? state.dashboard?.disputes?.find(item => item.id === id);
+  if (!entry) return;
+  const choice = (value, label, checked = false) => `<label class="check-field"><input type="radio" name="outcome" value="${value}"${checked ? ' checked' : ''} required><span>${label}</span></label>`;
+  openDialog('Close this problem', `<form class="stack"><p>#${escape(entry.number)} · ${escape(disputeKinds[entry.kind])}${entry.note ? `: “${escape(entry.note)}”` : ''}</p><fieldset class="stack"><legend>What you did</legend>${choice('refunded', 'Refunded')}${choice('remade', 'Remade')}${choice('no_action', 'No action')}</fieldset><label for="outcome-note">Note (managers only)</label><input type="text" id="outcome-note" name="note" maxlength="300" autocomplete="off"><button class="btn btn-primary">Close problem</button></form>`, fields => {
+    const outcome = fields.get('outcome');
+    if (!outcome) return;
+    dialog.close();
+    return perform(async () => { state.guest = await request(`/disputes/${encodeURIComponent(id)}/close`, { method: 'POST', body: { outcome, note: String(fields.get('note') ?? '').trim() } }); }, 'Closed. The guest sees the outcome.');
+  });
+}
+
+// The guest's side: "Something wrong?" on any of their rounds, with no time limit (owner decision).
+const disputeGuestWords = { refunded: 'a refund was made', remade: 'your drink is being remade', no_action: 'no change was made' };
+function disputeBox(order) {
+  if (order.dispute?.state === 'open') return '<p class="dispute-status">A manager is looking at this.</p>';
+  const closed = order.dispute?.state === 'closed' ? `<p class="dispute-status">A manager looked at this: ${escape(disputeGuestWords[order.dispute.outcome] ?? 'closed')}.</p>` : '';
+  const paid = ['capture_confirmed', 'partially_refunded', 'fully_refunded', 'refund_requested', 'refund_outcome_unknown'].includes(order.payment.state) || order.fulfillment === 'served';
+  return `${closed}${paid ? option('Something wrong?', 'dispute-open', order.id, { className: 'btn btn-small', disabled: prohibited() }) : ''}`;
+}
+function disputeOpen(id) {
+  const order = findOrder(id);
+  if (!order) return;
+  const choice = (value, label) => `<label class="check-field"><input type="radio" name="kind" value="${value}" required><span>${label}</span></label>`;
+  openDialog('Something wrong?', `<form class="stack"><p>Tell the bar what went wrong with #${escape(order.number)}. A manager looks at it; nothing is charged.</p><fieldset class="stack"><legend>What happened</legend>${choice('wrong_drink', 'Wrong drink')}${choice('never_got', 'Never got it')}${choice('charged_twice', 'Charged twice')}${choice('other', 'Something else')}</fieldset><label for="dispute-note">Anything to add (optional)</label><input type="text" id="dispute-note" name="note" maxlength="300" autocomplete="off"><button class="btn btn-primary">Send to a manager</button></form>`, fields => {
+    const kind = fields.get('kind');
+    if (!kind) return;
+    dialog.close();
+    return perform(async () => { await saveOrder(await request(`/orders/${encodeURIComponent(id)}/dispute`, { method: 'POST', body: { kind, note: String(fields.get('note') ?? '').trim() } })); }, 'Sent. A manager will look at it.');
+  });
+}
+
+// A bartender's remakes: rounds a manager sent back to be made again, oldest first.
+function remakeQueue() {
+  if (!state.remakes?.length) return '';
+  return `<section class="remake-queue" aria-label="Remakes"><h3>Remake</h3>${state.remakes.map(entry => `<div class="list-row remake-row"><div><strong>#${escape(entry.number)} ${escape(say(entry.word))} · ${escape(entry.customerName)}</strong><p>${escape(entry.items.map(item => item.name + (item.modifier ? ` (${item.modifier})` : '')).join(', '))}</p><p class="fine-print">${escape(entry.reason)}</p></div>${option('Remade', 'remake-done', entry.id, { className: 'btn btn-primary', disabled: prohibited(), ariaLabel: `Remade #${entry.number}` })}</div>`).join('')}</section>`;
+}
+
 function managerWorkspace() {
   const overview = state.managerView === 'overview';
   const activity = state.managerView === 'activity';
@@ -1998,16 +2245,17 @@ function managerWorkspace() {
   const dashboard = state.dashboard;
   const metrics = dashboard?.metrics;
   const tabs = subnav([
-    ['Overview', 'manager-view', 'overview', overview],
+    ['Tonight', 'manager-view', 'overview', overview],
+    ['Orders & guests', 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView && !staffView && !prefsView],
     ['Close out', 'manager-view', 'closeout', closeoutView],
-    ['Orders & refunds', 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView && !staffView && !prefsView],
     ['Menu availability', 'manager-view', 'menu', menuView],
     ['Preferences', 'manager-view', 'preferences', prefsView],
-    ['Sync & event log', 'manager-view', 'activity', activity],
+    ['Advanced', 'manager-view', 'activity', activity],
     ...(hosted() ? [[state.payOptions?.platform ? 'Payments, staff & QR' : 'Staff & bar QR', 'manager-view', 'staff', staffView]] : []),
   ], 'Manager views');
-  const metricGrid = metrics && overview ? `<div class="metric-grid manager-metrics">${metric('Orders', metrics.orders)}${metric('Charged', money(metrics.captured), 'lime')}${metric('Refunded', money(metrics.refunded))}${metric('Waiting for POS', metrics.pendingPos, metrics.pendingPos ? 'amber' : '')}${metric('Payments to check', metrics.uncertainPayments, metrics.uncertainPayments ? 'amber' : '')}${metric('Books', metrics.ledgerBalance ? money(metrics.ledgerBalance) : 'Balanced', metrics.ledgerBalance ? 'amber' : '')}</div>` : '';
-  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}${undoAuditPanel()}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : prefsView ? `${preferencesPanel()}${permissionsPanel()}` : refundPanel();
+  // The bookkeeping numbers live under Advanced; Tonight leads with what a manager acts on.
+  const metricGrid = metrics && activity ? `<div class="metric-grid manager-metrics">${metric('Orders', metrics.orders)}${metric('Charged', money(metrics.captured), 'lime')}${metric('Refunded', money(metrics.refunded))}${metric('Waiting for POS', metrics.pendingPos, metrics.pendingPos ? 'amber' : '')}${metric('Payments to check', metrics.uncertainPayments, metrics.uncertainPayments ? 'amber' : '')}${metric('Books', metrics.ledgerBalance ? money(metrics.ledgerBalance) : 'Balanced', metrics.ledgerBalance ? 'amber' : '')}</div>` : '';
+  const panel = overview ? `${tonightPanel()}<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}${undoAuditPanel()}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : prefsView ? `${preferencesPanel()}${permissionsPanel()}` : `${disputesPanel()}${guestsPanel()}${refundPanel()}`;
   return `<h1 class="sr-only">Venue operations</h1>${tabs}${metricGrid}${panel}`;
 }
 
@@ -2123,6 +2371,7 @@ function refundPanel() {
     const actions = [cancelable ? option('Cancel', 'cancel-order', order.id, { className: 'btn btn-small btn-danger', disabled: prohibited() }) : '', transferable ? option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() }) : '',
       resumable(order) ? option('Resume', 'resume', order.id, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Resume order ${order.word} ${order.number}` }) : '',
       pending || refundable ? option(pending ? 'Retry refund' : 'Refund', 'refund', order.id, { className: 'btn btn-small', disabled: prohibited() || !state.durable }) : '',
+      order.customerId ? option('Guest', 'guest-open', order.customerId, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Guest page: ${order.customerName}` }) : '',
       order.customerId ? option(order.vip ? 'Remove VIP' : 'Mark VIP', 'vip', `${order.customerId}|${order.vip ? 0 : 1}`, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `${order.vip ? 'Remove VIP' : 'Mark VIP'}: ${order.customerName}` }) : ''].join('');
     return `<article class="manager-order">${identity(order)}<div class="manager-order-info"><h3>${escape(order.customerName)}, ${escape(say(order.word))}</h3><p>${escape(timestamp(order.createdAt))}, ${escape(staffName(order.ownerId) ?? 'Unassigned')}</p><div class="chip-row">${order.vip ? chip('VIP', 'vip') : ''}${paymentChip(order)}${chip(human(order.fulfillment))}${issueChip(order)}${chip(`POS ${human(order.pos.state).toLowerCase()}`)}</div></div>
       <div class="manager-order-actions"><strong>${money(order.money.total)}</strong>${order.payment.refunded ? `<p>${money(order.payment.refunded)} refunded</p>` : ''}${actions ? `<div class="button-row">${actions}</div>` : ''}</div></article>`;
@@ -3226,7 +3475,7 @@ function refundReview(order) {
   if (!order || prohibited() || !state.durable) return;
   const pending = state.refunds[order.id];
   const max = order.money.total - (order.payment.refunded ?? 0);
-  const form = pending ? `<p>Retry the original ${money(pending.amount)} simulated refund request.</p>`
+  const form = pending ? `<p>Retry the original ${pending.amount === undefined ? '' : `${money(pending.amount)} `}simulated refund request.</p>`
     : `<p>Refund up to ${money(max)} of the simulated payment. Refunding blocks further fulfillment for this order.</p><label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" value="${(max / 100).toFixed(2)}" required autocomplete="off">`;
   openDialog(pending ? 'Retry refund' : 'Confirm refund', `<form class="stack"><p><strong>${escape(order.customerName)}, ${escape(say(order.word))} ${escape(order.number)}</strong></p>${form}<button class="btn btn-danger">${pending ? 'Retry same refund' : 'Confirm demo refund'}</button></form>`, fields => {
     const amount = pending ? pending.amount : asCents(fields.get('amount'));
@@ -3237,12 +3486,12 @@ function refundReview(order) {
       return;
     }
     dialog.close();
-    return sendRefund(order, amount, Boolean(pending));
+    return sendRefund(order, amount, Boolean(pending)).then(() => state.guest && reloadGuest());
   });
   $('#refund-amount')?.addEventListener('input', event => event.target.setCustomValidity(''));
 }
 
-async function sendRefund(order, amount, retry) {
+async function sendRefund(order, amount, retry, extra = {}) {
   return perform(async () => {
     const key = accountKey('refunds');
     state.refunds = await update(key, previous => {
@@ -3252,7 +3501,7 @@ async function sendRefund(order, amount, retry) {
         return operations;
       }
       if (operations[order.id]) throw new Error('A pending refund already exists for this order. Retry the original request.');
-      return { ...operations, [order.id]: { version: order.version, amount, idempotencyKey: crypto.randomUUID() } };
+      return { ...operations, [order.id]: { version: order.version, ...(amount !== undefined && { amount }), idempotencyKey: crypto.randomUUID(), ...extra } };
     }, { durable: true });
     const body = state.refunds[order.id];
     async function clearRefund() {
@@ -4146,7 +4395,19 @@ const actionHandlers = {
     const line = order?.items.find(item => item.id === itemId);
     if (line) return mutateOrder(order, 'prepare', { version: order.version, itemId, prepared: !line.prepared }, line.prepared ? 'Preparation undone.' : 'Preparation recorded.');
   },
-  refund: id => refundReview(findOrder(id)),
+  refund: id => refundReview(guestOrder(id)),
+  'refund-line': value => guestRefund('line', value),
+  'refund-tip': id => guestRefund('tip', id),
+  'refund-amount': id => guestRefund('amount', id),
+  'menu-expand': id => { if (state.expanded.has(id)) state.expanded.delete(id); else state.expanded.add(id); render(); requestAnimationFrame(() => document.querySelector(`[data-action="menu-expand"][data-value="${CSS.escape(id)}"]`)?.focus()); },
+  'guest-open': id => openGuest(id),
+  'guest-close': () => { state.guest = null; render(); },
+  'guest-note': id => guestNote(id || null),
+  'guest-block': () => guestBlock(),
+  remake: id => remakeAsk(id),
+  'dispute-close': id => disputeClose(id),
+  'dispute-open': id => disputeOpen(id),
+  'remake-done': id => perform(async () => { state.remakes = await request(`/remakes/${encodeURIComponent(id)}/done`, { method: 'POST', body: {} }); }, 'Remake done.'),
   'older-orders': () => loadOlderOrders(),
   'config-toggle': key => {
     if (['paused', 'rushMode', 'posOffline', 'captureFailure'].includes(key)) return managerAction('config', { [key]: !state.config[key] }, 'Venue settings updated.');
@@ -4280,6 +4541,7 @@ document.addEventListener('submit', event => {
   if (event.target.id === 'forgot-form') { event.preventDefault(); if (!state.busy) sendForgot(event.target); return; }
   if (event.target.id === 'reset-form') { event.preventDefault(); if (!state.busy) sendReset(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
+  if (event.target.id === 'guest-search-form') { event.preventDefault(); if (!state.busy) searchGuests(event.target); return; }
   if (event.target.id === 'checkout-form') {
     event.preventDefault();
     // Enter in the custom tip box sets the tip; it doesn't pay.

@@ -40,7 +40,7 @@ test('a manager loads last night’s orders on request and refunds one; the menu
     page.on('response', response => { if (new URL(response.url()).pathname === '/api/menu') menuStatuses.push(response.status()); });
     await page.goto(address);
     await page.getByRole('button', { name: 'Manager', exact: true }).click();
-    await page.getByRole('button', { name: 'Orders & refunds', exact: true }).click();
+    await page.getByRole('button', { name: 'Orders & guests', exact: true }).click();
     await expect(page.getByRole('heading', { name: /Tonight Guest/ })).toBeVisible();
     await expect(page.getByRole('heading', { name: /Yesterday Guest/ })).toHaveCount(0);
     await page.getByRole('button', { name: 'Show older orders', exact: true }).click();
@@ -80,14 +80,14 @@ test('a lost refund answer stays retryable with its key after its order leaves t
     });
     await page.goto(address);
     await page.getByRole('button', { name: 'Manager', exact: true }).click();
-    await page.getByRole('button', { name: 'Orders & refunds', exact: true }).click();
+    await page.getByRole('button', { name: 'Orders & guests', exact: true }).click();
     await page.getByRole('button', { name: 'Refund', exact: true }).click();
     await page.getByLabel('Amount in USD').fill('0.75');
     await page.getByRole('button', { name: 'Confirm demo refund', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Retry refund', exact: true })).toBeVisible();
     age(order.id);
     await page.reload();
-    await page.getByRole('button', { name: 'Orders & refunds', exact: true }).click();
+    await page.getByRole('button', { name: 'Orders & guests', exact: true }).click();
     await page.getByRole('button', { name: 'Retry refund', exact: true }).click();
     await page.getByRole('button', { name: 'Retry same refund', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Refund', exact: true })).toBeEnabled();

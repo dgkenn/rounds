@@ -499,6 +499,33 @@ export function openRoundsDb(path) {
     grant_name TEXT NOT NULL CHECK(grant_name IN ('refund','eighty_six','undo_others','history_all')),
     per_order INTEGER CHECK(per_order IS NULL OR per_order > 0), per_shift INTEGER CHECK(per_shift IS NULL OR per_shift > 0),
     set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (venue_id, user_id, grant_name)) STRICT`);
+  // A manager's tools for a guest at one bar (docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md §2).
+  // Guest disputes are the guest's own "something went wrong" (bank chargebacks live in `disputes`). One open per round; no
+  // time limit (owner decision). Notes are append-only. A block stops new rounds and tabs at this bar until lifted; its history
+  // is in the event journal. A remake asks a bartender to make a served round again: no money moves.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS guest_disputes (
+      id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, customer_id TEXT NOT NULL, order_id TEXT NOT NULL REFERENCES orders(id),
+      kind TEXT NOT NULL CHECK(kind IN ('wrong_drink','never_got','charged_twice','other')), note TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL CHECK(state IN ('open','closed')), outcome TEXT CHECK(outcome IS NULL OR outcome IN ('refunded','remade','no_action')),
+      outcome_note TEXT, opened_at INTEGER NOT NULL, closed_at INTEGER, closed_by TEXT,
+      CHECK((state = 'open') = (outcome IS NULL))) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS one_open_guest_dispute ON guest_disputes(order_id) WHERE state = 'open';
+    CREATE INDEX IF NOT EXISTS guest_disputes_by_order ON guest_disputes(order_id, opened_at);
+    CREATE TRIGGER IF NOT EXISTS keep_guest_disputes BEFORE DELETE ON guest_disputes BEGIN SELECT RAISE(ABORT, 'guest disputes are never deleted'); END;
+    CREATE TABLE IF NOT EXISTS guest_notes (
+      id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, customer_id TEXT NOT NULL, order_id TEXT, author_id TEXT NOT NULL,
+      body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 500), created_at INTEGER NOT NULL) STRICT;
+    CREATE TRIGGER IF NOT EXISTS keep_guest_notes BEFORE DELETE ON guest_notes BEGIN SELECT RAISE(ABORT, 'guest notes are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS sealed_guest_notes BEFORE UPDATE ON guest_notes BEGIN SELECT RAISE(ABORT, 'guest notes are never edited'); END;
+    CREATE TABLE IF NOT EXISTS guest_blocks (
+      venue_id TEXT NOT NULL, customer_id TEXT NOT NULL, reason TEXT NOT NULL, blocked_by TEXT NOT NULL, blocked_at INTEGER NOT NULL,
+      PRIMARY KEY (venue_id, customer_id)) STRICT;
+    CREATE TABLE IF NOT EXISTS remakes (
+      id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, order_id TEXT NOT NULL REFERENCES orders(id), reason TEXT NOT NULL,
+      requested_by TEXT NOT NULL, requested_at INTEGER NOT NULL, done_by TEXT, done_at INTEGER) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS one_open_remake ON remakes(order_id) WHERE done_at IS NULL;
+  `);
   // Monitoring (src/alerts.mjs). A manager's phone can subscribe to alerts; guests' subscriptions stay 'customer'.
   addColumn('push_subscriptions', 'role', "TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','manager'))");
   // One row per alert condition, so a restart neither re-sends open alerts nor forgets to say when they clear.

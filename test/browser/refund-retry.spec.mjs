@@ -33,7 +33,7 @@ test('a lost partial refund response and a throttled retry reuse one request acr
     });
     await page.goto(address);
     await page.getByRole('button', { name: 'Manager', exact: true }).click();
-    await page.getByRole('button', { name: 'Orders & refunds', exact: true }).click();
+    await page.getByRole('button', { name: 'Orders & guests', exact: true }).click();
     await page.getByRole('button', { name: 'Refund', exact: true }).click();
     await page.getByLabel('Amount in USD').fill('1.25');
     await page.getByRole('button', { name: 'Confirm demo refund', exact: true }).click();
@@ -41,7 +41,7 @@ test('a lost partial refund response and a throttled retry reuse one request acr
     await page.getByRole('button', { name: 'Retry same refund', exact: true }).click();
     await expect(page.getByText('Retry later.', { exact: true })).toBeVisible();
     await page.reload();
-    await page.getByRole('button', { name: 'Orders & refunds', exact: true }).click();
+    await page.getByRole('button', { name: 'Orders & guests', exact: true }).click();
     await page.getByRole('button', { name: 'Retry refund', exact: true }).click();
     await page.getByRole('button', { name: 'Retry same refund', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Refund', exact: true })).toBeEnabled();

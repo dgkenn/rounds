@@ -5,7 +5,7 @@ shows them exactly what they care about in the bar … also needs extensive perm
 can resolve disputes with people."
 
 Bartender History, undo and staff permissions are in `2026-12-11-bartender-app-strategy.md` §8–§9. This plan covers the
-manager's side and builds on it. **Nothing here is built yet.** It touches refunds, so the owner reviews it first.
+manager's side and builds on it. **Status (2026-12-11):** phases 1–3 are built (see `docs/PROJECT_STATUS.md`). Comps and Lead grants (phase 4) come next.
 
 ## 1. The opening page: "Tonight"
 
@@ -110,3 +110,31 @@ together. Over a limit, the "Ask a manager" approval in the strategy doc applies
    review it. The dispute view shows the round's age so a manager can weigh old claims.
 3. Undo, refunds and 86 permissions are per staff member, set by the manager; every undo and refund appears in a manager
    audit view (bartender strategy, Owner decisions).
+
+## 5. Comps: how they are built (2026-12-11)
+
+The owner wants "comp the next round" in the manager's part. A comp is new money state, so these are the rules:
+
+- **What it is.** A manager gives a guest at this bar a comp of up to $100 (whole cents), with a reason and an expiry
+  (1–90 days, default 30). One unused comp per guest per bar. A manager can take it back before it is used. Every
+  grant, use and removal is an event.
+- **Where it applies.** At the guest's next round at this bar (not a tab), as a discount on the drinks:
+  - `money.comp` is the cents taken off the drinks;
+  - tax is charged on the drinks after the comp;
+  - the tip is still worked out on the drinks' full price (the bartender made them);
+  - `total = subtotal − comp + tax + tip + fee`.
+  The comp never brings a round's charge under $1.00, so a provider always has something to authorize. A comp bigger
+  than the round is used up by it (one round, one comp).
+- **The guest sees it** on the checkout page and the receipt as "Comp from the bar −$X". The total they approve is the
+  discounted one, checked against the server (`price_changed` as before).
+- **If the round never charges** (declined, cancelled, expired before a bartender took it), the comp is free again for
+  the next round. If its payment is unknown, the comp stays with that round until it resolves.
+- **Books.** The ledger posts the drinks net of the comp (`merchant_sales`), so it still balances. The order-money
+  trigger checks `subtotal − comp + tax + tip + fee = total`. Rounds' share is worked out on what the guest paid.
+- **Toast close-out: not yet.** Toast spreads a check discount over each item's price (`price` vs `preDiscountPrice`).
+  Our Toast reader and close-out check have not been verified against discounted checks. So a bar whose POS route is
+  Toast close-out can't give comps yet: the manager is told to use a refund instead. A comp given under another route
+  is not used while the bar is on Toast close-out. This is to be lifted once a discounted check is verified against
+  Toast's sandbox.
+- **Not changed.** Refunds work as before, up to what the guest paid. Rounds that use no comp are exactly as before
+  (no `comp` field).

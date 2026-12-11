@@ -51,7 +51,8 @@ const files = new Map([
 const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
   order: 'orderTabLine', pour: 'pourTabRequest' });
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
-  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve' });
+  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve',
+  remake: 'remakeRound', dispute: 'openDispute' });
 // URL action → close-out service method.
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
@@ -783,6 +784,15 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/vips') return json(200, { data: svc.markVip(actor, await bodyOf(req)) });
         if (req.method === 'GET' && path === '/api/grants') return json(200, { data: svc.grantsFor(actor) });
         if (req.method === 'POST' && path === '/api/grants') return json(200, { data: svc.setGrant(actor, await bodyOf(req)) });
+        // A manager's guest tools and guest disputes (docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md §2).
+        if (req.method === 'POST' && path === '/api/guests/search') { const input = await bodyOf(req); return json(200, { data: svc.findGuests(actor, input?.q) }); }
+        if (req.method === 'POST' && path === '/api/guests/record') { const input = await bodyOf(req); return json(200, { data: svc.guestRecord(actor, input?.customerId) }); }
+        if (req.method === 'POST' && path === '/api/guests/note') return json(200, { data: svc.addGuestNote(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/guests/block') return json(200, { data: svc.blockGuest(actor, await bodyOf(req)) });
+        if (req.method === 'GET' && path === '/api/remakes') return json(200, { data: svc.listRemakes(actor) });
+        const staffRecord = /^\/api\/(remakes|disputes)\/([a-zA-Z0-9_-]{1,100})\/(done|close)$/.exec(path);
+        if (req.method === 'POST' && staffRecord && staffRecord[1] === 'remakes' && staffRecord[3] === 'done') { await bodyOf(req); return json(200, { data: svc.finishRemake(actor, staffRecord[2]) }); }
+        if (req.method === 'POST' && staffRecord && staffRecord[1] === 'disputes' && staffRecord[3] === 'close') return json(200, { data: svc.closeDispute(actor, staffRecord[2], await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/provider/check') { await bodyOf(req); return json(200, { data: await svc.checkProviderNow(actor) }); }
         if (req.method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
           await bodyOf(req);
@@ -862,7 +872,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           }
           if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await svc[tabActions[action]](actor, id, await bodyOf(req)) });
         }
-        const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|events|qr))?$/.exec(path);
+        const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|remake|dispute|events|qr))?$/.exec(path);
         if (match) {
           const [, id, action] = match;
           if (req.method === 'GET' && !action) return json(200, { data: svc.getOrder(actor, id) });

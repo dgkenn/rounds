@@ -47,11 +47,16 @@ test('the guest menu folds long categories and the review lists the drinks', asy
   expect(errors).toEqual([]);
 });
 
-test('manager screens lead with the work: numbers on Overview only, rehearsal tools tucked away, searchable Toast menu', async ({ page }) => {
+test('manager screens lead with the work: Tonight first, bookkeeping under Advanced, rehearsal tools tucked away, searchable Toast menu', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(address);
   await page.getByRole('button', { name: 'Manager', exact: true }).click();
+  // Tonight's opening page (2026-12-11 dashboard spec §1): the night's numbers; the books' numbers moved under Advanced.
+  await expect(page.getByRole('heading', { name: /^Tonight/ })).toBeVisible();
+  await expect(page.locator('.tonight-tile', { hasText: 'Sales' })).toBeVisible();
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click();
   await expect(page.getByText('Payments to check', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Tonight', exact: true }).click();
   await expect(page.getByRole('switch', { name: 'Simulate POS outage' })).toBeHidden();
   await page.getByText('Rehearsal tools').click();
   await expect(page.getByRole('switch', { name: 'Simulate POS outage' })).toBeVisible();
