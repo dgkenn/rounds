@@ -2,6 +2,40 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Logo in Safari, and diagnostics Claude can read alone (2026-12-11, user request)
+
+The user saw no neon glow and a beer that stopped part-way on the website (iPhone Safari). The goal for diagnostics: a cloud session finds any fault from one command, with no manual digging by the user.
+
+**Logo.**
+- Cause, confirmed in WebKit on CI before the fix: Safari ignores CSS `filter: drop-shadow()` on SVG child elements (no glow: 0.31 lit share vs Chromium 0.9), and the `scaleY` pour with `transform-box: fill-box` stopped at 71% full.
+- Fix (`public/index.html`, `public/styles.css`): SVG `<filter>` glows referenced by `filter: url(#…)`, and the pour is an SMIL-animated `<clipPath>` rect with the same steps and timing. Reduced motion jumps to the end. `test/browser/demo-mode.spec.mjs` now reads the clip height (same meaning: the mug is full at 3 s and 8 s).
+- After: WebKit iPhone 0.808 lit, desktop Safari 0.812, Chromium 0.802; the beer full in all three.
+
+**WebKit lane (`.github/workflows/browser-check.yml`, `scripts/browser-check.mjs`).** Playwright WebKit (iPhone 15 and desktop Safari) plus Chromium, on every push to `main`/`main-h84f36` that touches `public/` or `src/`, once a day against the live site, and on demand with a URL. It screenshots the logo at 0.4, 1.6 and 4.5 s, measures the glow and the pour, and records page errors, console errors, failed requests, CSP blocks and the app's own reports. Results go to the `ci-reports` branch (`browser/<branch>/` or `browser/live/`: `summary.md`, `report.json`, screenshots) and as annotations on the commit. Against the live site the app's reports are answered locally, so the check adds nothing to the live logs.
+
+**App capture (`public/app.js`), added to the earlier reporting.**
+- Also reports CSP blocks, files that fail to load (scripts, styles, images, fonts), `console.error` calls (text only), and service-worker registration failures.
+- Every report carries the device: OS and version, browser or "Rounds app" and version, viewport, pixel ratio, Home Screen or not, reduced motion, online; and the server's deployed commit.
+- Self-checks 15 s after load: the stylesheet applied, fonts loaded, the neon filters present, the logo beer full, the workspace finished loading, and the service-worker cache matches `sw.js`. Each failure is reported as kind `check`. A `visit` record ("opened; checks ok" or "N failed") is sent at most every 6 hours per version, so we can see which devices and versions are in use.
+- A server error's request id is attached to the app's report of that failed call.
+
+**Server (`src/server.mjs`, `src/diagnostics-store.mjs`).**
+- Every 500 gets a request id, in the response body and in one `SERVER ERROR {json}` log line (method, path with ids as `:id`, code, scrubbed message and 6-line stack). The demo build does the same in the browser console.
+- App reports and server errors are stored in `data/diagnostics.sqlite` (30 days, 20,000 rows), replicated by Litestream with the other databases.
+- `GET /api/ops/errors` returns them, newest first, filtered by `since`/`until` (ISO or `30m`, `24h`, `7d`), `source`, `world`, `kind`, `install`, `ref`, `requestId`, `limit`. It needs `Authorization: Bearer <ROUNDS_OPS_TOKEN>`; without the setting it is a 404. Wrong tokens spend the ops rate limit. `ROUNDS_OPS_TOKEN` is set on Render (by name only here).
+- `/api/health` adds `commit` (from `RENDER_GIT_COMMIT`) and `startedAt`.
+
+**One command: `node scripts/diagnose.mjs [--since 24h] [--install ID] [--ref CODE] [--request ID] [--kind KIND] [--world real|demo|local|all] [--json]`.** It prints health and the deployed commit, the last Render deploys, the stored reports grouped with counts, phones, versions and devices, the devices in use, a Render log search (which still works when the server is too broken to store anything), and the latest WebKit check from `ci-reports`. Keys come from the environment's saved Render secret and the service's settings and are never printed.
+
+**Tests.**
+- `test/client-errors.test.mjs` (13, 5 new): device fields and request ids kept, odd values dropped; stored reports readable only with the ops token, filters and bad times; 404 without a token; a forced 500 has a request id in the body, the log line and the store, and the app's report of it is found by the same id; the store is bounded by rows and age and survives a restart.
+- `test/browser/client-errors.spec.mjs` (3, 1 new): a blocked script, a missing image, a logged error, a 500 with a request id and a half-full logo beer each arrive as their own kind, with the device, and no name or email reaches the log.
+- The route-list guard listed `GET /api/ops/errors` with its reason. The restore-drill test now includes `diagnostics.sqlite`.
+
+**Runs (2026-12-11, Linux cloud container, Node 24.23.0).** `npm test`: 410 tests, 409 pass, 1 skipped, 0 fail. Browser suite: see the latest re-run below. WebKit CI run 48830768166: no problems in any target.
+
+**Not verified.** Not seen on a real iPhone. Playwright WebKit is close to Safari but is not Safari itself. Native crashes and TestFlight feedback still need an App Store Connect fetch job.
+
 ## App error reports and Diagnostics (2026-12-11, user request)
 
 Without a Mac there is no Safari inspector for the iPhone app's web view, so the app reports its own errors to the server, and Render keeps them in its logs.

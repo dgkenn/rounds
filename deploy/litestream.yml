@@ -1,5 +1,5 @@
 # Litestream (Apache-2.0, https://litestream.io) streams each SQLite file to an S3-compatible bucket
-# (Cloudflare R2 free tier) and restores them (five files, the Square sandbox journal included) when a fresh Render instance starts.
+# (Cloudflare R2 free tier) and restores them (six files: the Square sandbox journal and the diagnostics store included) when a fresh Render instance starts.
 # Values come from the Render environment: LITESTREAM_BUCKET, LITESTREAM_ENDPOINT,
 # LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY.
 dbs:
@@ -40,6 +40,14 @@ dbs:
       type: s3
       bucket: ${LITESTREAM_BUCKET}
       path: square-journal
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: auto
+      force-path-style: true
+  - path: /app/data/diagnostics.sqlite
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: diagnostics
       endpoint: ${LITESTREAM_ENDPOINT}
       region: auto
       force-path-style: true

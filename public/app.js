@@ -13,7 +13,7 @@ if (nativeApp) document.documentElement.classList.add('in-app');
 // short, scrubbed summary to the server, which logs one "CLIENT ERROR" line each. Never names, emails, tokens, card data,
 // typed text or query strings. Batched and deduplicated, at most 10 a minute, and still sent when the page closes.
 const errorLog = { pending: [], sentAt: [], timer: null, action: '', memoryId: '' };
-const appInfo = { version: '', build: '', cache: '', platform: nativeApp ? (window.Capacitor?.getPlatform?.() === 'android' ? 'android' : 'ios') : 'web', shell: nativeApp };
+const appInfo = { version: '', build: '', cache: '', server: '', platform: nativeApp ? (window.Capacitor?.getPlatform?.() === 'android' ? 'android' : 'ios') : 'web', shell: nativeApp };
 // The same rules as the server's scrub(): the server checks again, so nothing depends on this copy alone.
 function scrubText(value, max = 300) {
   if (typeof value !== 'string') return '';
@@ -47,11 +47,11 @@ function currentScreen() {
   } catch { return 'starting'; }
 }
 const errorKey = entry => `${entry.kind}|${entry.message}|${entry.where}`;
-function reportError(kind, error, { where, status } = {}) {
+function reportError(kind, error, { where, status, requestId } = {}) {
   try {
     const named = error?.name && !['Error', 'ApiError'].includes(error.name) ? `${error.name}: ` : '';
     const message = scrubText(typeof error === 'string' ? error : `${named}${error?.message ?? error?.code ?? String(error)}`) || 'Unknown error';
-    const entry = { kind, message, where: scrubText(where ?? currentScreen(), 80), at: new Date().toISOString(), ...(Number.isInteger(status) && { status }) };
+    const entry = { kind, message, where: scrubText(where ?? currentScreen(), 80), at: new Date().toISOString(), ...(Number.isInteger(status) && { status }), ...(requestId && { requestId }) };
     const stack = typeof error?.stack === 'string' ? error.stack.split('\n').slice(0, 8).map(line => scrubText(line, 160)).filter(Boolean).join('\n').slice(0, 600) : '';
     if (stack) entry.stack = stack;
     const list = recentErrors();
@@ -72,7 +72,7 @@ function postReport(errors) {
   try { token = state.session?.token; } catch { /* Not started yet. */ }
   if (token) headers['X-Rounds-Session'] = token;
   return fetch('/api/client-errors', { method: 'POST', headers, keepalive: true, cache: 'no-store',
-    body: JSON.stringify({ install: installId(), app: appInfo, errors: errors.map(({ count, ...error }) => (count > 1 ? { ...error, count } : error)) }) })
+    body: JSON.stringify({ install: installId(), app: { ...appInfo, device: deviceInfo() }, errors: errors.map(({ count, ...error }) => (count > 1 ? { ...error, count } : error)) }) })
     .then(response => { if (!response.ok) throw new Error(`Report refused (${response.status}).`); return response; });
 }
 // Ten a minute at most; the rest wait for the next minute. A report that fails to send is dropped, never retried in a loop.
@@ -112,6 +112,8 @@ async function loadCacheName() {
   if (label) label.textContent = appVersionText();
 }
 async function loadAppInfo() {
+  // The deploy the server runs, to tell a page left from an older deploy (health has no session and is not counted).
+  fetch('/api/health', { cache: 'no-store' }).then(response => response.json()).then(health => { appInfo.server = health?.data?.commit ?? ''; }).catch(() => {});
   // On a first visit the service worker fills its cache after the page loads.
   navigator.serviceWorker?.ready?.then(loadCacheName).catch(() => {});
   if (nativeApp) {
@@ -126,6 +128,91 @@ async function loadAppInfo() {
 const appVersionText = () => (nativeApp ? `App ${appInfo.version || '?'} (${appInfo.build || '?'})` : `Web${appInfo.cache ? ` v${shellVersion(appInfo.cache)}` : ''}`);
 // API paths in reports: ids and codes become :id, and the query is dropped.
 const reportPath = path => String(path).split(/[?#]/)[0].split('/').map(part => (/\d|^[A-Za-z0-9_-]{16,}$/.test(part) ? ':id' : part)).join('/');
+// The device, coarse (the server keeps only these shapes): OS and browser with major versions, window size, pixel ratio, Home
+// Screen or not, reduced motion, online. No model, language or anything that names the person.
+function deviceInfo() {
+  const ua = navigator.userAgent;
+  const ios = ua.match(/(?:iPhone|iPad|iPod)[^)]*? OS (\d+)[_.](\d+)/);
+  const touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+  const os = ios ? `iOS ${ios[1]}.${ios[2]}` : ua.match(/Android (\d+)/) ? `Android ${ua.match(/Android (\d+)/)[1]}` : touchMac ? 'iPadOS'
+    : /Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '';
+  const version = pattern => ua.match(pattern)?.[1];
+  const browser = nativeApp ? 'Rounds app'
+    : /FBAN|FBAV|Instagram|Line\/|Snapchat/.test(ua) ? 'In app browser'
+    : version(/CriOS\/(\d+)/) ? `Chrome iOS ${version(/CriOS\/(\d+)/)}`
+    : version(/FxiOS\/(\d+)/) ? `Firefox iOS ${version(/FxiOS\/(\d+)/)}`
+    : version(/Edg[A-Za-z]*\/(\d+)/) ? `Edge ${version(/Edg[A-Za-z]*\/(\d+)/)}`
+    : version(/SamsungBrowser\/(\d+)/) ? `Samsung ${version(/SamsungBrowser\/(\d+)/)}`
+    : version(/Chrome\/(\d+)/) ? `Chrome ${version(/Chrome\/(\d+)/)}`
+    : version(/Firefox\/(\d+)/) ? `Firefox ${version(/Firefox\/(\d+)/)}`
+    : version(/Version\/(\d+(?:\.\d+)?).*Safari/) ? `Safari ${version(/Version\/(\d+(?:\.\d+)?).*Safari/)}` : '';
+  return { os, browser, viewport: `${innerWidth}x${innerHeight}`, dpr: devicePixelRatio, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+    motion: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'normal', online: navigator.onLine };
+}
+const pathOf = value => { try { const url = new URL(value, location.href); return url.origin === location.origin ? url.pathname : `${url.host}${url.pathname}`; } catch { return ''; } };
+// What the page's security policy blocked (a script, a style, a frame): the most common cause of "it looks wrong on one phone".
+document.addEventListener('securitypolicyviolation', event => {
+  reportError('csp', `${event.violatedDirective} blocked ${event.blockedURI ? pathOf(event.blockedURI) || event.blockedURI.split(':')[0] : 'inline'}${event.sourceFile ? ` in ${pathOf(event.sourceFile)}:${event.lineNumber}` : ''}`);
+});
+// A script, style, image or icon that did not load (these errors reach only the capture phase). Pictures made in the page
+// (blob: and data:) and the camera's video are left out.
+window.addEventListener('error', event => {
+  const target = event.target;
+  if (!target || target === window || !target.tagName || ['VIDEO', 'AUDIO'].includes(target.tagName)) return;
+  const source = target.currentSrc || target.src || target.href || '';
+  if (!source || /^(blob|data):/.test(source)) return;
+  reportError('resource', `${target.tagName.toLowerCase()} did not load: ${pathOf(source)}`);
+}, true);
+document.fonts?.addEventListener?.('loadingerror', event => {
+  for (const face of event.fontfaces ?? []) reportError('resource', `font did not load: ${face.family}`);
+});
+// Errors the page logs itself. Only text and error messages are kept: objects could hold someone's data.
+{
+  const original = console.error.bind(console);
+  let inside = false;
+  console.error = (...args) => {
+    original(...args);
+    if (inside) return;
+    inside = true;
+    try { reportError('console', args.map(value => (value instanceof Error ? `${value.name}: ${value.message}` : typeof value === 'string' || typeof value === 'number' ? String(value) : '[object]')).join(' ')); }
+    finally { inside = false; }
+  };
+}
+// Self-checks, 15 s after the page opens: things that break without throwing an error. Each failure is reported as a check.
+// Then, at most every 6 hours per install and version, one "visit" record says which device and versions are in use and
+// whether the checks passed, so a report of "it looks wrong" can be matched to a device without asking.
+async function checkProblems() {
+  const problems = [];
+  if (!getComputedStyle(document.documentElement).getPropertyValue('--wood').trim()) problems.push('styles.css is not applied');
+  for (const face of document.fonts ?? []) if (face.status === 'error') problems.push(`font ${face.family} failed to load`);
+  if (document.querySelector('.logo')) {
+    if (!document.getElementById('neon-ring') || !document.getElementById('neon-word')) problems.push('logo glow filters are missing');
+    const level = document.querySelector('.logo-beer-level');
+    if (level && level.height.animVal.value < 55) problems.push(`logo beer is not full (${Math.round(level.height.animVal.value)} of 55.5)`);
+  }
+  try { if (state.loading) problems.push('still on "Loading the workspace" after 15 s'); } catch { problems.push('the app did not start'); }
+  // A page served from an old service-worker cache keeps old code: compare its cache with the one the site serves now.
+  if (navigator.serviceWorker?.controller && appInfo.cache) {
+    try {
+      const served = (await (await fetch('/sw.js', { cache: 'no-store' })).text()).match(/const CACHE = '([^']+)'/)?.[1];
+      if (served && served !== appInfo.cache) problems.push(`web cache ${appInfo.cache} but the site serves ${served}`);
+    } catch { /* Offline: nothing to compare. */ }
+  }
+  return problems;
+}
+async function selfChecks() {
+  const problems = await checkProblems();
+  for (const problem of problems) reportError('check', problem, { where: 'self-check' });
+  const stamp = `${appInfo.version}|${appInfo.build}|${appInfo.cache}`;
+  try {
+    const [last, at] = (localStorage.getItem('rounds:visit') ?? '').split('#');
+    if (last === stamp && Date.now() - Number(at) < 6 * 3600_000) return problems;
+    localStorage.setItem('rounds:visit', `${stamp}#${Date.now()}`);
+  } catch { /* Storage off: one visit per page load. */ }
+  reportError('visit', problems.length ? `opened; ${problems.length} check${problems.length === 1 ? '' : 's'} failed` : 'opened; checks ok', { where: 'visit' });
+  return problems;
+}
+setTimeout(() => { selfChecks().catch(error => reportError('error', error, { where: 'self-check' })); }, 15_000);
 const roles = { customer: 'Customer', bartender: 'Bartender', manager: 'Manager' };
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const money = cents => currency.format((cents ?? 0) / 100);
@@ -235,7 +322,7 @@ async function request(path, { method = 'GET', body, token = state.session?.toke
   if (copy && response.status === 304) return structuredClone(copy.data);
   if (format === 'blob' && response.ok) return response.blob();
   const payload = await response.json().catch(() => null);
-  if (response.status >= 500) reportError('request', `${method} ${reportPath(path)} answered ${response.status}${payload?.error?.code ? ` ${payload.error.code}` : ''}`, { status: response.status });
+  if (response.status >= 500) reportError('request', `${method} ${reportPath(path)} answered ${response.status}${payload?.error?.code ? ` ${payload.error.code}` : ''}`, { status: response.status, requestId: payload?.error?.requestId });
   if (!response.ok || !payload || !Object.hasOwn(payload, 'data')) throw new ApiError(response.status, payload?.error);
   if (conditional) {
     const tag = response.headers.get('ETag');
@@ -2440,7 +2527,8 @@ async function serverStatus() {
   } catch (error) { return `not reachable (${error.status ? `status ${error.status}` : 'no connection'})`; }
 }
 async function diagnosticRows() {
-  const [push, camera, server] = await Promise.all([pushStatus(), cameraStatus(), serverStatus()]);
+  const [push, camera, server, checks] = await Promise.all([pushStatus(), cameraStatus(), serverStatus(), checkProblems().catch(() => ['could not run'])]);
+  const device = deviceInfo();
   const bar = state.options?.venues?.[state.venueId] ?? state.venueId ?? 'none chosen';
   const role = state.session ? `${roles[state.role] ?? state.role}${state.demo ? ' (demo)' : ''}` : 'not open';
   return [
@@ -2448,11 +2536,13 @@ async function diagnosticRows() {
     ['Web cache', appInfo.cache || 'none'],
     ['Service worker', navigator.serviceWorker?.controller ? 'active' : 'not active'],
     ['Running', whereRunning()],
+    ['Device', `${device.os || 'unknown OS'}, ${device.browser || 'unknown browser'}, ${device.viewport} at ${device.dpr}x${device.motion === 'reduce' ? ', reduced motion' : ''}`],
     ['iOS', iosVersion() || 'not iOS'],
     ['Notifications', push],
     ['Camera', camera],
     ['Connection', navigator.onLine ? 'online' : 'offline'],
-    ['Server', server],
+    ['Server', `${server}${appInfo.server ? `; deploy ${appInfo.server.slice(0, 7)}` : ''}`],
+    ['Self-checks', checks.length ? checks.join('; ') : 'all passed'],
     ['Workspace', role],
     ['Bar', bar],
     ['Screen', currentScreen()],
@@ -3826,7 +3916,7 @@ window.addEventListener('hashchange', () => { accountLinkArrived(); takeSquareRe
 window.addEventListener('online', () => refresh({ forceRender: true }));
 document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 3500);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(error => reportError('error', error, { where: 'service worker' }));
 watchVersionPress();
 loadAppInfo();
 

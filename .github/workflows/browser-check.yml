@@ -8,6 +8,9 @@ on:
   push:
     branches: [main, main-h84f36]
     paths: ['public/**', 'src/**', 'scripts/browser-check.mjs', '.github/workflows/browser-check.yml']
+  # Every day, the live site as visitors get it (folder browser/live).
+  schedule:
+    - cron: '23 14 * * *'
   workflow_dispatch:
     inputs:
       url:
@@ -20,7 +23,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: browser-check-${{ github.ref }}-${{ inputs.url || 'local' }}
+  group: browser-check-${{ github.ref }}-${{ inputs.url || github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -39,14 +42,14 @@ jobs:
       - name: Check
         id: check
         env:
-          SITE: ${{ inputs.url }}
+          SITE: ${{ inputs.url || (github.event_name == 'schedule' && 'https://roundsdrinks.onrender.com') || '' }}
         run: |
           set +e
           if [ -n "$SITE" ]; then node scripts/browser-check.mjs --url "$SITE" --out "$RUNNER_TEMP/report"; else node scripts/browser-check.mjs --out "$RUNNER_TEMP/report"; fi
           echo "status=$?" >> "$GITHUB_OUTPUT"
       - name: Publish to the ci-reports branch
         env:
-          SITE: ${{ inputs.url }}
+          SITE: ${{ inputs.url || (github.event_name == 'schedule' && 'https://roundsdrinks.onrender.com') || '' }}
           REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
         run: |
           folder="browser/$([ -n "$SITE" ] && echo live || echo "${GITHUB_REF_NAME//\//-}")"

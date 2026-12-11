@@ -14,7 +14,7 @@ import { createApplication } from '../src/server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const drill = join(root, 'scripts', 'restore-drill.sh');
-const names = ['rounds', 'provider', 'sessions', 'toast-sim', 'square-journal'];
+const names = ['rounds', 'provider', 'sessions', 'toast-sim', 'square-journal', 'diagnostics'];
 
 const freePort = () => new Promise((accept) => { const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => accept(port)); }); });
 const run = (args, env = {}) => spawnSync('bash', [drill, ...args], { encoding: 'utf8', timeout: 60_000,

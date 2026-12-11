@@ -114,6 +114,10 @@ PW_CHROMIUM=/opt/pw-browsers/chromium node .claude/skills/rounds-dev/scripts/scr
 
 The deploy script compares front-end file hashes with HEAD and prints `/api/health`; it must show `"mode":"simulation","productionEnabled":false`. Server-only changes don't change those hashes, so check the changed behaviour directly. Free instances sleep; the first request can take a minute. Live checks are read-only unless the user gives a test account.
 
+## 7b. Something is wrong on the live site
+
+Run `node scripts/diagnose.mjs --since 24h` before asking the user anything. It shows health and the deployed commit, Render deploys, the app's stored error reports and failed self-checks with devices and versions, server 500s with request ids, Render's log search and the latest WebKit/iPhone check. Narrow with `--install`, `--ref`, `--request`, `--kind`, `--world`. For anything visual or Safari-only, read the WebKit lane: `git fetch -q --depth=1 origin ci-reports && git show FETCH_HEAD:browser/live/summary.md` (or `browser/<branch>/`), screenshots beside it; dispatch it against a URL with `gh api -X POST repos/dgkenn/rounds/actions/workflows/browser-check.yml/dispatches -f ref=main -f 'inputs[url]=https://roundsdrinks.onrender.com'`. Details: the ios-release skill, section 3c.
+
 ## 8. Payments safety (hard stops)
 
 Stop and ask before: any production Square host or key, `NODE_ENV=production`, enabling live POS writes, real card entry outside Square's iframe, removing an "unknown / blocked" state, or any real financial action. The Render site is a labelled simulation; keep it that way.

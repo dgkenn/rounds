@@ -5,7 +5,7 @@ import { RoundsService, guestConfig } from '../src/domain.mjs';
 import { demoPatron } from '../src/demo-patron.mjs';
 import { SessionStore } from '../src/sessions.mjs';
 import { businessDate } from '../src/bridge/business-date.mjs';
-import { ClientReportError, cleanReport, createReportLimiter, logLines } from '../src/client-errors.mjs';
+import { ClientReportError, cleanReport, createReportLimiter, logLines, serverError } from '../src/client-errors.mjs';
 import { capabilityMatrix } from '../src/bridge/capabilities.mjs';
 import { ToastClient } from '../src/bridge/toast/client.mjs';
 import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
@@ -162,8 +162,11 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
       return json(result.status ?? 200, { data: result.data });
     } catch (error) {
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
-      if (status === 500) console.error('Demo request failed:', error);
-      return json(status, { error: { code: status === 500 ? 'INTERNAL_ERROR' : error.code, message: status === 500 ? 'Rounds could not complete that request. Existing records are preserved; refresh to check the outcome.' : error.message } });
+      // As on the server: an unexpected failure gets an id, logged here and given to the app, whose own report then carries it.
+      const requestId = status === 500 ? Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) => byte.toString(16).padStart(2, '0')).join('') : null;
+      if (status === 500) console.error(`SERVER ERROR ${JSON.stringify(serverError({ requestId, method, path, world: 'demo', error }))}`);
+      return json(status, { error: { code: status === 500 ? 'INTERNAL_ERROR' : error.code, message: status === 500 ? 'Rounds could not complete that request. Existing records are preserved; refresh to check the outcome.' : error.message,
+        ...(requestId && { requestId }) } });
     }
   }
   const json = (status, value) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });

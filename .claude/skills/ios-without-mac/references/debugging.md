@@ -104,4 +104,13 @@ Add two buttons. **Copy** gives plain text the user pastes into the chat. **Send
 
 **The copy-into-chat step.** When a user reports a problem, ask for: "Account → Diagnostics → Copy, then paste it here" (or the reference code after Send to support). Compare the app build and cache version with what you shipped (section 7) before anything else: a stale service-worker cache or an old TestFlight build explains many "still broken" reports.
 
+**Make it findable without the user.** Rounds goes further, so a cloud session needs nothing from the user for most faults:
+- Store every report on the server too (a small SQLite table, bounded by age and rows) and expose it on a token-protected read endpoint, so history doesn't depend on the host's log retention.
+- Give every server 500 a short request id, in the response body and its log line; the page attaches it to its own report of that call.
+- Also report CSP blocks (`securitypolicyviolation`), files that fail to load (capture-phase `error` on window), and `console.error` text.
+- Add the device to every report: OS and version, browser or app, viewport, pixel ratio, Home Screen, reduced motion.
+- Self-checks after load for what the page can measure (styles applied, fonts loaded, key animations finished, the service-worker cache current), reported as failures; plus a "visit" record per version every few hours, so you know which devices are in use.
+- One script that prints health, deploys, the stored reports grouped, the host's log search and the latest CI browser check (Rounds: `scripts/diagnose.mjs`).
+- A WebKit lane on a Linux CI runner (Playwright WebKit with the iPhone device profile) that screenshots and measures the pages on each push and once a day against the live site. Safari differs from Chromium in SVG and CSS filters and transforms; Rounds' logo glow and pour failed only there.
+
 What this does not cover: native crashes (the app process dies before the page can report). For those use MetricKit or TestFlight crash logs (section 5), which need their own App Store Connect fetch job.

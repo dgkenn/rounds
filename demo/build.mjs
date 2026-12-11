@@ -50,7 +50,7 @@ const demoPlugin = (role) => ({
         ['Small Victories, South Boston', venue],
         ['No camera? Read the QR on this browser’s Customer tab.', 'No camera? Read the newest waiting guest’s pickup QR.'],
         ['No guest QR in view. Place an order on the Customer tab first.', 'No guest QR in view. Tap New guest order at the top first.'],
-        ["if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});", ''],
+        ["if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(error => reportError('error', error, { where: 'service worker' }));", ''],
         // A demo page has no /vendor folder: the bartender page bundles the decoder, the others never scan.
         ...(role === 'bartender' ? [["    if (window.jsQR) return resolve(window.jsQR);", "    return import('jsqr').then((module) => resolve(module.default ?? module), reject);"]] : []),
       ]) }));

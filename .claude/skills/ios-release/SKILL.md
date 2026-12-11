@@ -82,17 +82,19 @@ The app's web half reports its own errors, because without a Mac there is no Saf
 | Endpoint | `POST /api/client-errors` in `src/server.mjs`, with a copy in `demo/browser-api.mjs`. Checking and scrubbing in `src/client-errors.mjs`. Tests: `test/client-errors.test.mjs`, `test/browser/client-errors.spec.mjs` |
 | Log line | `CLIENT ERROR {"world":"real\|demo\|local","role":…,"venueId":…,"install":…,"version":…,"build":…,"cache":…,"platform":…,"kind":…,"message":…,"where":…}` on stdout, which Render keeps as the service log |
 
-**Reading them.**
-- Render's log API: `GET /v1/logs?ownerId=<owner>&resource=<service id>&text=CLIENT%20ERROR&limit=100`.
-- Write a small script that reads the Render API key from where the user put it (a file or env var). The key never goes on the command line, in output or in a commit, and the script prints only the log lines.
-- Filter by `install`, `build` or the `ref` the user read out. Ignore `"world":"demo"` unless the problem is in the demo.
+| Stored copy | `data/diagnostics.sqlite` (`src/diagnostics-store.mjs`, 30 days), read with `GET /api/ops/errors` and the `ROUNDS_OPS_TOKEN` bearer |
+| Server errors | every 500 has a `requestId` in its body, a `SERVER ERROR {json}` line and a stored row; the app's report of that call carries the same id |
+| Self-checks and visits | 15 s after load: styles, fonts, neon filters, logo beer full, workspace loaded, cache matches `sw.js` (kind `check`); a `visit` per version every 6 h with the device |
+| WebKit lane | `.github/workflows/browser-check.yml` + `scripts/browser-check.mjs`: iPhone and desktop Safari engines, results on the `ci-reports` branch |
+
+**Reading them: run `node scripts/diagnose.mjs` first.** It prints health and the deployed commit, Render deploys, the stored reports grouped (counts, phones, versions, devices), the devices in use, Render's log search and the latest WebKit check. Narrow with `--install`, `--ref` (the code the user read out), `--request`, `--kind`, `--since 2h`, `--world demo`. Keys come from the environment's saved Render secret and the service settings; never print them.
 
 **When a bar reports a problem, check in this order:**
-1. Ask for Account → Diagnostics → Copy (or Send to support and the reference code).
+1. Run `node scripts/diagnose.mjs --since 24h`. Most faults are already there with the device and version. Only if not, ask for Account → Diagnostics → Copy (or Send to support and the reference code, then `--ref CODE`).
 2. Is it the build you shipped (App N (build)), and is the web cache the current `CACHE` in `public/sw.js`? An old cache: they close and reopen the app. An old build: update in TestFlight.
 3. Is the server reachable and in the expected mode (the Diagnostics "Server" line, `/api/health`)?
 4. Permissions: notifications denied or not registered (`registrationError` "no valid aps-environment" means the entitlement or profile lacks Push), camera denied.
-5. The recent errors in Diagnostics, then the same install's `CLIENT ERROR` lines on Render around that time, then the server's own errors in the same window.
+5. The same install's reports (`--install`), then the server's own errors in the same window; a request id links the two (`--request`).
 6. Reproduce locally with a browser test that fakes `window.Capacitor` (`test/browser/ios-native.spec.mjs`), fix, deploy the site. A web-side fix needs no new app build.
 
 Not covered: native crashes and TestFlight tester feedback need an App Store Connect fetch job (not built yet).

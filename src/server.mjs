@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,7 +18,8 @@ import { SquareConnections, SquareConnectError } from './payments/square-connect
 import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
 import { ApnsClient, apnsSettings } from './apns.mjs';
 import { businessDate } from './bridge/business-date.mjs';
-import { ClientReportError, cleanReport, createReportLimiter, logLines } from './client-errors.mjs';
+import { ClientReportError, cleanReport, clientErrorTag, createReportLimiter, logEntries, serverError } from './client-errors.mjs';
+import { DiagnosticsStore } from './diagnostics-store.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
 import { ToastClient } from './bridge/toast/client.mjs';
 import { createToastAdapter } from './bridge/toast/adapter.mjs';
@@ -141,7 +142,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   // extraChecks add checks to both; clock is for tests.
   opsToken = null, alertWebhookUrl = null, alertFetch = fetch, alertLog = undefined, extraChecks = [], clock = Date.now,
   // Where app error reports go (src/client-errors.mjs): one "CLIENT ERROR {json}" line each. Render keeps stdout as its logs.
-  clientErrorLog = (line) => console.log(line) } = {}) {
+  clientErrorLog = (line) => console.log(line),
+  // The server's own unexpected failures: one "SERVER ERROR {json}" line each, with the request id the app is given.
+  serverErrorLog = (line) => console.error(line),
+  // Bounds for data/diagnostics.sqlite (tests make them small); commit is the deployed git commit, shown by /api/health.
+  diagnosticsLimits = {}, commit = null } = {}) {
   if (opsToken !== null && (typeof opsToken !== 'string' || opsToken.length < 32)) throw new Error('ROUNDS_OPS_TOKEN must be at least 32 characters.');
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   // Live payments (user approval 2026-12-10, docs/superpowers/plans/2026-12-10-production-readiness.md) start only with every
@@ -173,6 +178,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   await mkdir(dataDir, { recursive: true });
   const toast = openToast(dataDir);
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
+  const diagnostics = new DiagnosticsStore(resolve(dataDir, 'diagnostics.sqlite'), { clock, ...diagnosticsLimits });
+  const startedAt = new Date(clock()).toISOString();
   const identity = owner ? new Identity(sessions.db, { owner, venues }) : null;
   // Each bar's own Square account (square-connect.mjs), when the Square app's secret is set. Square sends the manager back to the
   // public host after they approve; tests pass square.redirectUrl.
@@ -315,6 +322,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const watchdog = workerInterval > 0 ? setInterval(runAlerts, 60_000) : null;
   watchdog?.unref();
   const server = createServer(async (req, res) => {
+    // For the SERVER ERROR line if this request fails unexpectedly: which world it was in, and where.
+    const failure = { world: publicHost ? 'real' : 'local', path: '' };
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -355,6 +364,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       let url;
       try { url = new URL(req.url, 'http://rounds.local'); } catch { throw fail(400, 'BAD_REQUEST', 'Malformed request path.'); }
       const path = url.pathname;
+      failure.path = path;
       // Behind Render's proxy every socket is the proxy's; the client is the X-Forwarded-For entry the first trusted proxy added
       // (the last one by default), or the one header a trusted edge sets (see clientAddress above, security finding 16).
       const forwarded = !isPublic ? '' : clientHeader ? String(req.headers[clientHeader] ?? '').trim() : String(req.headers['x-forwarded-for'] ?? '').split(',').at(-proxyHops)?.trim();
@@ -373,15 +383,38 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const token = req.headers['x-rounds-session'];
         const demoWorking = demoWorld && typeof token === 'string' ? demoWorld.sessions.get(token) : null;
         const known = typeof token === 'string' && (sessions.get(token) || demoWorking) ? token : null;
+        if (demoWorking) failure.world = 'demo';
         const now = Date.now();
         if (known || req.method !== 'GET') {
           // Session-less writes are split by purpose, so junk requests with made-up tokens cannot stop people signing on.
           const purpose = path === '/api/session' ? 'session' : path === '/api/login' ? 'login' : 'other';
           spend(known ? `session:${known}` : `address:${address}:${purpose}`, now);
         }
-        if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode: live ? 'live' : mode, productionEnabled: live, toastMode: toast.mode } });
+        if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode: live ? 'live' : mode, productionEnabled: live, toastMode: toast.mode, commit, startedAt } });
         // Uptime monitors: only with ROUNDS_OPS_TOKEN. 200 while nothing fails, 503 when something does. Names, states,
         // counts and ages only.
+        // Diagnostics for support (scripts/diagnose.mjs): the app's reports and the server's own failures, newest first, filtered
+        // by since (ISO time or 30m/24h/7d), until, source (client/server), world, kind, install, ref, requestId and limit.
+        // Only with ROUNDS_OPS_TOKEN. Scrubbed records: no names, emails, tokens or card data are ever stored.
+        if (req.method === 'GET' && path === '/api/ops/errors') {
+          if (!opsToken) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
+          if (!bearerMatches(req.headers.authorization, opsToken)) {
+            spend(`address:${address}:ops`, now);
+            throw fail(403, 'FORBIDDEN', 'A valid ops token is required.');
+          }
+          const query = url.searchParams;
+          const when = (value) => {
+            if (!value) return undefined;
+            const relative = /^(\d{1,4})(m|h|d)$/.exec(value);
+            if (relative) return clock() - Number(relative[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[relative[2]];
+            const parsed = Date.parse(value);
+            if (Number.isNaN(parsed)) throw fail(400, 'INVALID_TIME', 'Use an ISO time or 30m, 24h, 7d.');
+            return parsed;
+          };
+          const pick = (name) => query.get(name) || undefined;
+          return json(200, { data: { startedAt, commit, stored: diagnostics.count(), events: diagnostics.list({ since: when(query.get('since')), until: when(query.get('until')),
+            source: pick('source'), world: pick('world'), kind: pick('kind'), install: pick('install'), ref: pick('ref'), requestId: pick('requestId'), limit: query.get('limit') }) } });
+        }
         if (req.method === 'GET' && path === '/api/ops/status') {
           if (!opsToken) throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
           if (!bearerMatches(req.headers.authorization, opsToken)) {
@@ -460,7 +493,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             : working && (!identity || (working.userId === signedIn && identity.canAct(signedIn, working.role, working.venueId)))
               ? { role: working.role, venueId: working.venueId } : null;
           const world = demoWorking ? 'demo' : publicHost ? 'real' : 'local';
-          for (const line of logLines(report, { world, who })) clientErrorLog(line);
+          for (const entry of logEntries(report, { world, who })) {
+            clientErrorLog(`${clientErrorTag} ${JSON.stringify(entry)}`);
+            try { diagnostics.add('client', entry); } catch (error) { console.error('Diagnostics not stored:', error.code ?? error.name); }
+          }
           return json(202, { data: { received: report.errors.length } });
         }
         const signedInAs = (userId, remember) => {
@@ -911,14 +947,23 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       if (status === 413) res.setHeader('Connection', 'close');
       // A client that hung up mid-request needs no answer and is not a server failure.
       if (req.destroyed && ['ECONNRESET', 'ECONNABORTED'].includes(error.code)) return;
-      if (status === 500) console.error('Request failed:', error.code ?? error.name);
-      json(status, { error: { code: status === 500 ? 'INTERNAL_ERROR' : error.code, message: status === 500 ? 'Rounds could not complete that request. Existing records are preserved; refresh to check the outcome.' : error.message } });
+      // An unexpected failure gets an id: logged with it (scrubbed), kept for support, and given to the app, whose own report of
+      // the failure then carries it, so both sides can be read together.
+      let requestId;
+      if (status === 500) {
+        requestId = randomBytes(4).toString('hex');
+        const entry = serverError({ requestId, method: req.method, path: failure.path, world: failure.world, error });
+        try { serverErrorLog(`SERVER ERROR ${JSON.stringify(entry)}`); } catch { /* Logging never hides the answer. */ }
+        try { diagnostics.add('server', entry); } catch { /* The log line above still has it. */ }
+      }
+      json(status, { error: { code: status === 500 ? 'INTERNAL_ERROR' : error.code, message: status === 500 ? 'Rounds could not complete that request. Existing records are preserved; refresh to check the outcome.' : error.message,
+        ...(requestId && { requestId }) } });
     }
   });
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   return {
-    server, service, sessions, mailer, alerts,
+    server, service, sessions, mailer, alerts, diagnostics,
     async listen(port = 4317) { await new Promise((accept, reject) => { server.once('error', reject); server.listen(port, host, accept); }); await tick(); return `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`; },
     toastMode: toast.mode,
     async close() { if (timer) clearInterval(timer); if (squareTimer) clearInterval(squareTimer); if (watchdog) clearInterval(watchdog); if (server.listening) await new Promise(resolve => {
@@ -926,7 +971,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       // A browser may hold spare connections that never carry a request; give in-flight requests a second, then drop the rest.
       server.closeIdleConnections();
       setTimeout(() => server.closeAllConnections(), 1000).unref();
-    }); await activeTick; await alerts.idle(); sessions.close(); service.close(); connections?.close(); toast.simulator?.close();
+    }); await activeTick; await alerts.idle(); sessions.close(); diagnostics.close(); service.close(); connections?.close(); toast.simulator?.close();
       if (demoWorld) { demoWorld.sessions.close(); demoWorld.service.close(); demoWorld.toast.simulator?.close(); } },
   };
 }
@@ -963,7 +1008,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // The contact on /privacy and /support (the App Store listing links to both).
     supportEmail: /^[^\s@<>"']+@[^\s@<>"']+\.[a-z]{2,}$/i.test(process.env.ROUNDS_SUPPORT_EMAIL ?? '') ? process.env.ROUNDS_SUPPORT_EMAIL : null,
     // Monitoring: ROUNDS_OPS_TOKEN (32+ characters) turns on /api/ops/status; ROUNDS_ALERT_WEBHOOK_URL (https) receives alerts.
-    opsToken: process.env.ROUNDS_OPS_TOKEN || null, alertWebhookUrl: process.env.ROUNDS_ALERT_WEBHOOK_URL || null });
+    opsToken: process.env.ROUNDS_OPS_TOKEN || null, alertWebhookUrl: process.env.ROUNDS_ALERT_WEBHOOK_URL || null,
+    // Render sets RENDER_GIT_COMMIT for each deploy; /api/health shows it so a page or a report can be matched to a deploy.
+    commit: /^[0-9a-f]{7,40}$/.test(process.env.RENDER_GIT_COMMIT ?? '') ? process.env.RENDER_GIT_COMMIT.slice(0, 12) : null });
   const address = await app.listen(Number(process.env.PORT ?? 4317));
   console.log(`Rounds is ready at ${publicHost ? `https://${publicHost}` : address}${owner ? ' (accounts on)' : ''}\n${square?.environment === 'production' ? 'LIVE PAYMENTS — real cards are charged through Square.' : square ? 'SQUARE SANDBOX — test cards only, no real money.' : 'LOCAL SIMULATION — no real payments.'} Press Ctrl+C to stop.`);
   console.log(app.service.pushOptions().app ? 'APP NOTIFICATIONS: on (APNs).' : 'APP NOTIFICATIONS: off (set APNS_KEY_ID and APNS_PRIVATE_KEY).');

@@ -104,3 +104,39 @@ test('a server fault and a native failure are reported with the app version from
   expect(native).toMatchObject({ where: 'push registration', message: 'no valid aps-environment entitlement' });
   expect(lines.join('\n')).not.toContain('secret-search');
 });
+
+test('blocked scripts, missing files, logged errors and failed self-checks are reported with the device, plus one visit', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address);
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
+  // Once the page is up, the next orders poll fails on the server; the server's request id comes back with it.
+  await page.route('**/api/orders**', (route) => (route.request().method() === 'GET'
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'x', requestId: 'feedbeef' } }) })
+    : route.continue()));
+  await page.evaluate(() => {
+    // A script from another site (blocked by the page's policy), a missing picture, and an error the page logs itself.
+    document.body.append(Object.assign(document.createElement('script'), { src: 'https://cdn.evil.example/x.js' }));
+    document.body.append(Object.assign(document.createElement('img'), { src: '/missing-picture.png?for=jane.doe@example.com' }));
+    console.error('Checkout widget failed', { name: 'Jane Doe' });
+    // The sign shown half full, as a broken pour would leave it.
+    const level = document.querySelector('.logo-beer-level');
+    level.querySelectorAll('animate').forEach((node) => node.remove());
+    level.setAttribute('height', '20');
+  });
+  await expect.poll(() => logged().map((entry) => entry.kind), { timeout: 25_000 }).toEqual(expect.arrayContaining(['csp', 'resource', 'console', 'request', 'check', 'visit']));
+  const find = (kind) => logged().find((entry) => entry.kind === kind);
+  expect(find('csp').message).toMatch(/^script-src(-elem)? blocked cdn\.evil\.example\/x\.js/);
+  // The blocked script also never loads: both files are named, with no query string.
+  expect(logged().filter((entry) => entry.kind === 'resource').map((entry) => entry.message).sort())
+    .toEqual(['img did not load: /missing-picture.png', 'script did not load: cdn.evil.example/x.js']);
+  expect(find('console').message).toBe('Checkout widget failed [object]');
+  expect(find('request')).toMatchObject({ status: 500, requestId: 'feedbeef' });
+  expect(find('check')).toMatchObject({ message: 'logo beer is not full (20 of 55.5)', where: 'self-check' });
+  expect(find('visit').message).toBe('opened; 1 check failed');
+  // Every report says which device it came from, coarsely.
+  expect(find('visit')).toMatchObject({ os: 'Linux', viewport: '390x844', motion: 'normal', online: true });
+  expect(find('visit').browser).toMatch(/^Chrome \d+$/);
+  const all = lines.join('\n');
+  for (const bad of ['jane.doe', 'Jane Doe']) expect(all).not.toContain(bad);
+});
