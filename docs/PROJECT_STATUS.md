@@ -32,7 +32,7 @@ The user saw no neon glow and a beer that stopped part-way on the website (iPhon
 - `test/browser/client-errors.spec.mjs` (3, 1 new): a blocked script, a missing image, a logged error, a 500 with a request id and a half-full logo beer each arrive as their own kind, with the device, and no name or email reaches the log.
 - The route-list guard listed `GET /api/ops/errors` with its reason. The restore-drill test now includes `diagnostics.sqlite`.
 
-**Runs (2026-12-11, Linux cloud container, Node 24.23.0).** `npm test`: 410 tests, 409 pass, 1 skipped, 0 fail. Browser suite: see the latest re-run below. WebKit CI run 48830768166: no problems in any target.
+**Runs (2026-12-11, Linux cloud container, Node 24.23.0).** `npm test`: 410 tests, 409 pass, 1 skipped, 0 fail. Full browser suite (Chromium): 88/88 passed. WebKit CI run 48830768166: no problems in any target.
 
 **Not verified.** Not seen on a real iPhone. Playwright WebKit is close to Safari but is not Safari itself. Native crashes and TestFlight feedback still need an App Store Connect fetch job.
 
