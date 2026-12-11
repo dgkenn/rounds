@@ -1,15 +1,13 @@
 {
   "url": "local",
-  "at": "2026-12-11T19:33:07.635Z",
-  "commit": "5e2aa17e4e49a2f7d082820b4f3eccb305b6016e",
+  "at": "2026-12-11T19:40:46.261Z",
+  "commit": "177ce147ef0cd6c2c7949ecd0595d407eabc3731",
   "results": [
     {
       "target": "webkit-iphone",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [
-        "logo: not fully lit after 5 s (10/12 parts lit)"
-      ],
+      "problems": [],
       "notes": [],
       "screenshots": [
         "webkit-iphone-logo-400ms.png",
@@ -21,35 +19,20 @@
       ],
       "reports": [],
       "logo": {
-        "litParts": "10/12",
-        "allLit": false,
-        "animations": [
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "rays-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished"
-        ],
+        "litParts": "12/12",
+        "allLit": true,
+        "animations": [],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.702
+        "litShare": 0.726
       }
     },
     {
       "target": "webkit-desktop",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [
-        "logo: not fully lit after 5 s (10/12 parts lit)"
-      ],
+      "problems": [],
       "notes": [],
       "screenshots": [
         "webkit-desktop-logo-400ms.png",
@@ -61,26 +44,13 @@
       ],
       "reports": [],
       "logo": {
-        "litParts": "10/12",
-        "allLit": false,
-        "animations": [
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "rays-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished"
-        ],
+        "litParts": "12/12",
+        "allLit": true,
+        "animations": [],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.704
+        "litShare": 0.728
       }
     },
     {
@@ -101,20 +71,7 @@
       "logo": {
         "litParts": "12/12",
         "allLit": true,
-        "animations": [
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "tube-on:finished",
-          "rays-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished",
-          "letter-on:finished"
-        ],
+        "animations": [],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
