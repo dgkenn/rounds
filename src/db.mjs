@@ -40,6 +40,19 @@ export function transaction(db, operation) {
   }
 }
 
+// The money snapshot must add up: subtotal - comp + tax + tip + Rounds fee = total, all whole cents, total positive. A comp
+// (a manager's credit, docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md §5) is absent or 1..subtotal.
+const balancedOrderMoney = `
+  CREATE TRIGGER balanced_order_money BEFORE INSERT ON orders
+    WHEN NOT (json_type(NEW.money, '$.total') = 'integer' AND json_type(NEW.money, '$.subtotal') = 'integer'
+      AND json_type(NEW.money, '$.tax') = 'integer' AND json_type(NEW.money, '$.tip') = 'integer'
+      AND json_type(NEW.money, '$.customerFee') = 'integer' AND json_extract(NEW.money, '$.total') > 0
+      AND (json_type(NEW.money, '$.comp') IS NULL OR (json_type(NEW.money, '$.comp') = 'integer'
+        AND json_extract(NEW.money, '$.comp') BETWEEN 1 AND json_extract(NEW.money, '$.subtotal')))
+      AND json_extract(NEW.money, '$.subtotal') - COALESCE(json_extract(NEW.money, '$.comp'), 0) + json_extract(NEW.money, '$.tax')
+        + json_extract(NEW.money, '$.tip') + json_extract(NEW.money, '$.customerFee') = json_extract(NEW.money, '$.total'))
+    BEGIN SELECT RAISE(ABORT, 'order money does not add up'); END;`;
+
 export function openRoundsDb(path) {
   const db = connect(path);
   db.exec(`
@@ -164,14 +177,6 @@ export function openRoundsDb(path) {
     CREATE TRIGGER IF NOT EXISTS sealed_order_lines BEFORE INSERT ON order_lines
       WHEN EXISTS (SELECT 1 FROM payment_operations WHERE order_id = NEW.order_id)
       BEGIN SELECT RAISE(ABORT, 'order lines are sealed once payment is requested'); END;
-    -- The money snapshot must add up: subtotal + tax + tip + Rounds fee = total, all whole cents, total positive.
-    CREATE TRIGGER IF NOT EXISTS balanced_order_money BEFORE INSERT ON orders
-      WHEN NOT (json_type(NEW.money, '$.total') = 'integer' AND json_type(NEW.money, '$.subtotal') = 'integer'
-        AND json_type(NEW.money, '$.tax') = 'integer' AND json_type(NEW.money, '$.tip') = 'integer'
-        AND json_type(NEW.money, '$.customerFee') = 'integer' AND json_extract(NEW.money, '$.total') > 0
-        AND json_extract(NEW.money, '$.subtotal') + json_extract(NEW.money, '$.tax') + json_extract(NEW.money, '$.tip')
-          + json_extract(NEW.money, '$.customerFee') = json_extract(NEW.money, '$.total'))
-      BEGIN SELECT RAISE(ABORT, 'order money does not add up'); END;
     CREATE TABLE IF NOT EXISTS item_availability (
       venue_id TEXT NOT NULL,
       item_id TEXT NOT NULL,
@@ -525,6 +530,12 @@ export function openRoundsDb(path) {
       id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, order_id TEXT NOT NULL REFERENCES orders(id), reason TEXT NOT NULL,
       requested_by TEXT NOT NULL, requested_at INTEGER NOT NULL, done_by TEXT, done_at INTEGER) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS one_open_remake ON remakes(order_id) WHERE done_at IS NULL;
+    CREATE TABLE IF NOT EXISTS guest_comps (
+      id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, customer_id TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount BETWEEN 1 AND 10000),
+      reason TEXT NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      order_id TEXT REFERENCES orders(id), applied INTEGER CHECK(applied IS NULL OR applied > 0), revoked_at INTEGER, revoked_by TEXT) STRICT;
+    CREATE INDEX IF NOT EXISTS guest_comps_by_guest ON guest_comps(venue_id, customer_id);
+    CREATE TRIGGER IF NOT EXISTS keep_guest_comps BEFORE DELETE ON guest_comps BEGIN SELECT RAISE(ABORT, 'comps are never deleted'); END;
   `);
   // Monitoring (src/alerts.mjs). A manager's phone can subscribe to alerts; guests' subscriptions stay 'customer'.
   addColumn('push_subscriptions', 'role', "TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','manager'))");
@@ -589,6 +600,8 @@ export function openRoundsDb(path) {
     CREATE TRIGGER immutable_operation_date BEFORE UPDATE OF business_date ON payment_operations
       WHEN OLD.business_date IS NOT NULL AND NEW.business_date IS NOT OLD.business_date
       BEGIN SELECT RAISE(ABORT, 'business date is immutable'); END;
+    DROP TRIGGER IF EXISTS balanced_order_money;
+    ${balancedOrderMoney}
   `));
   return db;
 }

@@ -146,6 +146,7 @@ const centsText = (cents) => `$${(cents / 100).toFixed(2)}`;
 const undoWindow = 2 * 60_000;
 // Permissions a manager can give a bartender (staff_grants). Limits apply to refunds only.
 const grantNames = Object.freeze(['refund', 'eighty_six', 'undo_others', 'history_all']);
+const neverCharged = "'authorization_failed','authorization_expired','voided','capture_failed','void_failed'";
 const disputeWords = Object.freeze({ wrong_drink: 'wrong drink', never_got: 'never got it', charged_twice: 'charged twice', other: 'something else' });
 const outcomeWords = Object.freeze({ refunded: 'refunded', remade: 'your drink is being remade', no_action: 'no change was made' });
 const capturedPayments = new Set(['capture_confirmed', 'partially_refunded', 'fully_refunded', 'refund_requested', 'refund_outcome_unknown']);
@@ -243,7 +244,27 @@ function checkoutDetails(request) {
 
 export const paymentMethods = ['card', 'apple_pay', 'google_pay', 'simulated'];
 
-function priceCheckout(selections, tipBps, lookup, taxBps) {
+// The most of a comp a round can use: off the drinks, never leaving a charge under $1.00 (spec §5).
+export const minimumCharge = 100;
+// Splits a comp across a round's drinks in proportion to price, by largest remainder (ties to the earlier drink), so the
+// shares are whole cents and add up to the comp exactly.
+export function compShares(prices, comp) {
+  const subtotal = prices.reduce((sum, price) => sum + price, 0);
+  if (!comp || !subtotal) return prices.map(() => 0);
+  const shares = prices.map((price) => Math.floor(comp * price / subtotal));
+  let left = comp - shares.reduce((sum, share) => sum + share, 0);
+  const order = prices.map((price, index) => [(comp * price) % subtotal, index]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (const [, index] of order) { if (!left) break; shares[index] += 1; left -= 1; }
+  return shares;
+}
+
+export function compFor(subtotal, taxBps, tip, fee, available) {
+  let comp = Math.max(0, Math.min(available, subtotal));
+  while (comp > 0 && subtotal - comp + centsAtRate(subtotal - comp, taxBps) + tip + fee < minimumCharge) comp -= 1;
+  return comp;
+}
+
+function priceCheckout(selections, tipBps, lookup, taxBps, compAvailable = 0) {
   const lines = selections.flatMap(({ itemId, quantity, modifier }) => {
     const item = lookup(itemId);
     requireCondition(item?.available, 422, 'item_unavailable', 'A selected item is unavailable.');
@@ -255,15 +276,17 @@ function priceCheckout(selections, tipBps, lookup, taxBps) {
   // Free drinks alone would charge only the Rounds fee; a mispriced import must not build an order no provider can take.
   requireCondition(subtotal > 0, 422, 'nothing_to_charge', 'Add a drink with a price. Free items cannot be ordered on their own.');
   requireCondition(subtotal <= maxSubtotal, 422, 'order_too_large', 'This round is larger than Rounds accepts. Order it at the bar.');
-  const tax = centsAtRate(subtotal, taxBps);
+  // The tip is on the drinks' full price (the bartender made them all); tax is on what the guest pays for them.
   const tip = centsAtRate(subtotal, tipBps);
-  return { lines, money: { subtotal, taxBps, tax, tip, customerFee: pricing.customerFee, merchantFee: pricing.merchantFee,
-    total: subtotal + tax + tip + pricing.customerFee } };
+  const comp = compFor(subtotal, taxBps, tip, pricing.customerFee, compAvailable);
+  const tax = centsAtRate(subtotal - comp, taxBps);
+  return { lines, money: { subtotal, ...(comp > 0 && { comp }), taxBps, tax, tip, customerFee: pricing.customerFee, merchantFee: pricing.merchantFee,
+    total: subtotal - comp + tax + tip + pricing.customerFee } };
 }
 
 function paymentPostings(kind, money, amount) {
   if (kind === 'refund') return { provider_clearing: -amount, refunds_unallocated: amount };
-  return { provider_clearing: money.total, merchant_sales: -(money.subtotal - money.merchantFee),
+  return { provider_clearing: money.total, merchant_sales: -(money.subtotal - (money.comp ?? 0) - money.merchantFee),
     merchant_tax: -money.tax, merchant_tips: -money.tip, rounds_customer_fee: -money.customerFee,
     rounds_merchant_fee: -money.merchantFee };
 }
@@ -899,6 +922,9 @@ export class RoundsService {
     return {
       customerId, name: guest.name, vip: this.#vips(actor.venueId).some((vip) => vip.customerId === customerId),
       blocked: block && { reason: block.reason, by: block.blocked_by, at: block.blocked_at },
+      comp: this.#compView(this.#openComp(actor.venueId, customerId)), compHeld: Boolean(this.#heldComp(actor.venueId, customerId)),
+      comps: this.#db.prepare('SELECT * FROM guest_comps WHERE venue_id = ? AND customer_id = ? ORDER BY granted_at DESC').all(actor.venueId, customerId)
+        .map((row) => ({ ...this.#compView(row), orderId: row.order_id, applied: row.applied, revokedAt: row.revoked_at })),
       rounds: this.#views(orders, actor).map((view) => ({ ...view, refunds: this.refundsFor(actor, view.id),
         timeline: events.all(view.id).map((row) => ({ type: row.type, actorId: row.actor_id, at: row.created_at, detail: JSON.parse(row.detail) })) })),
       tabs: this.#db.prepare('SELECT id, word, number, state, hold_amount, created_at, order_id FROM tabs WHERE venue_id = ? AND customer_id = ? ORDER BY created_at DESC LIMIT 20')
@@ -955,6 +981,70 @@ export class RoundsService {
   #refuseBlocked(actor) {
     requireCondition(!this.#blocked(actor.venueId, actor.id), 403, 'guest_blocked',
       'This bar has paused ordering from your account. Please order at the counter.');
+  }
+
+  // Comps (spec §5). A comp is open until a round that charged used it, it expired, or a manager took it back. A round that
+  // never charged (declined, cancelled, expired) frees its comp again; one still in flight keeps it.
+  #openComp(venueId, customerId, now = Date.now()) {
+    return this.#db.prepare(`SELECT guest_comps.* FROM guest_comps LEFT JOIN orders ON orders.id = guest_comps.order_id
+      WHERE guest_comps.venue_id = ? AND guest_comps.customer_id = ? AND revoked_at IS NULL AND guest_comps.expires_at > ?
+        AND (guest_comps.order_id IS NULL OR orders.payment_state IN (${neverCharged}))
+      ORDER BY granted_at LIMIT 1`).get(venueId, customerId, now) ?? null;
+  }
+
+  // Held by a round whose payment hasn't settled yet: not open, but not used either.
+  #heldComp(venueId, customerId) {
+    return this.#db.prepare(`SELECT guest_comps.*, orders.payment_state FROM guest_comps JOIN orders ON orders.id = guest_comps.order_id
+      WHERE guest_comps.venue_id = ? AND guest_comps.customer_id = ? AND revoked_at IS NULL AND orders.payment_state NOT IN (${neverCharged})`)
+      .all(venueId, customerId).find((row) => !capturedPayments.has(row.payment_state)) ?? null;
+  }
+
+  #compView(row) {
+    return row && { id: row.id, amount: row.amount, reason: row.reason, grantedBy: row.granted_by, grantedAt: row.granted_at, expiresAt: row.expires_at };
+  }
+
+  grantComp(actor, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const { customerId, amount } = request;
+    const days = request.days ?? 30;
+    const reason = typeof request.reason === 'string' ? request.reason.trim() : '';
+    requireCondition(Number.isSafeInteger(amount) && amount >= 1 && amount <= 10000 && Number.isSafeInteger(days) && days >= 1 && days <= 90
+      && reason.length >= 1 && reason.length <= 200, 422, 'invalid_comp', 'A comp is $0.01 to $100, lasts 1 to 90 days and needs a reason.');
+    transaction(this.#db, () => {
+      this.#guestAtBar(actor.venueId, customerId);
+      requireCondition(this.config(actor.venueId).posRoute !== 'toast_closeout', 409, 'comp_unavailable',
+        'Comps can’t be rung into the Toast close-out yet. Refund the guest instead.');
+      requireCondition(!this.#openComp(actor.venueId, customerId) && !this.#heldComp(actor.venueId, customerId), 409, 'comp_exists',
+        'This guest already has a comp waiting. Take it back first to give a different one.');
+      const id = randomUUID();
+      const now = Date.now();
+      this.#db.prepare(`INSERT INTO guest_comps(id, venue_id, customer_id, amount, reason, granted_by, granted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, actor.venueId, customerId, amount, reason, actor.id, now, now + days * 86_400_000);
+      this.#event(actor.venueId, null, 'guest.comp_granted', actor.id, null, { customerId, compId: id, amount, days });
+    });
+    return this.guestRecord(actor, customerId);
+  }
+
+  revokeComp(actor, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const { customerId } = request;
+    transaction(this.#db, () => {
+      this.#guestAtBar(actor.venueId, customerId);
+      const comp = this.#openComp(actor.venueId, customerId);
+      requireCondition(comp, 404, 'comp_not_found', 'This guest has no unused comp here.');
+      this.#db.prepare('UPDATE guest_comps SET revoked_at = ?, revoked_by = ? WHERE id = ?').run(Date.now(), actor.id, comp.id);
+      this.#event(actor.venueId, null, 'guest.comp_revoked', actor.id, null, { customerId, compId: comp.id });
+    });
+    return this.guestRecord(actor, customerId);
+  }
+
+  // The guest's own comp at this bar, so the checkout page shows the same total the server will charge.
+  myComp(actor) {
+    requireActor(actor, this.#staff, 'customer');
+    if (this.config(actor.venueId).posRoute === 'toast_closeout') return null;
+    return this.#compView(this.#openComp(actor.venueId, actor.id));
   }
 
   // A served round to make again, for whichever bartender picks it up. No charge, no POS change: the sale already happened.
@@ -1188,7 +1278,9 @@ export class RoundsService {
         AND closed_at IS NULL`).get(actor.venueId, actor.id).n;
       requireCondition(waiting < config.maxOpenRounds, 409, 'too_many_waiting_orders',
         `You already have ${config.maxOpenRounds} ${config.maxOpenRounds === 1 ? 'round' : 'rounds'} waiting for a bartender. Wait for one to be claimed, or cancel one in My orders.`);
-      const { lines, money } = priceCheckout(selections, tipBps, (itemId) => this.#venueItem(actor.venueId, itemId), config.taxBps);
+      // A comp from a manager comes off this round's drinks (never at a Toast close-out bar yet, spec §5).
+      const comp = config.posRoute === 'toast_closeout' ? null : this.#openComp(actor.venueId, actor.id);
+      const { lines, money } = priceCheckout(selections, tipBps, (itemId) => this.#venueItem(actor.venueId, itemId), config.taxBps, comp?.amount ?? 0);
       requireCondition(expectedTotal === undefined || expectedTotal === money.total, 409, 'price_changed',
         'Prices changed since you reviewed this order. Nothing was authorized; review the new total.');
       // A close-out venue can only sell drinks that map to a Toast item, or the sheet could not be rung in.
@@ -1211,6 +1303,10 @@ export class RoundsService {
       const key = this.#newPayment(this.#order(id), 'authorize', { expiresAt,
         ...(payment ? { method: payment.method } : {}), ...(this.payments.requiresSource ? { sourceId: payment.sourceId } : {}) });
       this.#event(actor.venueId, id, 'authorization_requested', actor.id, 1, { total: money.total });
+      if (money.comp) {
+        this.#db.prepare('UPDATE guest_comps SET order_id = ?, applied = ? WHERE id = ?').run(id, money.comp, comp.id);
+        this.#event(actor.venueId, id, 'guest.comp_used', actor.id, null, { compId: comp.id, amount: money.comp });
+      }
       return { id, key };
     });
     await this.#processPayment(key);
@@ -1416,9 +1512,13 @@ export class RoundsService {
       const order = this.#scopedOrder(actor, id);
       if (part) {
         const money = JSON.parse(order.money);
-        const line = part === 'line' && this.#db.prepare('SELECT unit_price FROM order_lines WHERE order_id = ? AND id = ?').get(id, lineId);
-        requireCondition(part === 'tip' || line, 404, 'line_not_found', 'Drink not found in this round.');
-        const cents = part === 'tip' ? money.tip : line.unit_price + centsAtRate(line.unit_price, money.taxBps ?? this.config(order.venue_id).taxBps);
+        const lines = this.#db.prepare('SELECT id, unit_price FROM order_lines WHERE order_id = ? ORDER BY position').all(id);
+        const index = part === 'line' ? lines.findIndex((row) => row.id === lineId) : -1;
+        requireCondition(part === 'tip' || index >= 0, 404, 'line_not_found', 'Drink not found in this round.');
+        // On a comped round each drink carries its share of the comp (largest remainder, so the shares add up exactly), and
+        // the refund is what the guest actually paid for that drink: its price less its share, plus tax on that.
+        const net = part === 'line' ? lines[index].unit_price - compShares(lines.map((row) => row.unit_price), money.comp ?? 0)[index] : 0;
+        const cents = part === 'tip' ? money.tip : net + centsAtRate(net, money.taxBps ?? this.config(order.venue_id).taxBps);
         requireCondition(cents > 0, 422, 'nothing_to_refund', part === 'tip' ? 'This round had no tip.' : 'This drink was free.');
         requireCondition(amount === undefined || amount === cents, 422, 'refund_amount_mismatch', 'That amount is not this drink’s price. Reload and try again.');
         amount = cents;
@@ -2584,6 +2684,10 @@ export class RoundsService {
         requireCondition(patch.posRoute !== 'toast_closeout' || this.#db.prepare(`SELECT 1 FROM catalog_items WHERE venue_id = ?
           AND source = 'toast' AND enabled = 1 LIMIT 1`).get(actor.venueId), 409, 'toast_menu_missing',
           'Import the Toast menu and switch on at least one drink before using the Toast close-out.');
+        // Comps can't be rung into the Toast close-out yet (spec §5): take back open comps first.
+        requireCondition(patch.posRoute !== 'toast_closeout' || !this.#db.prepare(`SELECT 1 FROM guest_comps LEFT JOIN orders ON orders.id = guest_comps.order_id
+          WHERE guest_comps.venue_id = ? AND revoked_at IS NULL AND guest_comps.expires_at > ? AND (guest_comps.order_id IS NULL OR orders.payment_state IN (${neverCharged}))`)
+          .get(actor.venueId, Date.now()), 409, 'comps_open', 'Guests here still have comps. Take them back before switching to the Toast close-out.');
         this.#event(actor.venueId, null, 'venue.pos_route_changed', actor.id, null, { from: current.posRoute, to: patch.posRoute });
       }
       this.#db.prepare('INSERT INTO venue_config(venue_id) VALUES (?) ON CONFLICT(venue_id) DO NOTHING').run(actor.venueId);

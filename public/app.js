@@ -295,7 +295,7 @@ const state = {
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
   directory: [], staffAdmin: null, inviteLink: null, venueQr: '', spotQr: null,
-  customerView: 'menu', managerView: 'overview', guest: null, guestResults: null, guestQuery: '', remakes: [], expanded: new Set(), barView: null, makeBy: null, grants: {}, historyScope: 'mine', ticketMore: '', category: 'Popular', search: '',
+  customerView: 'menu', managerView: 'overview', guest: null, guestResults: null, guestQuery: '', remakes: [], comp: null, expanded: new Set(), barView: null, makeBy: null, grants: {}, historyScope: 'mine', ticketMore: '', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabOrderSearch: '', tabChecked: new Set(), pushKey: null, spot: null,
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -696,6 +696,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
       request('/tabs', { token }).catch(() => state.tabs)];
     if (actor.role === 'manager') tasks.push(request('/dashboard', { token }));
     if (actor.role === 'bartender') tasks.push(request('/remakes', { token }).catch(() => state.remakes));
+    if (actor.role === 'customer') tasks.push(request('/comp', { token }).catch(() => state.comp ?? null));
     const [catalog, orders, tabs, fourth] = await Promise.all(tasks);
     const dashboard = actor.role === 'manager' ? fourth : undefined;
     if (version !== workspaceVersion || state.busy) return;
@@ -708,6 +709,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     }
     if (dashboard) changes.dashboard = dashboard;
     if (actor.role === 'bartender' && Array.isArray(fourth)) changes.remakes = fourth;
+    if (actor.role === 'customer') changes.comp = fourth ?? null;
     const needsUpdate = key => JSON.stringify(state[key]) !== JSON.stringify(changes[key]);
     const saves = [];
     if (!state.menuCached || needsUpdate('menu') || needsUpdate('config')) saves.push(write(catalogKey(), catalog));
@@ -1442,15 +1444,19 @@ function menuRows() {
 
 function cartEstimate(basket = state.basket) {
   const subtotal = basket.items.reduce((sum, row) => sum + (state.menu.find(item => item.id === row.itemId)?.price ?? 0) * row.quantity, 0);
-  const round = bps => Math.floor((subtotal * bps + 5000) / 10000);
-  const tax = round(state.config?.taxBps ?? 0);
-  const tip = round(basket.tipBps);
+  const at = (cents, bps) => Math.floor((cents * bps + 5000) / 10000);
+  const taxBps = state.config?.taxBps ?? 0;
+  const tip = at(subtotal, basket.tipBps);
   const customerFee = state.config?.customerFee ?? 0;
-  return { subtotal, tax, tip, customerFee, total: subtotal + tax + tip + customerFee };
+  // A manager's comp comes off the drinks, never leaving under $1.00 to charge: the same rule as the server's compFor.
+  let comp = Math.max(0, Math.min(state.comp?.amount ?? 0, subtotal));
+  while (comp > 0 && subtotal - comp + at(subtotal - comp, taxBps) + tip + customerFee < 100) comp -= 1;
+  const tax = at(subtotal - comp, taxBps);
+  return { subtotal, ...(comp > 0 && { comp }), tax, tip, customerFee, total: subtotal - comp + tax + tip + customerFee };
 }
 
 function priceLines(amounts, estimated = false) {
-  return `<dl class="price-lines"><div><dt>Subtotal</dt><dd>${money(amounts.subtotal)}</dd></div><div><dt>Tax</dt><dd>${money(amounts.tax)}</dd></div><div><dt>Tip</dt><dd>${money(amounts.tip)}</dd></div><div><dt>Rounds service fee</dt><dd>${money(amounts.customerFee)}</dd></div><div class="total"><dt>${estimated ? 'Estimated total' : 'Order total'}</dt><dd>${money(amounts.total)}</dd></div></dl>`;
+  return `<dl class="price-lines"><div><dt>Subtotal</dt><dd>${money(amounts.subtotal)}</dd></div>${amounts.comp ? `<div class="comp-line"><dt>Comp from the bar</dt><dd>−${money(amounts.comp)}</dd></div>` : ''}<div><dt>Tax</dt><dd>${money(amounts.tax)}</dd></div><div><dt>Tip</dt><dd>${money(amounts.tip)}</dd></div><div><dt>Rounds service fee</dt><dd>${money(amounts.customerFee)}</dd></div><div class="total"><dt>${estimated ? 'Estimated total' : 'Order total'}</dt><dd>${money(amounts.total)}</dd></div></dl>`;
 }
 
 const tipPresets = [1800, 2000, 2500, 3000];
@@ -1828,7 +1834,7 @@ const eventWords = {
   capture_confirmed: 'Charged', preparation_updated: 'Drink marked', round_served: 'Handed off', round_unserved: 'Hand-off undone',
   receipt_acknowledged: 'Guest confirmed', refund_requested: 'Refund started', refund_confirmed: 'Refunded', ownership_transferred: 'Transferred',
   held: 'Held', service_resumed: 'Resumed', pos_synced: 'Sent to the POS', pos_blocked: 'POS waiting',
-  'guest.dispute_opened': 'Guest raised a problem', 'guest.dispute_closed': 'Problem closed', round_remake_requested: 'Remake asked',
+  'guest.dispute_opened': 'Guest raised a problem', 'guest.comp_used': 'Comp used', 'guest.dispute_closed': 'Problem closed', round_remake_requested: 'Remake asked',
   round_remade: 'Remade', 'guest.note_added': 'Note added',
 };
 function eventLine(event) {
@@ -2080,13 +2086,15 @@ function guestsPanel() {
 
 function guestPage(guest) {
   const off = prohibited();
-  const head = `<div class="button-row">${option(guest.vip ? 'Remove VIP' : 'Mark VIP', 'vip', `${guest.customerId}|${guest.vip ? 0 : 1}`, { className: 'btn btn-small', disabled: off })}${option(guest.blocked ? 'Unblock' : 'Block at this bar', 'guest-block', guest.customerId, { className: `btn btn-small${guest.blocked ? '' : ' btn-danger'}`, disabled: off })}${option('Add a note', 'guest-note', '', { className: 'btn btn-small', disabled: off })}${option('Close', 'guest-close', '', { className: 'btn btn-small' })}</div>`;
+  const head = `<div class="button-row">${option(guest.vip ? 'Remove VIP' : 'Mark VIP', 'vip', `${guest.customerId}|${guest.vip ? 0 : 1}`, { className: 'btn btn-small', disabled: off })}${option(guest.blocked ? 'Unblock' : 'Block at this bar', 'guest-block', guest.customerId, { className: `btn btn-small${guest.blocked ? '' : ' btn-danger'}`, disabled: off })}${option('Add a note', 'guest-note', '', { className: 'btn btn-small', disabled: off })}${guest.comp || guest.compHeld ? '' : option('Give a comp', 'comp-give', '', { className: 'btn btn-small', disabled: off })}${option('Close', 'guest-close', '', { className: 'btn btn-small' })}</div>`;
+  const comp = guest.comp ? `<div class="list-row comp-row"><div><strong>Comp waiting: ${money(guest.comp.amount)}</strong><p>${escape(guest.comp.reason)} · until ${escape(timestamp(guest.comp.expiresAt))}</p><p class="fine-print">Comes off their next round here.</p></div>${option('Take back', 'comp-revoke', '', { className: 'btn btn-small', disabled: off })}</div>`
+    : guest.compHeld ? '<p class="fine-print">Their comp is on a round that hasn’t been charged yet. If that round doesn’t charge, the comp comes back.</p>' : '';
   const blocked = guest.blocked ? `<div class="notice warning"><p><strong>Blocked at this bar</strong> by ${escape(staffName(guest.blocked.by) ?? 'a manager')}, ${escape(timestamp(guest.blocked.at))}: ${escape(guest.blocked.reason)}</p></div>` : '';
   const disputes = guest.disputes.map(entry => `<div class="list-row"><div><strong>#${escape(entry.number)} · ${escape(disputeKinds[entry.kind] ?? entry.kind)}</strong>${entry.note ? `<p>“${escape(entry.note)}”</p>` : ''}<p class="fine-print">${entry.state === 'open'
     ? `Raised ${escape(timestamp(entry.openedAt))}, ${escape(ageWords(entry.openedAt - entry.roundAt))} after the round`
     : `Closed ${escape(timestamp(entry.closedAt))} by ${escape(staffName(entry.closedBy) ?? 'a manager')}: ${escape(outcomeLabels[entry.outcome])}${entry.outcomeNote ? `. ${escape(entry.outcomeNote)}` : ''}`}</p></div>${entry.state === 'open' ? option('Close problem', 'dispute-close', entry.id, { className: 'btn btn-small btn-primary', disabled: off }) : ''}</div>`).join('');
   const notes = guest.notes.map(note => `<li><span class="timeline-time">${escape(timestamp(note.at))}</span><span>${escape(note.body)}</span><span class="timeline-who">${escape(staffName(note.by) ?? 'Manager')}</span></li>`).join('');
-  return `<section class="panel guest-page" id="guest-page">${panelHeading(guest.name, `${guest.vip ? chip('VIP', 'vip') : ''}${guest.blocked ? chip('Blocked', 'warning') : ''}`)}<div class="panel-body stack">${head}${blocked}
+  return `<section class="panel guest-page" id="guest-page">${panelHeading(guest.name, `${guest.vip ? chip('VIP', 'vip') : ''}${guest.blocked ? chip('Blocked', 'warning') : ''}`)}<div class="panel-body stack">${head}${blocked}${comp}
     ${disputes ? `<h3>Problems raised</h3>${disputes}` : ''}${notes ? `<h3>Notes</h3><ol class="timeline">${notes}</ol>` : ''}
     <h3>Rounds at this bar</h3>${guest.rounds.map(guestRound).join('') || '<p class="fine-print">No rounds here yet.</p>'}</div></section>`;
 }
@@ -2144,7 +2152,19 @@ function guestRefund(kind, value) {
   const line = kind === 'line' ? order.items.find(item => item.id === lineId) : null;
   const tax = cents => Number.isSafeInteger(order.money.taxBps) ? Math.floor((cents * order.money.taxBps + 5000) / 10000) : 0;
   const max = order.money.total - (order.payment.refunded ?? 0);
-  const amount = kind === 'tip' ? order.money.tip : line ? line.unitPrice + tax(line.unitPrice) : max;
+  // A comped round: each drink carries its share of the comp (largest remainder), as the server works it out.
+  const comp = order.money.comp ?? 0;
+  const prices = order.items.map(item => item.unitPrice);
+  const subtotal = prices.reduce((sum, price) => sum + price, 0);
+  const shares = prices.map(price => comp && subtotal ? Math.floor(comp * price / subtotal) : 0);
+  let left = comp && subtotal ? comp - shares.reduce((sum, share) => sum + share, 0) : 0;
+  for (const [, index] of prices.map((price, index) => [(comp * price) % (subtotal || 1), index]).sort((a, b) => b[0] - a[0] || a[1] - b[1])) {
+    if (!left) break;
+    shares[index] += 1;
+    left -= 1;
+  }
+  const net = line ? line.unitPrice - shares[order.items.indexOf(line)] : 0;
+  const amount = kind === 'tip' ? order.money.tip : line ? net + tax(net) : max;
   const what = kind === 'tip' ? `the ${money(amount)} tip` : line ? `${line.name}: ${money(amount)} with its tax` : `up to ${money(max)}`;
   const amountField = kind === 'amount' ? `<label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" required autocomplete="off">` : '';
   openDialog('Refund', `<form class="stack"><p><strong>${escape(order.customerName)}, #${escape(order.number)} ${escape(say(order.word))}</strong></p><p>Refund ${escape(what)} to the guest’s card.</p>${amountField}<label for="refund-reason">Reason${kind === 'amount' ? '' : ' (optional)'}</label><input type="text" id="refund-reason" name="reason" maxlength="200" autocomplete="off"${kind === 'amount' ? ' required' : ''}><button class="btn btn-danger">Refund</button></form>`, fields => {
@@ -2184,6 +2204,23 @@ function guestBlock() {
     dialog.close();
     return perform(async () => { state.guest = await request('/guests/block', { method: 'POST', body: { customerId: guest.customerId, blocked: true, reason } }); }, `${guest.name} is blocked at this bar.`);
   });
+}
+
+function compGive() {
+  const guest = state.guest;
+  if (!guest) return;
+  openDialog('Give a comp', `<form class="stack"><p>${escape(guest.name)}’s next round here costs this much less. It never takes a round under $1.00, and is used up by that round.</p><label for="comp-amount">Amount in USD (up to $100)</label><input type="text" id="comp-amount" name="amount" inputmode="decimal" required autocomplete="off"><label for="comp-reason">Reason</label><input type="text" id="comp-reason" name="reason" maxlength="200" required autocomplete="off"><label for="comp-days">Good for (days)</label><input type="number" id="comp-days" name="days" min="1" max="90" value="30" required><button class="btn btn-primary">Give comp</button></form>`, fields => {
+    const amount = asCents(fields.get('amount'));
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 10000) {
+      const input = $('#comp-amount');
+      input.setCustomValidity('Enter $0.01 to $100.00.');
+      input.reportValidity();
+      return;
+    }
+    dialog.close();
+    return perform(async () => { state.guest = await request('/guests/comp', { method: 'POST', body: { customerId: guest.customerId, amount, reason: String(fields.get('reason') ?? '').trim(), days: Number(fields.get('days')) } }); }, `Comp of ${money(amount)} given. It comes off their next round.`);
+  });
+  $('#comp-amount')?.addEventListener('input', event => event.target.setCustomValidity(''));
 }
 
 function remakeAsk(orderId) {
@@ -4404,6 +4441,8 @@ const actionHandlers = {
   'guest-close': () => { state.guest = null; render(); },
   'guest-note': id => guestNote(id || null),
   'guest-block': () => guestBlock(),
+  'comp-give': () => compGive(),
+  'comp-revoke': () => state.guest && perform(async () => { state.guest = await request('/guests/comp/revoke', { method: 'POST', body: { customerId: state.guest.customerId } }); }, 'Comp taken back.'),
   remake: id => remakeAsk(id),
   'dispute-close': id => disputeClose(id),
   'dispute-open': id => disputeOpen(id),

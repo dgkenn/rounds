@@ -80,6 +80,9 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
     if (method === 'POST' && path === '/api/guests/record') { const input = body; return { data: service.guestRecord(actor, input?.customerId) }; }
     if (method === 'POST' && path === '/api/guests/note') return { data: service.addGuestNote(actor, body) };
     if (method === 'POST' && path === '/api/guests/block') return { data: service.blockGuest(actor, body) };
+    if (method === 'POST' && path === '/api/guests/comp') return { data: service.grantComp(actor, body) };
+    if (method === 'POST' && path === '/api/guests/comp/revoke') return { data: service.revokeComp(actor, body) };
+    if (method === 'GET' && path === '/api/comp') return { data: service.myComp(actor) };
     if (method === 'GET' && path === '/api/remakes') return { data: service.listRemakes(actor) };
     const staffRecord = /^\/api\/(remakes|disputes)\/([a-zA-Z0-9_-]{1,100})\/(done|close)$/.exec(path);
     if (method === 'POST' && staffRecord && staffRecord[1] === 'remakes' && staffRecord[3] === 'done') { body; return { data: service.finishRemake(actor, staffRecord[2]) }; }

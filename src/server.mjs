@@ -789,6 +789,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/guests/record') { const input = await bodyOf(req); return json(200, { data: svc.guestRecord(actor, input?.customerId) }); }
         if (req.method === 'POST' && path === '/api/guests/note') return json(200, { data: svc.addGuestNote(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/guests/block') return json(200, { data: svc.blockGuest(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/guests/comp') return json(200, { data: svc.grantComp(actor, await bodyOf(req)) });
+        if (req.method === 'POST' && path === '/api/guests/comp/revoke') return json(200, { data: svc.revokeComp(actor, await bodyOf(req)) });
+        if (req.method === 'GET' && path === '/api/comp') return json(200, { data: svc.myComp(actor) });
         if (req.method === 'GET' && path === '/api/remakes') return json(200, { data: svc.listRemakes(actor) });
         const staffRecord = /^\/api\/(remakes|disputes)\/([a-zA-Z0-9_-]{1,100})\/(done|close)$/.exec(path);
         if (req.method === 'POST' && staffRecord && staffRecord[1] === 'remakes' && staffRecord[3] === 'done') { await bodyOf(req); return json(200, { data: svc.finishRemake(actor, staffRecord[2]) }); }

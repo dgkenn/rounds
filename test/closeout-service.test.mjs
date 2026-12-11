@@ -513,3 +513,21 @@ test('a hand-off in an issued close-out cannot be undone (undo is for the 2 minu
   service.issueCloseout(manager, order.businessDate);
   await assert.rejects(service.unserve(bartender, order.id, { version: order.version }), code('in_closeout'));
 });
+
+test('comps wait for a verified Toast discount: no comps at a close-out bar, and no switching to it with comps out', async (t) => {
+  const { service } = setup(t);
+  const { id } = await service.importMenu(manager);
+  service.publishMenuImport(manager, id);
+  const itemId = service.menuSource(manager).items.find((entry) => entry.name === 'Negroni').itemId;
+  service.setItemEnabled(manager, { itemId, enabled: true });
+  const placed = await service.checkout(customer, { items: [{ itemId, quantity: 1 }], tipBps: 0, customerName: 'Jamie Test', idempotencyKey: randomUUID() });
+  await service.cancel(customer, placed.id, { version: placed.version });
+  service.grantComp(manager, { customerId: customer.id, amount: 300, reason: 'Sorry' });
+  assert.throws(() => service.updateConfig(manager, { posRoute: 'toast_closeout' }), code('comps_open'));
+  service.revokeComp(manager, { customerId: customer.id });
+  service.updateConfig(manager, { posRoute: 'toast_closeout' });
+  assert.throws(() => service.grantComp(manager, { customerId: customer.id, amount: 300, reason: 'Sorry' }), code('comp_unavailable'));
+  assert.equal(service.myComp(customer), null);
+  const next = await service.checkout(customer, { items: [{ itemId, quantity: 1 }], tipBps: 0, customerName: 'Jamie Test', idempotencyKey: randomUUID() });
+  assert.equal(next.money.comp, undefined);
+});

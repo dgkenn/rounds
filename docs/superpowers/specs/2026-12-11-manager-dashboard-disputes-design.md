@@ -5,7 +5,7 @@ shows them exactly what they care about in the bar … also needs extensive perm
 can resolve disputes with people."
 
 Bartender History, undo and staff permissions are in `2026-12-11-bartender-app-strategy.md` §8–§9. This plan covers the
-manager's side and builds on it. **Status (2026-12-11):** phases 1–3 are built (see `docs/PROJECT_STATUS.md`). Comps and Lead grants (phase 4) come next.
+manager's side and builds on it. **Status (2026-12-11):** phases 1–3 and comps are built (see `docs/PROJECT_STATUS.md`). Lead grants (phase 4) come next.
 
 ## 1. The opening page: "Tonight"
 

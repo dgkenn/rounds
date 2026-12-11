@@ -2,6 +2,31 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Comps: a manager's credit for a guest's next round (2026-12-11, plan item, owner decision)
+
+The owner put comps in the manager's part. Built as designed in the spec §5.
+
+- **Give and take back.** On a guest's page: **Give a comp** ($0.01–$100, a reason, 1–90 days, 30 by default). One open comp per guest per bar. **Comp waiting** shows it, with **Take back**. Manager only; every grant, use and revoke is a journal event.
+- **Using it.** The guest's next checkout at that bar takes it off the drinks. The guest sees "Comp from the bar −$X" in checkout and on the receipt. Tax is on what they pay (`subtotal − comp`); the tip is on the full price; the total never goes under $1.00 (the comp shrinks to fit). `money.comp` is stored with the round's money, and the database's balance check includes it.
+- **Ledger.** Merchant sales are booked net of the comp, so the books still balance to the cent.
+- **Freed if the round never charges** (hold failed or expired, voided, capture failed). Held, not open, while the payment is still settling, including an unknown capture, so a second comp can't be given on top.
+- **Refunding a drink on a comped round** gives back what the guest paid for that drink: its price less its share of the comp (largest remainder, so the shares add up exactly) plus tax on that. The manager's dialog shows the same amount.
+- **Not at a Toast close-out bar yet** (`comp_unavailable`), and a bar can't switch to Toast close-out while comps are open (`comps_open`): the Toast sheet has no comp line.
+
+Routes: `POST /api/guests/comp`, `POST /api/guests/comp/revoke` (manager), `GET /api/comp` (the guest's own). All are in the tenant-isolation route list.
+
+Tests: `test/comps.test.mjs` (8, one a fast-check property over prices, tax, tips, fees and comps: the comp never above what's available or the subtotal, the total never under $1.00 when comped, and the comp the largest that keeps that rule), a Toast-bar test in `test/closeout-service.test.mjs`, and a browser test in `test/browser/guest-disputes.spec.mjs` (give, see it at checkout, pay exactly that, refund the comped drink).
+
+Independent review found two bugs, both fixed with a failing test first:
+1. A drink refund on a comped round refunded the full drink price plus tax, ignoring the comp, so the guest could get back more than they paid for it. Now each drink's comp share comes off.
+2. A comp on a round whose capture was requested or unknown counted as neither open nor held, so a manager could give a second comp. Now any round not yet captured or never charged holds it.
+
+The full suite also caught a startup race I added: the balance trigger was dropped and recreated outside a transaction, so two processes opening the same database at once could fail with "trigger already exists" (`test/domain.test.mjs`, the three-worker race, failed 2 of 6 parallel runs). It is now replaced inside the same `BEGIN IMMEDIATE` transaction as the other triggers; 18 of 18 parallel runs pass.
+
+Mutation checks (each broke a test, then restored): ledger not netting the comp; comp not freed on a failed round; $1.00 minimum removed; held-comp guard removed; tax on the full subtotal; held comp ignoring `capture_` states; drink refund ignoring its comp share.
+
+**Not verified:** comps with real Square (the sandbox contract run wasn't repeated); comps at a Toast close-out bar (refused by design until the Toast sheet carries them).
+
 ## Manager "Tonight" page, guest tools and guest disputes (2026-12-11, plan item, owner decisions)
 
 Built from `docs/superpowers/specs/2026-12-11-manager-dashboard-disputes-design.md` §1–2, phases 1–3, and the owner's
@@ -88,7 +113,6 @@ Noted, not changed: a bartender's `per_order` refund limit caps each refund, not
 - `test/browser/menu-about.spec.mjs`.
 
 **Not built yet**
-- **Comps** (a one-time credit for the next round) are a separate change, designed in the spec §5. They alter the checkout total, the ledger and the Toast sheet.
 - Lead grants for guest tools (spec §2 permissions). Guest tools are manager-only for now.
 - Search by card last 4: the simulator and our records don't keep it.
 - Notes stay when a guest deletes their account. Orders keep the guest's name as a financial record already.
@@ -1158,8 +1182,8 @@ Bug found and fixed while testing: on Staff & bar QR, the staff list arrived aft
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 443 tests: 442 pass, 1 skipped, 0 fail |
-| `npm run test:browser` | 103 tests: 103 pass in a single run |
+| `npm test` | 452 tests: 451 pass, 1 skipped, 0 fail |
+| `npm run test:browser` | 104 tests: 104 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 

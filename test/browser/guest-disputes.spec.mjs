@@ -114,3 +114,71 @@ test('a blocked guest is told to order at the counter', async ({ page }) => {
   await page.getByRole('region', { name: 'Checkout' }).getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByText('This bar has paused ordering from your account. Please order at the counter.')).toBeVisible();
 });
+
+test('a manager gives a comp; the guest sees it come off their next round and pays exactly that', async ({ browser }) => {
+  const errors = [];
+  const phone = async () => {
+    const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(address);
+    return page;
+  };
+  const guest = await phone();
+  const placeRound = async () => {
+    await guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+    await guest.locator('.mobile-bag .btn').click();
+    const checkout = guest.getByRole('region', { name: 'Checkout' });
+    if (await checkout.getByLabel('First name', { exact: true }).inputValue() === '') {
+      await checkout.getByLabel('First name', { exact: true }).fill('Sam');
+      await checkout.getByLabel('Last name', { exact: true }).fill('Okafor');
+    }
+    return checkout;
+  };
+  await (await placeRound()).getByRole('button', { name: /^Place demo order · / }).click();
+  await expect(guest.locator('.pickup-hero')).toBeVisible();
+
+  const desk = await phone();
+  await desk.getByRole('button', { name: 'Manager', exact: true }).click();
+  await desk.getByRole('button', { name: 'Orders & guests', exact: true }).click();
+  await desk.getByLabel('Find a guest').fill('Okafor');
+  await desk.getByRole('button', { name: 'Search', exact: true }).click();
+  await desk.locator('.guest-results .history-button').first().click();
+  await desk.getByRole('button', { name: 'Give a comp', exact: true }).click();
+  const dialog = desk.getByRole('dialog');
+  await dialog.getByLabel('Amount in USD (up to $100)').fill('5');
+  await dialog.getByLabel('Reason').fill('Slow service');
+  await dialog.getByRole('button', { name: 'Give comp' }).click();
+  await expect(desk.locator('.comp-row')).toContainText('Comp waiting: $5.00');
+
+  await guest.reload();
+  await guest.getByRole('button', { name: 'Menu', exact: true }).first().click();
+  const checkout = await placeRound();
+  await expect(checkout.locator('.comp-line')).toContainText('−$5.00');
+  await checkout.getByRole('button', { name: /^Place demo order · / }).click();
+  await expect(guest.locator('.pickup-hero')).toBeVisible();
+  const orders = app.service.listOrders({ venueId, role: 'manager', id: 'manager-a' });
+  const comped = orders.find(order => order.money.comp);
+  expect(comped.money.comp).toBe(500);
+  await expect(guest.locator('.receipt .comp-line')).toContainText('−$5.00');
+  // The comp is used: the manager's page no longer shows it waiting.
+  await desk.getByRole('button', { name: 'Close', exact: true }).click();
+  await desk.getByRole('button', { name: 'Search', exact: true }).click();
+  await desk.locator('.guest-results .history-button').first().click();
+  await expect(desk.locator('.comp-row')).toHaveCount(0);
+
+  // Refunding the comped drink gives back what the guest paid for it (price less the comp, plus tax on that), and the
+  // dialog shows the same amount the server refunds.
+  const claimed = await app.service.claim(bartender, comped.id, { version: comped.version, eligible: true });
+  await desk.getByRole('button', { name: 'Close', exact: true }).click();
+  await desk.getByRole('button', { name: 'Search', exact: true }).click();
+  await desk.locator('.guest-results .history-button').first().click();
+  const page = desk.locator('#guest-page');
+  await page.locator('.guest-round summary').first().click();
+  await page.getByRole('button', { name: 'Refund THE Espresso Marini' }).click();
+  const net = claimed.items[0].unitPrice - 500;
+  const paid = net + Math.floor((net * claimed.money.taxBps + 5000) / 10000);
+  await expect(desk.getByRole('dialog')).toContainText(`$${(paid / 100).toFixed(2)} with its tax`);
+  await desk.getByRole('dialog').getByRole('button', { name: 'Refund' }).click();
+  await expect.poll(() => app.service.getOrder(manager, comped.id).payment.refunded).toBe(paid);
+  expect(errors).toEqual([]);
+});
