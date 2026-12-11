@@ -1,7 +1,7 @@
 {
   "url": "local",
-  "at": "2026-12-11T22:44:59.744Z",
-  "commit": "43c3424cb2eb9a083ef466f853473ee85cacfb87",
+  "at": "2026-12-11T23:14:00.249Z",
+  "commit": "9cf82301d32099e09f68bb312a98a7e5c92d6ac3",
   "results": [
     {
       "target": "webkit-iphone",
@@ -76,6 +76,35 @@
         "reducedMotion": false,
         "pacifico": true,
         "litShare": 0.728
+      }
+    },
+    {
+      "target": "webkit-iphone-app-launch",
+      "engine": "webkit",
+      "version": "27.2",
+      "problems": [],
+      "notes": [],
+      "screenshots": [
+        "webkit-iphone-app-launch-250ms.png",
+        "webkit-iphone-app-launch-600ms.png",
+        "webkit-iphone-app-launch-1000ms.png",
+        "webkit-iphone-app-launch-1400ms.png",
+        "webkit-iphone-app-launch-1900ms.png",
+        "webkit-iphone-app-launch-2500ms.png",
+        "webkit-iphone-app-launch-3200ms.png",
+        "webkit-iphone-app-launch-4000ms.png"
+      ],
+      "reports": [],
+      "launch": {
+        "splashHidden": [
+          {
+            "call": "SplashScreen.hide",
+            "at": 175,
+            "font": true
+          }
+        ],
+        "litBy": 250,
+        "overlayLeft": 0
       }
     }
   ]
