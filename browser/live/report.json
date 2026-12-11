@@ -1,0 +1,89 @@
+{
+  "url": "https://roundsdrinks.onrender.com",
+  "at": "2026-12-11T17:14:13.176Z",
+  "commit": "52401aeb0bb7a6613141802f707486fff111e88f",
+  "results": [
+    {
+      "target": "webkit-iphone",
+      "engine": "webkit",
+      "version": "27.2",
+      "problems": [],
+      "notes": [],
+      "screenshots": [
+        "webkit-iphone-logo-400ms.png",
+        "webkit-iphone-logo-1600ms.png",
+        "webkit-iphone-logo-4500ms.png",
+        "webkit-iphone-home.png"
+      ],
+      "reports": [],
+      "logo": {
+        "beerFill": 1,
+        "animations": [
+          "logo-trace:finished",
+          "logo-drop:finished",
+          "logo-strike:finished",
+          "logo-write:finished"
+        ],
+        "ringFilter": "url(\"#neon-ring\")",
+        "reducedMotion": false,
+        "pacifico": true,
+        "litShare": 0.799
+      }
+    },
+    {
+      "target": "webkit-desktop",
+      "engine": "webkit",
+      "version": "27.2",
+      "problems": [],
+      "notes": [],
+      "screenshots": [
+        "webkit-desktop-logo-400ms.png",
+        "webkit-desktop-logo-1600ms.png",
+        "webkit-desktop-logo-4500ms.png",
+        "webkit-desktop-home.png"
+      ],
+      "reports": [],
+      "logo": {
+        "beerFill": 1,
+        "animations": [
+          "logo-trace:finished",
+          "logo-drop:finished",
+          "logo-strike:finished",
+          "logo-write:finished"
+        ],
+        "ringFilter": "url(\"#neon-ring\")",
+        "reducedMotion": false,
+        "pacifico": true,
+        "litShare": 0.812
+      }
+    },
+    {
+      "target": "chromium-phone",
+      "engine": "chromium",
+      "version": "159.0.8154.6",
+      "problems": [],
+      "notes": [],
+      "screenshots": [
+        "chromium-phone-logo-400ms.png",
+        "chromium-phone-logo-1600ms.png",
+        "chromium-phone-logo-4500ms.png",
+        "chromium-phone-home.png"
+      ],
+      "reports": [],
+      "logo": {
+        "beerFill": 1,
+        "animations": [
+          "logo-trace:finished",
+          "logo-drop:finished",
+          "logo-strike:finished",
+          "logo-write:finished",
+          "letter-buzz:running"
+        ],
+        "ringFilter": "url(\"#neon-ring\")",
+        "reducedMotion": false,
+        "pacifico": true,
+        "litShare": 0.769
+      }
+    }
+  ]
+}
