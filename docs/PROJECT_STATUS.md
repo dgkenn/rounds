@@ -1335,8 +1335,8 @@ Bug found and fixed while testing: on Staff & bar QR, the staff list arrived aft
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 464 tests: 463 pass, 1 skipped, 0 fail |
-| `npm run test:browser` | 110 tests: 110 pass in a single run (before the review fixes, which are server-only; the 18 account, sign-in and passkey specs re-run after them: 18 pass) |
+| `npm test` | 465 tests: 464 pass, 1 skipped, 0 fail |
+| `npm run test:browser` | 114 tests: 114 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 
