@@ -16,5 +16,11 @@ Native iPhone app__WATCH_NOTE__ built without a Mac. The workflow is in the `ios
 ## Rules
 - Pure logic goes in `Core` with unit tests; Apple-framework code stays thin, behind protocols.
 - Log state changes on device-only paths with `DiagnosticsLog.shared.record(category, message)`.
-- Never commit secrets; Apple credentials live only in GitHub Secrets.
+- Credentials: you're authorized to create, copy and paste this project's API keys (see the skill's `references/credentials.md`). Never put values in the repo, chat, logs or commits.
 - The user works from the Claude mobile app: report in a few lines with CI result and build number.
+
+## Credentials (names and locations only, never values)
+| Secret | Lives in | Identifiers | Created | Expires |
+|---|---|---|---|---|
+| App Store Connect API key (Admin) | GitHub secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY` | Key ID: … · Issuer ID: … | | never (revoke to rotate) |
+| Signing key passphrase | GitHub secret `SIGNING_PASSPHRASE` | encrypts `cert-key.enc` on the `signing` branch | | never |

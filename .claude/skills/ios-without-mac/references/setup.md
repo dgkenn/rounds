@@ -1,6 +1,6 @@
 # One-time setup
 
-Order matters: each step unblocks the next. Steps marked **(user)** need the person on their phone or in a browser. Give them only the step they're on, tap by tap, and check the result before moving on. Steps marked **(Claude)** you do yourself in the session.
+Order matters: each step unblocks the next. Steps marked **(Claude)** you do yourself, in the session or in Claude in Chrome (see `references/credentials.md`). Steps marked **(user)** need the person: give them only the step they're on, tap by tap, and check the result before moving on.
 
 Contents: 1 Prerequisites · 2 Repo and Claude GitHub access · 3 Cloud environment · 4 Bootstrap · 5 App Store Connect API key · 6 GitHub secrets · 7 Provision · 8 App record · 9 First TestFlight build · 10 Optional extras
 
@@ -42,25 +42,20 @@ The first macOS run takes longer (Homebrew and package resolution). If the build
 
 If the push is rejected for `.github/workflows/*` ("without workflow(s) scope"), see the error catalog's Session and GitHub section.
 
-## 5. App Store Connect API key (user)
-Phone browser, desktop site if needed: appstoreconnect.apple.com
-1. **Users and Access → Integrations → App Store Connect API**. The first time, the Account Holder taps **Request Access** and accepts.
-2. **Team Keys → +**. Name: `github-ci`. Access: **Admin**, because CI creates certificates and profiles; lower roles fail with permission errors.
-3. Note the **Issuer ID** (above the table) and the **Key ID**.
-4. **Download API Key** gives `AuthKey_<KEYID>.p8`. Apple allows only one download, so keep it in a password manager or Files.
-   To copy its text on an iPhone: in Files, long-press → Rename to `.txt` → open → Select All → Copy.
+## 5. App Store Connect API key (Claude in Chrome; user signs in)
+Follow the App Store Connect playbook in `references/credentials.md`. You drive Chrome. The user signs in to Apple with 2FA and does the Account Holder's one-time **Request Access** if the page shows it. The key must have the **Admin** role, because CI creates certificates and profiles and lower roles fail with permission errors. Apple allows the `.p8` to be downloaded only once.
 
-## 6. GitHub secrets (user)
-github.com (browser) → repo → **Settings → Secrets and variables → Actions → New repository secret**:
+## 6. GitHub secrets (Claude)
+Put these four in place, using the `gh secret set` pipes from a local session or the repo's **Settings → Secrets and variables → Actions** page in Chrome (credentials.md has both):
 
 | Name | Value |
 |---|---|
 | `ASC_KEY_ID` | Key ID from step 5 |
 | `ASC_ISSUER_ID` | Issuer ID from step 5 |
 | `ASC_PRIVATE_KEY` | full text of the `.p8`, including the `-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----` lines |
-| `SIGNING_PASSPHRASE` | any long random string (≥ 12 characters; let the phone's password manager generate one and save it). It encrypts the certificate key. If it's lost, delete the `signing` branch, revoke the distribution certificate and run provision again. |
+| `SIGNING_PASSPHRASE` | a generated random string (≥ 12 characters, e.g. `openssl rand -base64 32`). It encrypts the certificate key. If it's ever lost: delete the `signing` branch, revoke the CI's Apple Distribution certificate and run provision again. |
 
-Tell the user never to paste these into chat. If they already did, they should revoke the key in App Store Connect and make a new one.
+Verify by name (`gh api repos/{owner}/{repo}/actions/secrets --jq '.secrets[].name'`), and record the identifiers and where each secret lives in `CLAUDE.md`. Never write values there.
 
 ## 7. Provision Apple resources (Claude)
 ```bash
@@ -68,7 +63,7 @@ tools/ci.sh asc provision && tools/ci.sh wait && tools/ci.sh report asc/provisio
 ```
 This registers the bundle IDs (app, plus `.watchkitapp`), enables HealthKit on both, and stores an encrypted RSA key on the `signing` branch for the Apple Distribution certificate. It's idempotent, so re-run it after adding a capability to `CAPABILITIES` in `.github/workflows/asc.yml` (names like `HealthKit`, `App Groups`, `Push Notifications`; see the codemagic `--capability` list).
 
-## 8. App Store Connect app record (user)
+## 8. App Store Connect app record (Claude in Chrome; user confirms the public name)
 appstoreconnect.apple.com → **Apps → + → New App** → Platform iOS, Name (must be unique on the App Store; can differ from the display name), Primary language, **Bundle ID** (pick the one provision registered), SKU (anything, e.g. the bundle ID). The API can't create this record; it has to be done in the browser.
 
 ## 9. First TestFlight build (Claude, then user)
@@ -78,7 +73,7 @@ tools/ci.sh wait 1700          # run in the background; 10–20 min
 tools/ci.sh report testflight  # check "IPA inspection": entitlements include HealthKit, Watch/ folder present
 tools/ci.sh asc status         # after 5–30 min: processing VALID
 ```
-Then the user, once: App Store Connect → the app → **TestFlight → Internal Testing → +** (new group) → add themselves (their Apple ID email; they must be a user on the team, which the Account Holder is) → enable **automatic distribution**. On the iPhone: open the TestFlight invite or app → **Install**.
+Then, once (Claude in Chrome, or the user): App Store Connect → the app → **TestFlight → Internal Testing → +** (new group) → add the user (their Apple ID email; they must be a user on the team, which the Account Holder is) → enable **automatic distribution**. Then the user, on the iPhone: open the TestFlight invite or app → **Install**.
 Watch app: it installs automatically if the Watch app → General → **Automatic App Install** is on. Otherwise: Watch app on the iPhone → scroll to **Available Apps** → Install.
 
 TestFlight builds expire after 90 days. Internal testers don't need Beta App Review; external testers do.

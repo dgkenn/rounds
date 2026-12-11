@@ -1,6 +1,6 @@
 ---
 name: ios-without-mac
-description: Build, test, ship and debug native iPhone and Apple Watch apps (SwiftUI, HealthKit, Bluetooth, GPS, watchOS) with no Mac, driving everything from the Claude mobile app through Claude Code cloud sessions (or Remote Control to a Windows PC). macOS builds run on GitHub Actions, installs go through TestFlight, and build reports, screenshots and TestFlight crash logs come back through the repo. Use this skill whenever the user wants to start, build, fix, test, release or debug an iOS or watchOS app from Windows, from their phone, or without Xcode — including Swift or xcodebuild errors in CI, code signing, provisioning or TestFlight upload failures, HealthKit, CoreBluetooth or watch behavior on a real device, or setting up a new iOS repo — even if they don't name this skill or mention "no Mac".
+description: Build, test, ship and debug native iPhone and Apple Watch apps (SwiftUI, HealthKit, Bluetooth, GPS, watchOS) with no Mac, driving everything from the Claude mobile app through Claude Code cloud sessions (or Remote Control to a Windows PC). macOS builds run on GitHub Actions, installs go through TestFlight, and build reports, screenshots and TestFlight crash logs come back through the repo. Use this skill whenever the user wants to start, build, fix, test, release or debug an iOS or watchOS app from Windows, from their phone, or without Xcode — including Swift or xcodebuild errors in CI, code signing, provisioning or TestFlight upload failures, HealthKit, CoreBluetooth or watch behavior on a real device, setting up a new iOS repo, or acquiring and pasting API keys and secrets for it — even if they don't name this skill or mention "no Mac".
 ---
 
 # iOS and watchOS apps from the Claude app (no Mac)
@@ -25,7 +25,7 @@ Why it is shaped this way:
 - A cloud session is Linux. It can't run Xcode, so every Apple compile happens in CI and every on-device test happens through TestFlight.
 - A cloud session's network is limited by default. Git and `api.github.com` always work through the GitHub proxy, but Actions log downloads and artifacts redirect to blob storage that is usually blocked. So CI pushes its findings to a git branch, and you read them with git.
 - `gh pr …` and `gh issue …` use GraphQL, which the proxy rejects. `tools/ci.sh` uses only REST (`gh api`) and git. For pull requests, use the session's built-in GitHub tools.
-- Apple credentials live only in GitHub Secrets. They never enter the session, the repo or the chat.
+- After setup, Apple credentials live only in GitHub Secrets, where CI uses them. The session doesn't need them day to day, and they never go in the repo.
 
 ## Step 0: orient yourself (every session)
 
@@ -41,7 +41,7 @@ Why it is shaped this way:
 - **Put logic in `Core`.** `Core/` is a plain Swift package (Foundation only, no UIKit, SwiftUI, HealthKit or CoreBluetooth) that builds and tests on Linux in seconds. Algorithms, parsers, zone math, scoring and state machines belong there. Keep Apple-framework code in the app targets thin and wrap it behind protocols so Core can be tested with fakes. This is the single biggest speed-up in a no-Mac workflow.
 - **Nothing is done until CI says so.** The user can't check your work in Xcode. Finish every change with a pushed commit, a green `tools/ci.sh wait` and a read of the report. Never tell the user something works because it "should compile".
 - **Spend macOS minutes deliberately.** They're the scarce resource (see `references/build-loop.md`). Batch related fixes into one push, use `[skip mac]` for Core-only changes, and run tests and screenshots only when they answer a question.
-- **Keep secrets out of the repo, the session and the chat.** If the user offers to paste an API key or `.p8` file into chat, steer them to GitHub Secrets instead.
+- **You handle the credential chores.** The user has authorized you to create, copy and paste API keys for their own accounts, mostly in Claude in Chrome. Follow `references/credentials.md`: values move from site to destination by file, pipe or copy and paste, are never repeated in chat, commits or logs, and are recorded by name in `CLAUDE.md`. If the user pastes a key into chat, use it, then suggest rotating it later.
 - **Write for a phone.** Report results in a few lines: what changed, CI result, build number, what to tap. Tell the user exactly what you need from them (a TestFlight install, a repro, a copied Diagnostics log) and nothing more.
 
 ## The core loop (every code change)
@@ -93,16 +93,19 @@ Then tell the user: "Build 0.1.0 (42) is uploading. TestFlight will show it in a
 
 The app template has a **Diagnostics screen**: version and build, plus `DiagnosticsLog` events persisted across launches, with Copy and Share buttons. It also includes **MetricKit crash and hang reports** from earlier runs. On a phone-only workflow this is your console: log every state transition in code you can't test in the simulator, then ask the user to copy the log into the chat.
 
-## What only the user can do
+## What you do in the browser, and what only the user can do
 
-Keep these few and spell them out tap by tap when they come up:
-- Apple web portals: create the App Store Connect API key, create the app record, manage TestFlight testers.
-- GitHub: add repository secrets, install or authorize the Claude GitHub App on the repo.
-- Claude app: change the cloud environment's network access or setup script.
-- Device actions: install from TestFlight, reproduce a bug, copy the Diagnostics log, attach screenshots to the chat.
+With Claude in Chrome (the user's Chrome on their computer, signed in), **you** do the portal work: create the App Store Connect API key, put GitHub secrets and Claude network secrets in place, create the App Store Connect app record, and set up TestFlight groups. See `references/credentials.md` and `references/setup.md`.
+
+Hand back only these, in one short message each:
+- **Sign-ins and 2FA codes.** Use a password-request card or password-manager tool if you have one; otherwise the user signs in in that tab.
+- **Account Holder actions:** Apple agreements, the first-time App Store Connect API "Request Access", and anything that costs money.
+- **Installing the Claude GitHub App** on the repo, and changing the cloud environment's network access or setup script, if you can't reach those pages.
+- **Device actions:** install from TestFlight, reproduce a bug, copy the Diagnostics log, attach screenshots to the chat.
 
 ## Reference map
 
+- `references/credentials.md`: standing authorization for API keys and secrets, how to acquire and paste them with Claude in Chrome, safe handling, per-service playbooks, and what to do if a key leaks. Read it before any credential step.
 - `references/setup.md`: one-time setup (repo bootstrap, Apple API key, GitHub secrets, provisioning, first TestFlight build, cloud environment). Read it when the repo has no `project.yml`, or before the first TestFlight upload.
 - `references/build-loop.md`: `tools/ci.sh` commands and exit codes, lanes and commit tags, macOS-minute budget, branches and pull requests from a cloud session.
 - `references/debugging.md`: debugging workflows by symptom, device-only issues, crash logs, logging checklists for Bluetooth, HealthKit, location, audio and watch.
