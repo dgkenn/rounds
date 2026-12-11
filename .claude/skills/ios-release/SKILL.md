@@ -21,12 +21,16 @@ AGENTS.md and the rounds-dev skill still apply: the app is a shell around the ho
 | Cloud Mac build | `.github/workflows/ios.yml` | `macos-26`. Job `build` always compiles for the simulator unsigned and never sees a secret; job `testflight` (main only, GitHub Environment `testflight`) archives, signs automatically and uploads when the secrets are there |
 | Store pages | `public/privacy.html`, `public/support.html` | Required by App Review; `{{SUPPORT_CONTACT}}` filled from `ROUNDS_SUPPORT_EMAIL` |
 
-Signing is Xcode automatic signing with the App Store Connect API key (`-allowProvisioningUpdates -authenticationKey*` on both archive and `-exportArchive`, export `destination upload`). There are no .p12 files, provisioning profiles or fastlane match to manage. Build number = `run_number.run_attempt`.
+Signing (since 2026-12-11) uses a stored Apple Distribution certificate. Xcode automatic signing needed a registered device, which the team does not have.
+- The certificate's private key is generated once by `ios-app/scripts/signing_key.py`, encrypted with the `SIGNING_PASSPHRASE` secret (at least 24 characters; the repo is public), and kept on the `signing` branch as `cert-key.enc`.
+- codemagic-cli-tools (`app-store-connect fetch-signing-files --create`) makes or reuses the certificate and the App Store profile through the App Store Connect API key, then `xcode-project build-ipa` and `app-store-connect publish`.
+- Build number = `run_number.run_attempt`.
 
 ## 1. Keys and secrets (hard rules)
 
 - The App Store Connect key lives only in GitHub Actions secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`. The user adds them; you never see, print, commit or upload a .p8.
 - The Sign in with Apple key (`APPLE_PRIVATE_KEY` on Render) is a different key. Never print it or the Services ID.
+- `SIGNING_PASSPHRASE` (GitHub secret, at least 24 characters) opens the encrypted distribution key on the `signing` branch. The user sets it; changing it after the branch exists makes the stored key unreadable, so then delete the branch and revoke that certificate together (ask first).
 - The APNs key (`APNS_KEY_ID`, `APNS_PRIVATE_KEY` on Render) is a third key. The user sets it on Render; never print or set it yourself.
 - In the workflow: key written with `umask 077` under `$RUNNER_TEMP/keys`, removed in an `always()` step; `npm ci --ignore-scripts` so no npm code runs beside the key; secrets reach steps through `env:`, never on a command line or in `echo`.
 - Live payments stay off. The app points at the labelled simulation unless the user changes `server.url` and the server's own gates.
@@ -66,6 +70,32 @@ Exit codes: 0 success, 1 failed, 2 still running, 3 no build for that commit (th
 - The App Store Connect lane (`asc.py`): build processing status, TestFlight crash logs and tester feedback.
 
 Adopt one of these only when it answers a real question, and keep this skill's key rules (section 1).
+
+## 3c. Errors and Diagnostics from testers' phones
+
+The app's web half reports its own errors, because without a Mac there is no Safari inspector (the general pattern is in the ios-without-mac skill's `references/debugging.md`, section 9).
+
+| Piece | Where |
+| --- | --- |
+| Catching, scrubbing, the 20-error buffer, batching (≤10 a minute, keepalive, flush on pagehide) | `public/app.js`: `reportError`, `sendErrors`, `scrubText`; hooks in `request()` and the native catches |
+| Diagnostics screen | `public/app.js` `openDiagnostics`: Account → On this phone → Diagnostics, or press and hold the version in the footer (`#app-version`) |
+| Endpoint | `POST /api/client-errors` in `src/server.mjs`, with a copy in `demo/browser-api.mjs`. Checking and scrubbing in `src/client-errors.mjs`. Tests: `test/client-errors.test.mjs`, `test/browser/client-errors.spec.mjs` |
+| Log line | `CLIENT ERROR {"world":"real\|demo\|local","role":…,"venueId":…,"install":…,"version":…,"build":…,"cache":…,"platform":…,"kind":…,"message":…,"where":…}` on stdout, which Render keeps as the service log |
+
+**Reading them.**
+- Render's log API: `GET /v1/logs?ownerId=<owner>&resource=<service id>&text=CLIENT%20ERROR&limit=100`.
+- Write a small script that reads the Render API key from where the user put it (a file or env var). The key never goes on the command line, in output or in a commit, and the script prints only the log lines.
+- Filter by `install`, `build` or the `ref` the user read out. Ignore `"world":"demo"` unless the problem is in the demo.
+
+**When a bar reports a problem, check in this order:**
+1. Ask for Account → Diagnostics → Copy (or Send to support and the reference code).
+2. Is it the build you shipped (App N (build)), and is the web cache the current `CACHE` in `public/sw.js`? An old cache: they close and reopen the app. An old build: update in TestFlight.
+3. Is the server reachable and in the expected mode (the Diagnostics "Server" line, `/api/health`)?
+4. Permissions: notifications denied or not registered (`registrationError` "no valid aps-environment" means the entitlement or profile lacks Push), camera denied.
+5. The recent errors in Diagnostics, then the same install's `CLIENT ERROR` lines on Render around that time, then the server's own errors in the same window.
+6. Reproduce locally with a browser test that fakes `window.Capacitor` (`test/browser/ios-native.spec.mjs`), fix, deploy the site. A web-side fix needs no new app build.
+
+Not covered: native crashes and TestFlight tester feedback need an App Store Connect fetch job (not built yet).
 
 ## 4. When the build fails
 

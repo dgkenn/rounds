@@ -5,6 +5,7 @@ import { RoundsService, guestConfig } from '../src/domain.mjs';
 import { demoPatron } from '../src/demo-patron.mjs';
 import { SessionStore } from '../src/sessions.mjs';
 import { businessDate } from '../src/bridge/business-date.mjs';
+import { ClientReportError, cleanReport, createReportLimiter, logLines } from '../src/client-errors.mjs';
 import { capabilityMatrix } from '../src/bridge/capabilities.mjs';
 import { ToastClient } from '../src/bridge/toast/client.mjs';
 import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
@@ -18,7 +19,8 @@ const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
 const mode = 'simulation';
 
-export function createDemoApi() {
+export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } = {}) {
+  const reportLimiter = createReportLimiter();
   const simulator = new ToastSimulator('toast-sim.sqlite');
   const toast = { mode: 'simulated', simulator, adapter: createToastAdapter(new ToastClient({ ...SIMULATED_TOAST_CREDENTIALS, fetchImpl: (url, init) => simulator.fetch(url, init) })) };
   const service = new RoundsService({ dbPath: 'rounds.sqlite', providerPath: 'provider.sqlite', toast: toast.adapter, black: null, bigTip: { minTipBps: 2500 } });
@@ -26,6 +28,18 @@ export function createDemoApi() {
 
   async function route(method, path, token, body) {
     if (method === 'GET' && path === '/api/health') return { data: { mode, productionEnabled: false, toastMode: toast.mode } };
+    // The stand-alone demo has no server: app error reports go to the browser console, tagged demo.
+    if (method === 'POST' && path === '/api/client-errors') {
+      let report;
+      try { report = cleanReport(body); } catch (error) {
+        if (error instanceof ClientReportError) throw fail(400, 'INVALID_REPORT', error.message);
+        throw error;
+      }
+      if (!reportLimiter.allow('demo', report.context.install)) throw fail(429, 'RATE_LIMITED', 'Too many reports. Please wait a moment.');
+      const working = sessions.get(token);
+      for (const line of logLines(report, { world: 'demo', who: working ? { role: working.role, venueId: working.venueId } : null })) clientErrorLog(line);
+      return { status: 202, data: { received: report.errors.length } };
+    }
     if (method === 'GET' && path === '/api/account') return { data: { username: null, required: false } };
     if (method === 'GET' && path === '/api/sign-in-options') return { data: { required: false, signUp: false, google: false, apple: false, venues: { 'small-victories': 'The Demo Bar' } } };
     // Owner sign-in is never on in the demo, as on a local server without it.
@@ -138,7 +152,7 @@ export function createDemoApi() {
     try {
       let body = {};
       // Same order as the server: an unknown session is refused before the body is read.
-      if (method === 'POST' && path !== '/api/session' && !sessions.get(token)) throw fail(401, 'SESSION_REQUIRED', 'Your local session has expired. Reopen this workspace.');
+      if (method === 'POST' && !['/api/session', '/api/client-errors'].includes(path) && !sessions.get(token)) throw fail(401, 'SESSION_REQUIRED', 'Your local session has expired. Reopen this workspace.');
       if (method === 'POST') {
         try { body = JSON.parse(rawBody ?? ''); } catch { throw fail(400, 'INVALID_JSON', 'Request contains invalid JSON.'); }
         if (!body || Array.isArray(body) || typeof body !== 'object') throw fail(400, 'INVALID_BODY', 'Request must be an object.');

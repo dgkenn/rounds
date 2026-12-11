@@ -6,8 +6,126 @@ const $ = selector => document.querySelector(selector);
 const nativeApp = Boolean(window.Capacitor?.isNativePlatform?.());
 const native = (plugin, method, options = {}) => (nativeApp && window.Capacitor?.nativePromise
   ? window.Capacitor.nativePromise(plugin, method, options) : Promise.reject(new Error('not in the app')));
-const haptic = type => { if (nativeApp) native('Haptics', 'notification', { type }).catch(() => {}); };
+const haptic = type => { if (nativeApp) native('Haptics', 'notification', { type }).catch(error => reportError('native', error, { where: 'haptics' })); };
 if (nativeApp) document.documentElement.classList.add('in-app');
+
+// Error reports (server: src/client-errors.mjs). The app keeps its last 20 errors on this device for Diagnostics and sends a
+// short, scrubbed summary to the server, which logs one "CLIENT ERROR" line each. Never names, emails, tokens, card data,
+// typed text or query strings. Batched and deduplicated, at most 10 a minute, and still sent when the page closes.
+const errorLog = { pending: [], sentAt: [], timer: null, action: '', memoryId: '' };
+const appInfo = { version: '', build: '', cache: '', platform: nativeApp ? (window.Capacitor?.getPlatform?.() === 'android' ? 'android' : 'ios') : 'web', shell: nativeApp };
+// The same rules as the server's scrub(): the server checks again, so nothing depends on this copy alone.
+function scrubText(value, max = 300) {
+  if (typeof value !== 'string') return '';
+  let text = value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ');
+  text = text.replace(/[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[a-z]{2,}/gi, '[email]');
+  text = text.replace(/([\w/\].-])[?#][^\s)"'<>]*/g, '$1');
+  text = text.replace(/\b(bearer|basic)\s+[^\s"',;]+/gi, '$1 [token]');
+  text = text.replace(/\b([\w-]*(?:token|secret|password|passwd|session|cookie|auth|key|nonce|signature)[\w-]*)(["']?\s*[:=]\s*["']?)[^\s"',;&]+/gi, '$1$2[removed]');
+  text = text.replace(/\b\d(?:[ -]?\d){12,18}\b/g, '[number]');
+  text = text.replace(/[A-Za-z0-9_+=-]{24,}/g, run => (/^[a-z]+(?:[_-][a-z]+)*$/i.test(run) ? run : '[token]'));
+  text = text.replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+// A random id for this install, so one phone's reports can be read together. It says nothing about the person.
+function installId() {
+  const make = () => (crypto.randomUUID?.() ?? `rounds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
+  try {
+    let id = localStorage.getItem('rounds:install');
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(id ?? '')) { id = make(); localStorage.setItem('rounds:install', id); }
+    return id;
+  } catch { return (errorLog.memoryId ||= make()); }
+}
+function recentErrors() {
+  try { const list = JSON.parse(localStorage.getItem('rounds:errors') ?? '[]'); return Array.isArray(list) ? list.slice(-20) : []; } catch { return []; }
+}
+// Which screen, and the last button pressed (its action name only, never what was typed or which order).
+function currentScreen() {
+  try {
+    const view = state.accountPage ? 'account' : state.role === 'customer' ? state.customerView : state.role === 'manager' ? state.managerView : (state.barView ?? 'auto');
+    return `${state.demo ? 'demo ' : ''}${state.role}/${view}${errorLog.action ? ` after ${errorLog.action}` : ''}`;
+  } catch { return 'starting'; }
+}
+const errorKey = entry => `${entry.kind}|${entry.message}|${entry.where}`;
+function reportError(kind, error, { where, status } = {}) {
+  try {
+    const named = error?.name && !['Error', 'ApiError'].includes(error.name) ? `${error.name}: ` : '';
+    const message = scrubText(typeof error === 'string' ? error : `${named}${error?.message ?? error?.code ?? String(error)}`) || 'Unknown error';
+    const entry = { kind, message, where: scrubText(where ?? currentScreen(), 80), at: new Date().toISOString(), ...(Number.isInteger(status) && { status }) };
+    const stack = typeof error?.stack === 'string' ? error.stack.split('\n').slice(0, 8).map(line => scrubText(line, 160)).filter(Boolean).join('\n').slice(0, 600) : '';
+    if (stack) entry.stack = stack;
+    const list = recentErrors();
+    const same = list.findIndex(item => errorKey(item) === errorKey(entry));
+    const previous = same >= 0 ? list.splice(same, 1)[0] : null;
+    list.push({ ...entry, count: (previous?.count ?? 0) + 1 });
+    try { localStorage.setItem('rounds:errors', JSON.stringify(list.slice(-20))); } catch { /* Kept for this send only. */ }
+    const waiting = errorLog.pending.find(item => errorKey(item) === errorKey(entry));
+    if (waiting) Object.assign(waiting, { count: waiting.count + 1, at: entry.at });
+    else if (errorLog.pending.length < 20) errorLog.pending.push({ ...entry, count: 1 });
+    clearTimeout(errorLog.timer);
+    errorLog.timer = setTimeout(sendErrors, 2000);
+  } catch { /* Reporting never breaks the app. */ }
+}
+function postReport(errors) {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  let token = null;
+  try { token = state.session?.token; } catch { /* Not started yet. */ }
+  if (token) headers['X-Rounds-Session'] = token;
+  return fetch('/api/client-errors', { method: 'POST', headers, keepalive: true, cache: 'no-store',
+    body: JSON.stringify({ install: installId(), app: appInfo, errors: errors.map(({ count, ...error }) => (count > 1 ? { ...error, count } : error)) }) })
+    .then(response => { if (!response.ok) throw new Error(`Report refused (${response.status}).`); return response; });
+}
+// Ten a minute at most; the rest wait for the next minute. A report that fails to send is dropped, never retried in a loop.
+function sendErrors() {
+  clearTimeout(errorLog.timer);
+  if (!errorLog.pending.length || !navigator.onLine) return;
+  const now = Date.now();
+  errorLog.sentAt = errorLog.sentAt.filter(time => now - time < 60_000);
+  const room = 10 - errorLog.sentAt.length;
+  if (room > 0) {
+    const batch = errorLog.pending.splice(0, room);
+    batch.forEach(() => errorLog.sentAt.push(now));
+    postReport(batch).catch(() => {});
+  }
+  if (errorLog.pending.length) errorLog.timer = setTimeout(sendErrors, 60_000 - (now - (errorLog.sentAt[0] ?? now)) + 50);
+}
+window.addEventListener('error', event => {
+  if (event.error) reportError('error', event.error);
+  else if (event.message) reportError('error', `${event.message}${event.filename ? ` (${event.filename.split('/').pop()}:${event.lineno})` : ''}`);
+});
+window.addEventListener('unhandledrejection', event => {
+  // Server answers are reported where they arrive (request()); a 4xx is an expected outcome, not a fault.
+  if (event.reason?.name === 'ApiError') return;
+  reportError('rejection', event.reason instanceof Error ? event.reason : `Unhandled rejection: ${String(event.reason ?? 'no reason')}`);
+});
+window.addEventListener('pagehide', sendErrors);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') sendErrors(); });
+window.addEventListener('online', () => { if (errorLog.pending.length) sendErrors(); });
+// The app's version and build (iPhone app) and the service-worker cache now in use. Shown in the footer and in Diagnostics.
+const shellVersion = name => name?.match(/v(\d+)$/)?.[1] ?? '';
+async function loadCacheName() {
+  try {
+    const keys = typeof caches === 'undefined' ? [] : await caches.keys();
+    appInfo.cache = keys.filter(key => /^rounds-shell-v\d+$/.test(key)).sort((a, b) => Number(shellVersion(b)) - Number(shellVersion(a)))[0] ?? '';
+  } catch { /* No cache storage here. */ }
+  const label = document.getElementById('app-version');
+  if (label) label.textContent = appVersionText();
+}
+async function loadAppInfo() {
+  // On a first visit the service worker fills its cache after the page loads.
+  navigator.serviceWorker?.ready?.then(loadCacheName).catch(() => {});
+  if (nativeApp) {
+    try {
+      const info = await native('App', 'getInfo');
+      appInfo.version = String(info?.version ?? '').slice(0, 24);
+      appInfo.build = String(info?.build ?? '').slice(0, 24);
+    } catch (error) { reportError('native', error, { where: 'app info' }); }
+  }
+  await loadCacheName();
+}
+const appVersionText = () => (nativeApp ? `App ${appInfo.version || '?'} (${appInfo.build || '?'})` : `Web${appInfo.cache ? ` v${shellVersion(appInfo.cache)}` : ''}`);
+// API paths in reports: ids and codes become :id, and the query is dropped.
+const reportPath = path => String(path).split(/[?#]/)[0].split('/').map(part => (/\d|^[A-Za-z0-9_-]{16,}$/.test(part) ? ':id' : part)).join('/');
 const roles = { customer: 'Customer', bartender: 'Bartender', manager: 'Manager' };
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const money = cents => currency.format((cents ?? 0) / 100);
@@ -91,6 +209,7 @@ const state = {
 class ApiError extends Error {
   constructor(status, error, message) {
     super(error?.message ?? message ?? 'The server response could not be confirmed.');
+    this.name = 'ApiError';
     this.status = status;
     this.code = error?.code;
   }
@@ -109,12 +228,14 @@ async function request(path, { method = 'GET', body, token = state.session?.toke
   let response;
   try {
     response = await fetch(`/api${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body), headers, cache: 'no-store', signal: AbortSignal.timeout(8000) });
-  } catch {
+  } catch (error) {
+    reportError('request', `${method} ${reportPath(path)} did not reach the server${error?.name === 'TimeoutError' ? ' (timed out)' : ''}`, { status: 0 });
     throw new ApiError(0, null, 'Connection unavailable. The request outcome could not be confirmed.');
   }
   if (copy && response.status === 304) return structuredClone(copy.data);
   if (format === 'blob' && response.ok) return response.blob();
   const payload = await response.json().catch(() => null);
+  if (response.status >= 500) reportError('request', `${method} ${reportPath(path)} answered ${response.status}${payload?.error?.code ? ` ${payload.error.code}` : ''}`, { status: response.status });
   if (!response.ok || !payload || !Object.hasOwn(payload, 'data')) throw new ApiError(response.status, payload?.error);
   if (conditional) {
     const tag = response.headers.get('ETag');
@@ -172,8 +293,9 @@ function cue(name) {
   if (!spec) return;
   lastCueAt = Date.now();
   if (nativeApp) {
-    nativeHaptic(spec.haptic).catch(() => {});
-    if (spec.again) setTimeout(() => nativeHaptic(spec.haptic).catch(() => {}), spec.again);
+    const failed = error => reportError('native', error, { where: 'haptics' });
+    nativeHaptic(spec.haptic).catch(failed);
+    if (spec.again) setTimeout(() => nativeHaptic(spec.haptic).catch(failed), spec.again);
   } else {
     try { navigator.vibrate?.(spec.vibrate); } catch { /* Vibration is optional. */ }
   }
@@ -229,11 +351,15 @@ async function enableAppPush({ ask = false } = {}) {
     if (!appPush.listening) {
       appPush.listening = true;
       window.Capacitor.addListener('PushNotifications', 'registration', registration => bindAppPush(registration?.value));
+      window.Capacitor.addListener('PushNotifications', 'registrationError', failure => reportError('native', failure?.error ?? 'Push registration failed', { where: 'push registration' }));
       window.Capacitor.addListener('PushNotifications', 'pushNotificationReceived', () => refresh({ forceRender: true }));
       window.Capacitor.addListener('PushNotifications', 'pushNotificationActionPerformed', action => openAppLink(action?.notification?.data?.url));
     }
     await native('PushNotifications', 'register');
-  } catch { /* Notifications are optional; the screen still updates on its own. */ }
+  } catch (error) {
+    // Notifications are optional; the screen still updates on its own. Server faults are reported by request().
+    if (error?.name !== 'ApiError') reportError('native', error, { where: 'push registration' });
+  }
 }
 
 async function bindAppPush(token) {
@@ -892,14 +1018,14 @@ async function signIn(form) {
 // The header pill and footer always say whether money is real: Live (real cards charged) or Sandbox (test cards only).
 function showPaymentMode() {
   const pill = document.querySelector('.mode-pill');
-  const foot = document.querySelector('.footer span:last-child');
+  const foot = document.querySelector('.footer-mode');
   if (pill) { pill.textContent = liveOn() ? 'Live' : 'Sandbox'; pill.title = payNote(); pill.classList.toggle('is-live', liveOn()); }
   if (foot) foot.textContent = liveOn() ? 'Live payments through Square: real cards are charged.' : 'Square sandbox: test cards only, no real money. Simulated POS.';
 }
 
 function demoLabels(on) {
   const pill = document.querySelector('.mode-pill');
-  const foot = document.querySelector('.footer span:last-child');
+  const foot = document.querySelector('.footer-mode');
   if (on) {
     if (pill) { pill.textContent = 'Demo'; pill.title = 'Demo mode: pretend orders, no account, no real money'; }
     if (foot) foot.textContent = 'Demo mode: pretend orders and payments. Nothing here is real.';
@@ -2277,6 +2403,115 @@ function applyAccountSettings() {
   if (Number.isSafeInteger(tip)) basketDefault.tipBps = tip;
 }
 
+// Diagnostics: what support needs when a bar says "it's not working", without a Mac or the Safari inspector. Account →
+// Diagnostics, or press and hold the version in the footer. Shows no names: role and bar only. Copy gives plain text to paste
+// into a chat; Send to support logs the same text on the server with a short reference code.
+const diagnostics = { text: '', ref: '' };
+function iosVersion() {
+  const match = navigator.userAgent.match(/OS (\d+(?:_\d+)*) like Mac OS X/);
+  return match ? match[1].replaceAll('_', '.') : '';
+}
+function whereRunning() {
+  if (nativeApp) return 'In the Rounds app';
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  return standalone ? 'Home Screen web app' : 'Browser';
+}
+async function pushStatus() {
+  if (nativeApp) {
+    try {
+      const permission = await native('PushNotifications', 'checkPermissions');
+      return `${permission?.receive ?? 'unknown'}; ${appPush.token ? `registered${appPush.boundTo ? ' to this sign-in' : ', not yet linked'}` : 'not registered'}`;
+    } catch (error) { return `unknown (${scrubText(error?.message ?? 'plugin error', 80)})`; }
+  }
+  if (typeof Notification === 'undefined') return 'not supported here';
+  let subscribed = false;
+  try { subscribed = Boolean(await (await navigator.serviceWorker?.getRegistration?.())?.pushManager?.getSubscription()); } catch { /* none */ }
+  return `${Notification.permission}; ${subscribed ? 'subscribed' : 'not subscribed'}`;
+}
+async function cameraStatus() {
+  if (!navigator.mediaDevices?.getUserMedia) return 'no camera access here';
+  try { return (await navigator.permissions.query({ name: 'camera' })).state; } catch { return 'asked when you scan'; }
+}
+async function serverStatus() {
+  const started = performance.now();
+  try {
+    const health = await request('/health', { token: null });
+    return `OK in ${Math.round(performance.now() - started)} ms; ${health.mode}${health.productionEnabled ? ', live payments' : ', no real charges'}`;
+  } catch (error) { return `not reachable (${error.status ? `status ${error.status}` : 'no connection'})`; }
+}
+async function diagnosticRows() {
+  const [push, camera, server] = await Promise.all([pushStatus(), cameraStatus(), serverStatus()]);
+  const bar = state.options?.venues?.[state.venueId] ?? state.venueId ?? 'none chosen';
+  const role = state.session ? `${roles[state.role] ?? state.role}${state.demo ? ' (demo)' : ''}` : 'not open';
+  return [
+    ['App', nativeApp ? `Rounds app ${appInfo.version || '?'} (build ${appInfo.build || '?'})` : 'Web'],
+    ['Web cache', appInfo.cache || 'none'],
+    ['Service worker', navigator.serviceWorker?.controller ? 'active' : 'not active'],
+    ['Running', whereRunning()],
+    ['iOS', iosVersion() || 'not iOS'],
+    ['Notifications', push],
+    ['Camera', camera],
+    ['Connection', navigator.onLine ? 'online' : 'offline'],
+    ['Server', server],
+    ['Workspace', role],
+    ['Bar', bar],
+    ['Screen', currentScreen()],
+    ['Install', installId().slice(0, 8)],
+  ];
+}
+const diagTime = value => { try { return new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }); } catch { return value; } };
+async function openDiagnostics() {
+  openDialog('Diagnostics', '<p class="empty loading" role="status">Checking this phone…</p>');
+  const rows = await diagnosticRows();
+  const errors = recentErrors().reverse();
+  const errorText = errors.map(entry => `${entry.at} ${entry.kind}${entry.status !== undefined ? ` ${entry.status}` : ''}: ${entry.message} [${entry.where}]${entry.count > 1 ? ` x${entry.count}` : ''}`);
+  diagnostics.text = ['Rounds diagnostics', `Taken ${new Date().toISOString()}`, ...rows.map(([label, value]) => `${label}: ${value}`), '',
+    `Recent errors (${errors.length}):`, ...(errorText.length ? errorText : ['none'])].join('\n');
+  if (!dialog.open || $('#dialog-title').textContent !== 'Diagnostics') return;
+  const list = errors.length
+    ? `<ol class="diag-errors">${errors.map(entry => `<li><span class="diag-when">${escape(diagTime(entry.at))}${entry.count > 1 ? ` · ${entry.count}×` : ''}</span><strong>${escape(human(entry.kind))}${entry.status !== undefined ? ` ${entry.status}` : ''}</strong><span>${escape(entry.message)}</span><span class="muted">${escape(entry.where)}</span></li>`).join('')}</ol>`
+    : '<p class="muted">No errors recorded on this device.</p>';
+  $('#dialog-content').innerHTML = `<div class="diagnostics stack">
+    <dl class="diag-list">${rows.map(([label, value]) => `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>
+    <h3>Recent errors</h3>${list}
+    <div class="button-row">${option('Copy', 'diag-copy', '', { className: 'btn' })}${option('Send to support', 'diag-send', '', { className: 'btn btn-primary' })}</div>
+    <p id="diag-ref" class="diag-ref" role="status">${diagnostics.ref ? `Last sent: reference <strong>${escape(diagnostics.ref)}</strong>` : ''}</p>
+    <details class="diag-plain"><summary>Plain text</summary><textarea readonly rows="8" aria-label="Diagnostics as text">${escape(diagnostics.text)}</textarea></details>
+  </div>`;
+}
+const diagnosticActions = {
+  'open-diagnostics': () => openDiagnostics(),
+  'diag-copy': async () => {
+    try { await navigator.clipboard.writeText(diagnostics.text); toast('Diagnostics copied. Paste them into your message to support.'); }
+    catch { const plain = $('.diag-plain'); if (plain) { plain.open = true; plain.querySelector('textarea')?.select(); } toast('Select the text and copy it.', 'warning'); }
+  },
+  'diag-send': async () => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const ref = Array.from(crypto.getRandomValues(new Uint8Array(6)), value => alphabet[value % alphabet.length]).join('');
+    const status = $('#diag-ref');
+    if (status) status.textContent = 'Sending…';
+    try {
+      await postReport([{ kind: 'diagnostics', ref, text: diagnostics.text, message: 'Diagnostics sent from the app', where: currentScreen(), at: new Date().toISOString() }]);
+      diagnostics.ref = ref;
+      if (status) status.innerHTML = `Sent. Reference <strong>${ref}</strong>: give this code to support.`;
+    } catch {
+      if (status) status.textContent = 'Could not send. Use Copy and paste the text into a message instead.';
+    }
+  },
+};
+const diagnosticsRow = () => `<div class="list-row"><div><strong>Diagnostics</strong><p class="muted">App version, connection, notifications, camera and recent errors, to copy or send to support.</p></div>${option('Open', 'open-diagnostics', '', { className: 'btn btn-small btn-quiet', ariaLabel: 'Open diagnostics' })}</div>`;
+// The hidden way in: press and hold the version in the footer.
+function watchVersionPress() {
+  const label = document.getElementById('app-version');
+  if (!label) return;
+  label.textContent = appVersionText();
+  let timer = null;
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  label.addEventListener('pointerdown', () => { cancel(); timer = setTimeout(() => { timer = null; openDiagnostics(); }, 700); });
+  for (const name of ['pointerup', 'pointerleave', 'pointercancel']) label.addEventListener(name, cancel);
+  label.addEventListener('contextmenu', event => event.preventDefault());
+}
+
 function accountPage() {
   const account = state.account;
   const since = account.memberSince ? new Date(account.memberSince).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : null;
@@ -2284,7 +2519,7 @@ function accountPage() {
   const staffAt = Object.entries(account.roles ?? {}).map(([venue, role]) => `${escape(state.options?.venues?.[venue] ?? venue)}, ${role === 'manager' ? 'manager' : 'bartender'}`);
   const head = `<header class="account-head"><span class="account-avatar large" aria-hidden="true">${escape(initials(account.name))}</span><div><h1>${escape(account.name)}</h1><p class="muted">${escape(account.email ?? account.username ?? '')}${since ? `. On Rounds since ${since}` : ''}</p>${staffAt.length ? `<p class="account-badges">${staffAt.map(text => `<span class="badge">${text}</span>`).join('')}</p>` : ''}</div>${option('Done', 'close-account', '', { className: 'btn btn-small' })}</header>`;
   if (account.owner) {
-    return `<section class="account-page">${head}<div class="account-card"><h2>Owner sign-in</h2><p>The owner username and password are set in the server’s settings (ROUNDS_OWNER_*), not here.</p>${option('Sign out other devices', 'sign-out-others', '', { className: 'btn' })}</div></section>`;
+    return `<section class="account-page">${head}<div class="account-card"><h2>Owner sign-in</h2><p>The owner username and password are set in the server’s settings (ROUNDS_OWNER_*), not here.</p>${option('Sign out other devices', 'sign-out-others', '', { className: 'btn' })}</div><div class="account-card stack"><h2>On this phone</h2>${diagnosticsRow()}</div></section>`;
   }
   const settings = account.settings ?? {};
   const tips = tipOptions.map(bps => `<label class="chip-choice"><input type="radio" name="defaultTipBps" value="${bps}"${settings.defaultTipBps === bps ? ' checked' : ''}><span>${bps ? `${bps / 100}%` : 'No tip'}</span></label>`).join('');
@@ -2300,7 +2535,7 @@ function accountPage() {
       <div class="field"><label for="account-bar">Your bar</label><select id="account-bar" name="homeVenue"><option value="">Ask me each time</option>${bars}</select><p class="field-hint">Opens first when you come back.</p></div>
       <button class="btn btn-primary" type="submit"${state.busy ? ' disabled' : ''}>Save settings</button>
     </form>
-    <div class="account-card stack"><h2>On this phone</h2><div class="list-row"><div><strong>Sounds</strong><p class="muted">A short tone when a code scans, a drink is ready or an order comes in. The phone still buzzes when they are off.</p></div>${option(soundsOn() ? 'On' : 'Off', 'toggle-sounds', '', { className: 'btn btn-small btn-quiet', pressed: soundsOn(), ariaLabel: `Sounds ${soundsOn() ? 'on' : 'off'}` })}</div></div>
+    <div class="account-card stack"><h2>On this phone</h2><div class="list-row"><div><strong>Sounds</strong><p class="muted">A short tone when a code scans, a drink is ready or an order comes in. The phone still buzzes when they are off.</p></div>${option(soundsOn() ? 'On' : 'Off', 'toggle-sounds', '', { className: 'btn btn-small btn-quiet', pressed: soundsOn(), ariaLabel: `Sounds ${soundsOn() ? 'on' : 'off'}` })}</div>${diagnosticsRow()}</div>
     <form id="password-form" class="account-card stack">
       <h2>Sign-in and security</h2>
       <p class="muted">Signs in with ${ways.length ? ways.join(', ') : 'Google or Apple'}.</p>
@@ -2695,7 +2930,8 @@ function nativeQrReader(fallback) {
     try {
       const found = await native('RoundsDevice', 'detectQR', { image: canvas.toDataURL('image/jpeg', 0.7).split(',')[1] });
       return typeof found?.value === 'string' && found.value ? [{ rawValue: found.value }] : [];
-    } catch {
+    } catch (error) {
+      reportError('native', error, { where: 'Vision scan' });
       useFallback = true;
       return (await fallback())(video);
     }
@@ -2801,6 +3037,7 @@ async function scanPickup() {
       }
     }, 300);
   } catch (error) {
+    reportError('native', error, { where: 'camera' });
     fallBack(error?.name === 'NotAllowedError'
       ? 'Camera access is off for Rounds. Type the guest’s code word, number or last name, or allow the camera in the browser settings.'
       : 'The camera is not available. Type the guest’s code word, number or last name.');
@@ -2833,7 +3070,11 @@ async function demoCameraScan() {
         if (raw && !closed) { dialog.close(); await applyScan(raw); }
       } catch { /* the demo pick below still runs */ } finally { busy = false; }
     }, 300);
-  } catch { video.closest('.demo-viewfinder')?.classList.add('no-camera'); }
+  } catch (error) {
+    // Most demo visitors have no camera, or say no: only an unexpected failure is reported.
+    if (!['NotAllowedError', 'NotFoundError', 'OverconstrainedError'].includes(error?.name)) reportError('native', error, { where: 'camera' });
+    video.closest('.demo-viewfinder')?.classList.add('no-camera');
+  }
   $('.demo-viewfinder')?.classList.add('scanning');
   await new Promise(resolve => setTimeout(resolve, matchMedia('(prefers-reduced-motion: reduce)').matches ? 400 : 1800));
   if (closed) return;
@@ -3302,6 +3543,7 @@ const actionHandlers = {
       try { answer = await native('RoundsApple', 'authorize', { nonce: started.nonce }); } catch (error) {
         state.busy = false;
         if (/cancel/i.test(String(error?.code ?? error?.message))) { render(); return; }
+        reportError('native', error, { where: 'Sign in with Apple' });
         throw new Error('Sign in with Apple did not finish. Try again or use email.');
       }
       await post('/auth/apple/native/finish', { state: started.state, code: answer.code, firstName: answer.givenName ?? '', lastName: answer.familyName ?? '' });
@@ -3313,6 +3555,7 @@ const actionHandlers = {
   },
   'sign-up-mode': value => { state.signUp = value === 'on'; state.signInError = ''; state.authNotice = ''; render(); $('#sign-up-name, #sign-in-username')?.focus(); },
   'auth-mode': setAuthMode,
+  ...diagnosticActions,
   'open-outbox': openOutbox,
   'resend-verification': () => accountCall('/account/resend-verification', {}, state.options?.outbox ? 'New link sent. This test server keeps it in the local outbox.' : 'New link sent. Check your email.'),
   'copy-invite': async () => {
@@ -3417,7 +3660,10 @@ const actionHandlers = {
 
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
-  if (button && !button.disabled && Object.hasOwn(actionHandlers, button.dataset.action)) actionHandlers[button.dataset.action](button.dataset.value);
+  if (button && !button.disabled && Object.hasOwn(actionHandlers, button.dataset.action)) {
+    errorLog.action = button.dataset.action;
+    actionHandlers[button.dataset.action](button.dataset.value);
+  }
 });
 
 document.addEventListener('change', event => {
@@ -3581,6 +3827,8 @@ window.addEventListener('online', () => refresh({ forceRender: true }));
 document.addEventListener('visibilitychange', () => { syncWakeLock(); if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 3500);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+watchVersionPress();
+loadAppInfo();
 
 // The sign's tired tube: every few seconds one random letter of "Rounds" buzzes (styles.css, letter-buzz). Sometimes two.
 function flickerLogo() {

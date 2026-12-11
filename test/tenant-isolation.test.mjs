@@ -32,6 +32,9 @@ const ROUTES = [
   ['GET', '/api/orders'], ['GET', '/api/dashboard'], ['POST', '/api/orders'], ['POST', '/api/menu/availability'], ['POST', '/api/config'],
   // The ops status takes no session at all, only ROUNDS_OPS_TOKEN (test/ops-alerts.test.mjs: token, 404 when off, no guest data).
   ['GET', '/api/ops/status'],
+  // App error reports: write-only, open to anyone (signed out too), and read nothing back. Only the role and bar of a valid
+  // session are logged (test/client-errors.test.mjs: scrubbing, limits, demo vs real, no person logged).
+  ['POST', '/api/client-errors'],
   ['POST', '/api/reconcile'], ['POST', '/api/sync'], ['POST', '/api/provider/check'], ['POST', '/api/webhooks/square'], ['GET', '/api/bridge/status'], ['GET', '/api/menu/source'], ['POST', '/api/menu/import'],
   ['POST', '/api/menu/enabled'], ['POST', '/api/menu/prep'], ['POST', '/api/menu/imports/:id/publish'],
   ['GET', '/api/closeouts'], ['GET', '/api/closeouts/draft/:date'], ['POST', '/api/closeouts/:date/issue'],

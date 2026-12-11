@@ -2,7 +2,7 @@
 
 You have no debugger, no device console and no Xcode. You do have: compiler output from CI, Linux unit tests, simulator screenshots and logs from CI, the app's own Diagnostics log (persisted on the device), MetricKit crash and hang reports, and TestFlight crash logs through the App Store Connect API. Pick the cheapest channel that can answer the question.
 
-Contents: Principles · 1 Compile errors · 2 Test failures · 3 UI problems · 4 Device-only behavior · 5 Crashes · 6 Watch-specific · 7 "Nothing changed" · 8 When stuck
+Contents: Principles · 1 Compile errors · 2 Test failures · 3 UI problems · 4 Device-only behavior · 5 Crashes · 6 Watch-specific · 7 "Nothing changed" · 8 When stuck · 9 Capacitor or web-view shells
 
 ## Principles
 - **Reproduce in Core first.** If the bug is in logic (math, parsing, state transitions, scheduling), write a failing test in `Core/Tests`, fix it, and confirm with `tools/ci.sh core-test`. That's seconds and zero macOS minutes. Move logic into Core whenever a bug makes you wish it were testable.
@@ -77,3 +77,31 @@ After three failed attempts on the same problem:
 - Check Apple's documentation for the API (WebFetch developer.apple.com) and the framework's known limits, especially background execution, HealthKit privacy and Bluetooth state restoration.
 - Shrink the problem: a minimal reproduction screen behind a launch argument, or a Core test.
 - Tell the user plainly what's going on and what you'll try next. If the fastest path is a Mac (Instruments, a live debugger, simulator UI testing at scale), say so and point to alternatives.md.
+
+## 9. Capacitor or web-view shell: no Safari inspector without a Mac
+
+A Capacitor (or WKWebView) app that loads a hosted site has two halves. The web half's errors happen in the page, and on a Mac you would read them in Safari's Web Inspector. Without a Mac, the page has to report them itself, to a server whose logs you can read from the cloud session.
+
+**The error-reporting pattern** (Rounds: `public/app.js` sends, `src/client-errors.mjs` checks):
+- In the page, catch `window` `error` and `unhandledrejection` events, failed server calls (network failure = status 0, and 5xx), and every native plugin call that rejects (push registration and `registrationError`, camera and `getUserMedia`, the native QR reader, Sign in with Apple, haptics).
+- Scrub before sending, and scrub again on the server: emails, long tokens, card-length numbers, `key=value` secrets and query strings removed, messages clipped to about 300 characters, stacks to 8 lines. Send only: error kind, message, short stack, screen and last action name, app version and build (`App.getInfo`), service-worker cache name, platform, and a random per-install ID. Never names, emails, session tokens or typed text.
+- Keep the last 20 errors on the device (localStorage) for a Diagnostics screen. Batch and deduplicate (same kind + message + screen counts up), at most about 10 a minute, `fetch(..., { keepalive: true })`, and flush on `pagehide` so the last error before a crash or close still arrives.
+- On the server: one endpoint (`POST /api/client-errors`), signed in or not; check sizes and fields; rate-limit by address and by install; if a valid session is present, log only its role and venue, never the person. Write one line per error starting with a fixed tag (`CLIENT ERROR {json}`) so the host's log search finds it. Tag demo or test traffic separately.
+- Test it: a unit test that an email and a token never reach the log, size and rate limits, demo vs real, and a browser test that a forced error in the page reaches the server log.
+
+**A Diagnostics screen** (a menu entry, plus a hidden way in such as a long press on the version text). It shows:
+- the app version and build (native shell) or "web", and the service-worker cache version;
+- in the app vs a browser vs a Home Screen web app, and the iOS version from the user agent;
+- push permission and whether the device registered;
+- camera permission (`navigator.permissions` where it exists);
+- online or offline, and a server health check with its response time;
+- the role and venue (no names);
+- the last 20 errors with times and repeat counts.
+
+Add two buttons. **Copy** gives plain text the user pastes into the chat. **Send to support** posts the same text to the error endpoint with a short reference code that the user reads out.
+
+**Reading the logs from the cloud session.** Use the host's log API with the fixed tag as the search text. For example, Render has `GET https://api.render.com/v1/logs?ownerId=…&resource=<service id>&text=CLIENT%20ERROR&limit=100` with the API key as a bearer token. Load the token from a file or variable inside a script, never in the command line or output, and print only the log lines. Filter by `install`, `version`/`build`, `world` and the reference code.
+
+**The copy-into-chat step.** When a user reports a problem, ask for: "Account → Diagnostics → Copy, then paste it here" (or the reference code after Send to support). Compare the app build and cache version with what you shipped (section 7) before anything else: a stale service-worker cache or an old TestFlight build explains many "still broken" reports.
+
+What this does not cover: native crashes (the app process dies before the page can report). For those use MetricKit or TestFlight crash logs (section 5), which need their own App Store Connect fetch job.

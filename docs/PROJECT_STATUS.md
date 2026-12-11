@@ -2,6 +2,43 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## App error reports and Diagnostics (2026-12-11, user request)
+
+Without a Mac there is no Safari inspector for the iPhone app's web view, so the app reports its own errors to the server, and Render keeps them in its logs.
+
+**What changed.**
+- **Endpoint.** `POST /api/client-errors` (`src/server.mjs`; checks in `src/client-errors.mjs`; a copy in `demo/browser-api.mjs`).
+  - Signed in or not; 1–10 errors per request; unknown fields are dropped.
+  - Every string is scrubbed again on the server: emails, long tokens, card-length numbers, `key=value` secrets and query strings removed; messages clipped to 300 characters, stacks to 8 lines.
+  - Limits: 30 a minute per address, 12 per install (429 with Retry-After).
+  - With a valid session only the role and bar are logged, never the person.
+  - One stdout line per error: `CLIENT ERROR {json}`, with `world` real, demo or local. The stand-alone demo logs to the browser console.
+- **App (`public/app.js`).**
+  - Catches page errors, unhandled rejections (not ordinary 4xx answers), server calls that fail (status 0 or 5xx; ids in the path become `:id`), and native failures: push registration and `registrationError`, camera, the Vision QR reader, Sign in with Apple, haptics.
+  - Scrubs the same way before sending. Keeps the last 20 on the device. Batches and deduplicates, at most 10 a minute, `keepalive`, flushes on pagehide.
+  - Sends the app version and build (`App.getInfo`), service-worker cache name, platform and a random install id.
+- **Diagnostics.** Account → On this phone → Diagnostics, or press and hold the version in the footer (new: "App 1.0 (57)" or "Web v35").
+  - Shows the app and cache versions, app vs browser, iOS version, notifications, camera, online state, server health and mode, role and bar (no names), and the last 20 errors.
+  - **Copy** gives plain text. **Send to support** logs the same text with a 6-character reference code.
+- **Skills.** The ios-without-mac skill's `references/debugging.md` has a new section 9 for web-view shells. The ios-release skill says where all this lives, how to read `CLIENT ERROR` lines from Render's log API without printing the key, and the order of checks when a bar reports a problem. It now also describes the stored-certificate signing.
+- `public/sw.js` cache is now v35. The footer's payment line is found by class (`.footer-mode`) instead of `span:last-child`.
+
+**Tests.**
+- `test/client-errors.test.mjs` (8):
+  - scrubbing (an email, a token, a card number, a query string never reach the log);
+  - field checks, size (413) and malformed bodies;
+  - per-install and per-address limits;
+  - role and bar only when signed in;
+  - hosted = real, demo session = demo;
+  - the stand-alone demo copy.
+- `test/browser/client-errors.spec.mjs` (2):
+  - a forced error and rejection reach the server log scrubbed; the long press opens Diagnostics, which lists them; Send to support logs a reference code;
+  - with a faked iPhone shell, a 500 and a push `registrationError` are reported with version 1.0, build 57.
+- The route-list guard in `test/tenant-isolation.test.mjs` failed on the new route as designed. The route was added to its list with the reason it is safe.
+- **Mutation checks.** With email scrubbing turned off, 4 tests failed. Logging the user id and dropping the demo tag failed 2. Both were restored.
+
+**Not verified.** Not seen on a real iPhone (that needs a TestFlight build). Native crashes (the app process dying) and TestFlight tester feedback are not covered: they need an App Store Connect fetch job. There is no SQLite store or manager screen for reports yet; they live only in Render's logs, which keep a limited history on the current plan.
+
 ## Bartender screen for speed and wet hands (2026-12-11, user request)
 
 Design: [2026-12-11-bartender-ui-design.md](superpowers/specs/2026-12-11-bartender-ui-design.md). Front end only: no server rule, route or money path changed.

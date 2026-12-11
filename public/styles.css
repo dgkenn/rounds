@@ -810,3 +810,17 @@ body.bar-mode .bar-board .back-button { min-height: 56px; }
   .lane-count { min-width: 22px; min-height: 22px; padding: 0 5px; font-size: .8rem; }
   .row-go { padding: 0 12px; }
 }
+
+/* Diagnostics (Account → Diagnostics, or press and hold the footer version) */
+.footer-version { color: var(--faint); font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; padding: 4px 0; }
+.diagnostics h3 { margin: 4px 0 0; font-size: 1rem; }
+.diag-list { display: grid; gap: 0; margin: 0; border: 1px solid var(--grain); border-radius: var(--r-control); }
+.diag-list > div { display: grid; grid-template-columns: minmax(96px, 34%) 1fr; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--grain); }
+.diag-list > div:first-child { border-top: 0; }
+.diag-list dt { color: var(--muted); }
+.diag-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.diag-errors { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 40vh; overflow: auto; }
+.diag-errors li { display: grid; gap: 2px; padding: 8px 12px; border-left: 3px solid var(--warning); background: var(--bartop-raised); border-radius: var(--r-control); overflow-wrap: anywhere; }
+.diag-when { color: var(--faint); font-size: .8rem; }
+.diag-ref { min-height: 1.5em; margin: 0; }
+.diag-plain textarea { width: 100%; font: .8rem/1.4 ui-monospace, Menlo, monospace; background: var(--wood); color: var(--text); border: 1px solid var(--grain); border-radius: var(--r-control); padding: 8px; }

@@ -18,6 +18,7 @@ import { SquareConnections, SquareConnectError } from './payments/square-connect
 import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
 import { ApnsClient, apnsSettings } from './apns.mjs';
 import { businessDate } from './bridge/business-date.mjs';
+import { ClientReportError, cleanReport, createReportLimiter, logLines } from './client-errors.mjs';
 import { capabilityMatrix } from './bridge/capabilities.mjs';
 import { ToastClient } from './bridge/toast/client.mjs';
 import { createToastAdapter } from './bridge/toast/adapter.mjs';
@@ -138,7 +139,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   apns = null, appLinks = null,
   // Monitoring (src/alerts.mjs): opsToken turns on GET /api/ops/status; alertWebhookUrl gets alerts as Slack/Discord JSON.
   // extraChecks add checks to both; clock is for tests.
-  opsToken = null, alertWebhookUrl = null, alertFetch = fetch, alertLog = undefined, extraChecks = [], clock = Date.now } = {}) {
+  opsToken = null, alertWebhookUrl = null, alertFetch = fetch, alertLog = undefined, extraChecks = [], clock = Date.now,
+  // Where app error reports go (src/client-errors.mjs): one "CLIENT ERROR {json}" line each. Render keeps stdout as its logs.
+  clientErrorLog = (line) => console.log(line) } = {}) {
   if (opsToken !== null && (typeof opsToken !== 'string' || opsToken.length < 32)) throw new Error('ROUNDS_OPS_TOKEN must be at least 32 characters.');
   if (mode !== 'simulation' || process.env.NODE_ENV === 'production') throw new Error('Production is disabled. This build supports local simulation only.');
   // Live payments (user approval 2026-12-10, docs/superpowers/plans/2026-12-10-production-readiness.md) start only with every
@@ -271,6 +274,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     return value;
   };
   const limits = new Map();
+  const reportLimiter = createReportLimiter();
   let busy = false;
   let activeTick = Promise.resolve();
   let lastSweep = Date.now();
@@ -443,6 +447,22 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const sendQuietly = (message) => { mailer.send(message).catch((error) => console.error('Email could not be sent:', error.code ?? error.name)); };
         const emailLink = (kind, value) => `${siteOrigin}/#${kind}=${value}`;
         const refuseDemo = () => { if (demoWorking) throw fail(403, 'DEMO_ONLY', 'That is not part of the demo. Sign in to use your account.'); };
+        // Error reports from the app, signed in or not. Only the role and bar of a valid session are kept, never who it is.
+        if (req.method === 'POST' && path === '/api/client-errors') {
+          let report;
+          try { report = cleanReport(await bodyOf(req)); } catch (error) {
+            if (error instanceof ClientReportError) throw fail(400, 'INVALID_REPORT', error.message);
+            throw error;
+          }
+          if (!reportLimiter.allow(address, report.context.install)) { res.setHeader('Retry-After', '60'); throw fail(429, 'RATE_LIMITED', 'Too many reports. Please wait a moment.'); }
+          const working = demoWorking ? null : sessions.get(token);
+          const who = demoWorking ? { role: demoWorking.role, venueId: demoWorking.venueId }
+            : working && (!identity || (working.userId === signedIn && identity.canAct(signedIn, working.role, working.venueId)))
+              ? { role: working.role, venueId: working.venueId } : null;
+          const world = demoWorking ? 'demo' : publicHost ? 'real' : 'local';
+          for (const line of logLines(report, { world, who })) clientErrorLog(line);
+          return json(202, { data: { received: report.errors.length } });
+        }
         const signedInAs = (userId, remember) => {
           res.setHeader('Set-Cookie', accountCookie(identity.createSession(userId, remember), remember));
           return json(200, { data: { ...identity.profile(userId), required: true } });
