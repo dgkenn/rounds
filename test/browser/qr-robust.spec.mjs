@@ -38,9 +38,11 @@ test('a pickup link opened by the bar device camera goes straight to the claim, 
   await page.getByRole('button', { name: 'Claim & capture demo payment' }).click();
   // Claimed and in Making: By drink (the default) shows its drink as one tile.
   await expect(page.locator('.drink-tile')).toHaveCount(1);
-  // The same code again says why it is not waiting, instead of doing nothing.
+  // The same code again, now my round: its ticket in Making, by customer, highlighted (bartender strategy §7; this replaced
+  // the old "already claimed" message for one's own round, 2026-12-11).
   await page.goto(`${address}/#claim=${order.id}.${order.claimToken}`);
-  await expect(page.locator('#toast')).toContainText('already claimed this order');
+  await expect(page.locator(`#ticket-${order.id}`)).toHaveClass(/ticket-flash/);
+  await expect(page.getByRole('button', { name: 'By customer' })).toHaveAttribute('aria-pressed', 'true');
   expect(errors).toEqual([]);
 });
 

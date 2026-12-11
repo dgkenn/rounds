@@ -78,12 +78,12 @@ test('when the camera is refused, the scanner drops straight into the code searc
   await expect(page.locator('dialog[open]')).toHaveCount(0);
 });
 
-test('"Type the code instead" closes the camera and puts the cursor in the code search', async ({ page }) => {
+test('"Last name" closes the camera and puts the cursor in the code search', async ({ page }) => {
   await page.addInitScript(() => { navigator.mediaDevices.getUserMedia = () => new Promise(() => {}); });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await page.getByRole('button', { name: 'Scan pickup QR' }).click();
-  await page.getByRole('button', { name: 'Type the code instead' }).click();
+  await page.getByRole('button', { name: 'Find by last name' }).click();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   await expect(page.getByRole('searchbox', { name: /word, color, number or last name/i })).toBeFocused();
 });

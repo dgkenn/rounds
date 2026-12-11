@@ -884,7 +884,7 @@ body.bar-mode .bar-board .back-button { min-height: 56px; }
   body.bar-mode .toast { bottom: calc(96px + env(safe-area-inset-bottom)); }
   body.bar-mode .footer { margin-bottom: calc(80px + env(safe-area-inset-bottom)); }
   /* Confirm sheets open from the bottom, under the thumb. */
-  body.bar-mode dialog:not(.qr-dialog) { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: 16px 16px 0 0; border-bottom: 0; padding-bottom: env(safe-area-inset-bottom); }
+  body.bar-mode dialog:not(.qr-dialog):not(.scanner-screen) { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: 16px 16px 0 0; border-bottom: 0; padding-bottom: env(safe-area-inset-bottom); }
 }
 @media (max-width: 420px) {
   .lane { font-size: .95rem; gap: 6px; padding: 0 4px; }
@@ -983,3 +983,74 @@ button.tonight-tile { cursor: pointer; border-color: var(--edge); }
 .menu-about p { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .menu-chevron { transition: none; } }
 .comp-line dd, .comp-line dt { color: var(--success); }
+
+/* Full-screen scanner (docs/superpowers/specs/2026-12-11-bartender-app-strategy.md §7): the camera fills the screen,
+   a big square in the upper middle, Close and Torch at the top, Keep scanning, Number and Last name in thumb reach. */
+dialog.scanner-screen { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; background: #000; color: #fff; overflow: hidden; }
+dialog.scanner-screen::backdrop { background: #000; }
+.scanner-view, .keypad-view { position: relative; height: 100%; display: grid; grid-template-rows: auto 1fr auto auto; padding: calc(var(--safe-top) + 10px) calc(var(--safe-right) + 12px) calc(var(--safe-bottom) + 14px) calc(var(--safe-left) + 12px); gap: 10px; }
+.scanner-view #pickup-camera { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 0; background: #000; }
+.scanner-view.no-camera #pickup-camera { display: none; }
+.scanner-view > :not(video) { position: relative; z-index: 1; }
+.scanner-top { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; }
+.scanner-title { margin: 0; text-align: center; font: 700 1.25rem/1.1 var(--display); letter-spacing: .02em; text-shadow: 0 1px 6px #000; overflow-wrap: anywhere; }
+.scanner-torch-slot { display: flex; justify-content: flex-end; min-width: 56px; }
+.scanner-btn { min-height: 56px; min-width: 56px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border: 1px solid #ffffff55; border-radius: var(--r-control); background: #000000a8; color: #fff; font: 600 1rem var(--body); cursor: pointer; }
+.scanner-btn:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+.scanner-btn.on, .scanner-btn[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
+.scanner-reticle { align-self: center; justify-self: center; position: relative; width: min(72vw, 52dvh, 420px); aspect-ratio: 1; margin-bottom: 8vh; border-radius: var(--r-sheet); box-shadow: 0 0 0 100vmax #0000006b; }
+.scanner-reticle .scanner-frame { inset: 0; }
+.scanner-reticle .scanner-line { left: 8%; right: 8%; }
+.scanning .scanner-reticle .scanner-line { animation: scan-sweep 900ms ease-in-out infinite alternate; }
+.scanner-reticle.hit .scanner-frame { --c: var(--success); filter: drop-shadow(0 0 14px var(--success)); }
+.scanner-reticle.hit { background: #86e39b33; transition: background 120ms; }
+.scanner-reticle.hit .scanner-line { display: none; }
+.scanner-note { margin: 0; min-height: 3em; text-align: center; font-size: 1.1rem; font-weight: 600; text-shadow: 0 1px 6px #000; }
+.scanner-note.is-warning { color: var(--warning); }
+.scanner-note.is-error { color: var(--danger); }
+.scanner-bottom { display: grid; gap: 10px; }
+.scanner-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.scanner-big { min-height: 64px; font-size: 1.1rem; }
+.scanner-key { font: 800 1.2rem var(--display); color: var(--amber); }
+.scanner-keep { justify-self: start; }
+.scanner-switch { width: 34px; height: 20px; border-radius: 10px; background: #ffffff40; position: relative; }
+.scanner-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 120ms; }
+.scanner-keep.on .scanner-switch { background: var(--amber); }
+.scanner-keep.on .scanner-switch::after { transform: translateX(14px); background: var(--amber-ink); }
+@media (prefers-reduced-motion: reduce) { .scanning .scanner-reticle .scanner-line { animation: none; } }
+
+/* 123 Number: big keys, the five order colours, the matching rounds in between. */
+.keypad-view { background: var(--wood); grid-template-rows: auto auto auto 1fr auto; }
+.keypad-colors { display: flex; gap: 10px; justify-content: center; }
+.keypad-color { width: 56px; height: 56px; border-radius: 50%; border: 3px solid transparent; background: var(--order); cursor: pointer; }
+.keypad-color.selected { border-color: #fff; box-shadow: 0 0 0 3px var(--amber); }
+.keypad-display { margin: 0; text-align: center; font: 800 2.6rem/1.1 var(--display); letter-spacing: .08em; min-height: 1.1em; }
+.keypad-placeholder { color: var(--faint); letter-spacing: 0; font-size: 1.6rem; }
+.keypad-matches { overflow-y: auto; display: grid; gap: 8px; align-content: start; }
+.keypad-hint { margin: 0; text-align: center; color: var(--muted); }
+.keypad-match { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--bartop); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.keypad-name { font-weight: 600; overflow-wrap: anywhere; }
+.keypad-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.keypad-key { min-height: 72px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--bartop-raised); color: var(--text); font: 800 2rem var(--display); cursor: pointer; }
+.keypad-key-quiet { font: 600 1.1rem var(--body); background: var(--bartop); }
+.keypad-key:focus-visible, .keypad-match:focus-visible, .keypad-color:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+
+/* A ticket the scanner sent the bartender to. */
+.ticket-flash { animation: ticket-flash 1.2s ease-out 2; }
+@keyframes ticket-flash { 0%, 100% { box-shadow: none; } 30% { box-shadow: 0 0 0 4px var(--amber); } }
+
+/* The guest's pickup QR, one tap from any screen while a round waits. */
+.qr-float { position: fixed; right: calc(var(--safe-right) + 16px); bottom: calc(var(--safe-bottom) + 16px); z-index: 5; display: inline-flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 16px 8px 12px; border: 2px solid var(--order, var(--amber)); border-radius: 30px; background: #fff; color: #0E1630; font: inherit; box-shadow: 0 8px 28px #000a; cursor: pointer; }
+.qr-float svg { width: 30px; height: 30px; }
+.qr-float-copy { display: grid; line-height: 1.15; text-align: left; }
+.qr-float-copy small { font-weight: 600; color: #3A4466; }
+.qr-float:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+/* Above the Check out bar when there is one. */
+@media (max-width: 720px) { body:has(.mobile-bag) .qr-float { bottom: calc(var(--safe-bottom) + 72px); } }
+/* On a phone the enlarged QR is the full width of the screen, white edge to edge. */
+@media (max-width: 600px) {
+  dialog.qr-dialog { width: 100vw; max-width: 100vw; margin: auto 0; border: 0; border-radius: 0; }
+  dialog.qr-dialog #dialog-content { padding: 12px 8px 16px; }
+  .qr-full img { width: 100%; max-height: 70dvh; object-fit: contain; }
+}
+.qr-full-bar { margin: 0; font: 800 clamp(1.6rem, 7vw, 2.4rem)/1.05 var(--display); color: #0E1630; overflow-wrap: anywhere; }

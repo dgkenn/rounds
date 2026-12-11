@@ -2,6 +2,49 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Full-screen scanner, and the pickup QR one tap away (2026-12-11, plan item, owner decisions)
+
+Built from the bartender strategy §7 (`docs/superpowers/specs/2026-12-11-bartender-app-strategy.md`).
+
+**Bartender**
+- **Scan fills the screen.** Its own `<dialog>`: the camera edge to edge, a big square, the bar's name at the top, **Close** and **Torch** (only where the camera has a light) at the top, **Keep scanning**, **123 Number** and **Aa Last name** at the bottom (56–64 px).
+- **More reads in bad conditions.**
+  - Every camera frame is read (`requestVideoFrameCallback`, a 100 ms timer where there is none); a frame that comes while one is being read is skipped.
+  - jsQR (iPhone Safari, iPad) alternates the whole picture at 720 px with the middle half at full resolution, so a small QR a hand away still has enough pixels.
+  - The camera is asked for 1920×1080 and continuous focus where it offers it.
+  - Hints: after 4 s "Tilt their phone a little: glare hides the code"; after 8 s "turn their brightness up, or tap Number".
+- **Hit feedback.** A heavy haptic, a glass clink (synthesised: four bright partials, two touches), and the square flashes green. The guest's phone plays the same clink and buzz when their round is claimed.
+- **Keep scanning** (remembered per device, off by default): the claim or hand-off sheet slides up over the camera, and scanning resumes when it closes. The same code still in view is ignored until it has been out of sight for 2 s. Misses and wrong-bar codes are shown over the camera.
+- **What a scan opens, new:**
+  - my round, all made: the hand-off sheet;
+  - my round, still being made: Making, By customer, scrolled to its ticket and highlighted;
+  - my round with payment still checking: a red "Don't make or hand it off yet";
+  - a round already handed off: "Already handed off at 23:42 by you".
+  - A tab closes the scanner and opens the tab.
+- **123 Number.** A 3×4 keypad (72 px keys) and the five order colours. Matches the end of the number (numbers keep growing, so guests read the last digits), among waiting rounds and my own open rounds. A keyboard's digits and Backspace work too. Picking a waiting round opens its claim without the QR's token, so a scan-only bar still asks for the QR there.
+
+**Guest**
+- **Show QR floats** on the menu and tab screens while a round waits to be claimed (My orders already shows it). One tap opens the QR full width on a white sheet, with the bar's name above it in large type. The QR is fetched then if the guest never opened My orders.
+
+**Rule change, recorded:** `qr-robust.spec` used to expect "already claimed this order" when a bartender rescanned their own round. The strategy replaced that: it now opens the round's ticket. The test now checks for the highlighted ticket and By customer. Scanning another bartender's round still says who claimed it.
+
+Tests:
+- `test/browser/scanner.spec.mjs` (5):
+  - full screen at 390×844 with 56 px controls; Keep scanning claims two guests from one camera session; clinks counted;
+  - a 2-pixel-module QR in a 1920×1080 frame reads through the centre crop;
+  - the keypad (taps, keyboard, colour, 72 px keys);
+  - torch and continuous focus;
+  - the guest's floating QR with the bar name, full width.
+- `camera-scan.spec` "Type the code instead" is now "Find by last name" (same check).
+
+Mutation checks (each broke a test, then restored): centre crop off; the scanner always closing on a read; no clink; no pause for the same code still in view.
+
+**Not built / not verified**
+- The torch in the iPhone app: WKWebView's camera has no torch control; it needs a native `RoundsDevice` method.
+- "Transfer to me" from a scan of another bartender's round. The message names who has it.
+- A shorter pickup code in the QR (fewer, bigger squares). That needs a server change.
+- Real phones in a dark bar. Checked with Chromium's fake camera only.
+
 ## Comps: a manager's credit for a guest's next round (2026-12-11, plan item, owner decision)
 
 The owner put comps in the manager's part. Built as designed in the spec §5.
@@ -1183,7 +1226,7 @@ Bug found and fixed while testing: on Staff & bar QR, the staff list arrived aft
 | Command | Result |
 | --- | --- |
 | `npm test` | 452 tests: 451 pass, 1 skipped, 0 fail |
-| `npm run test:browser` | 104 tests: 104 pass in a single run |
+| `npm run test:browser` | 109 tests: 109 pass in a single run |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 

@@ -233,6 +233,7 @@ const basketDefault = { items: [], tipBps: 2000, firstName: '', lastName: '', pe
 const defaultTipBps = basketDefault.tipBps;
 const content = $('#content');
 const dialog = $('#dialog');
+const scanner = $('#scanner');
 
 const symbols = {
   scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M4 12h16"/>',
@@ -295,7 +296,7 @@ const state = {
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
   directory: [], staffAdmin: null, inviteLink: null, venueQr: '', spotQr: null,
-  customerView: 'menu', managerView: 'overview', guest: null, guestResults: null, guestQuery: '', remakes: [], comp: null, expanded: new Set(), barView: null, makeBy: null, grants: {}, historyScope: 'mine', ticketMore: '', category: 'Popular', search: '',
+  customerView: 'menu', managerView: 'overview', guest: null, guestResults: null, guestQuery: '', remakes: [], comp: null, expanded: new Set(), barView: null, makeBy: null, flashTicket: '', grants: {}, historyScope: 'mine', ticketMore: '', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabOrderSearch: '', tabChecked: new Set(), pushKey: null, spot: null,
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -376,14 +377,15 @@ document.addEventListener('keydown', unlockAudio, { capture: true });
 // (docs/superpowers/specs/2026-12-10-iphone-native-features-design.md). Tones can be turned off per device in Account.
 const cues = {
   // Bartender
-  scan: { haptic: ['impact', 'HEAVY'], vibrate: 50, notes: [880, 1320] },
+  // A read: two glasses touching (owner, 2026-12-11), on the bar's phone and, when it's claimed, on the guest's.
+  scan: { haptic: ['impact', 'HEAVY'], vibrate: [35, 45, 35], notes: [], clink: true },
   'scan-miss': { haptic: ['notification', 'WARNING'], vibrate: [40, 60, 40], notes: [330], hold: 0.26 },
   captured: { haptic: ['notification', 'SUCCESS'], vibrate: [60, 50, 60], notes: [660, 880, 1320] },
   'capture-failed': { haptic: ['notification', 'ERROR'], vibrate: [120, 80, 120], notes: [520, 330], hold: 0.2 },
   'new-order': { haptic: ['impact', 'MEDIUM'], vibrate: 40, notes: [1046] },
   tick: { haptic: ['selection'], vibrate: 10, notes: [] },
   // Guest
-  claimed: { haptic: ['notification', 'SUCCESS'], vibrate: [70, 90, 70], notes: [660, 880, 1320] },
+  claimed: { haptic: ['notification', 'SUCCESS'], vibrate: [70, 90, 70], notes: [], clink: true },
   ready: { haptic: ['notification', 'SUCCESS'], again: 260, vibrate: [80, 60, 80, 60, 160], notes: [784, 988, 1175, 1568] },
   served: { haptic: ['impact', 'LIGHT'], vibrate: 20, notes: [] },
   'tab-closed': { haptic: ['notification', 'SUCCESS'], vibrate: 60, notes: [880, 660] },
@@ -409,10 +411,11 @@ function cue(name) {
   } else {
     try { navigator.vibrate?.(spec.vibrate); } catch { /* Vibration is optional. */ }
   }
-  if (!spec.notes.length || !soundsOn()) return;
+  if ((!spec.notes.length && !spec.clink) || !soundsOn()) return;
   try {
     audio ??= new AudioContext();
     const start = audio.currentTime + 0.01;
+    if (spec.clink) return clink(start);
     const hold = spec.hold ?? 0.16;
     spec.notes.forEach((frequency, index) => {
       const at = start + index * 0.09;
@@ -428,6 +431,27 @@ function cue(name) {
       tone.stop(at + hold + 0.02);
     });
   } catch { /* Sound is optional. */ }
+}
+
+// A glass clink, made from sound rather than a file: a few bright, inharmonic partials that ring and fade, as glass does,
+// then a softer second touch a moment later, slightly detuned, like two glasses meeting.
+function clink(start) {
+  const partials = [[2489, 0.2, 0.75], [3605, 0.14, 0.55], [5274, 0.09, 0.38], [6965, 0.05, 0.24]];
+  for (const [delay, level, detune] of [[0, 1, 1], [0.075, 0.5, 1.012]]) {
+    for (const [frequency, gain, ring] of partials) {
+      const at = start + delay;
+      const tone = audio.createOscillator();
+      const volume = audio.createGain();
+      tone.type = 'sine';
+      tone.frequency.value = frequency * detune;
+      volume.gain.setValueAtTime(0.0001, at);
+      volume.gain.exponentialRampToValueAtTime(gain * level, at + 0.003);
+      volume.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+      tone.connect(volume).connect(audio.destination);
+      tone.start(at);
+      tone.stop(at + ring + 0.02);
+    }
+  }
 }
 
 // ---- iPhone app extras (native only; a browser never calls these) -------------------------------------------------------
@@ -541,6 +565,8 @@ function syncDevice(wantBright, wantAwake) {
 }
 
 function toast(message, type = '') {
+  // The scanner covers the page: a message while it's open is shown over the camera as well.
+  if (scanner?.open && message) setScanNote(message, type, 4000);
   const element = $('#toast');
   element.className = `toast${type ? ` toast-${type}` : ''}`;
   element.textContent = message;
@@ -1371,7 +1397,7 @@ function startChoice() {
 function customerWorkspace() {
   if (showStartChoice()) return startChoice();
   if (state.customerView === 'checkout') return checkoutPage();
-  if (state.customerView === 'tab') return `<h1 class="sr-only">Your tab</h1>${customerLinks()}${customerTab()}`;
+  if (state.customerView === 'tab') return `<h1 class="sr-only">Your tab</h1>${customerLinks()}${customerTab()}${qrFloat()}`;
   const ordersSelected = state.customerView === 'orders';
   const liveCount = state.orders.filter(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment)).length;
   const links = customerLinks(liveCount);
@@ -1379,7 +1405,7 @@ function customerWorkspace() {
   const place = bar ? `${bar.name}, ${bar.neighborhood}` : barName();
   const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar"><p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)} ${option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p><h1>What are we drinking?</h1></header>`;
   return `${header}
-    ${links}${ordersSelected ? customerOrders() : `<div class="customer-layout">${menuPanel()}${basketPanel()}</div>`}`;
+    ${links}${ordersSelected ? customerOrders() : `<div class="customer-layout">${menuPanel()}${basketPanel()}</div>${qrFloat()}`}`;
 }
 
 function customerLinks(liveCount = state.orders.filter(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment)).length) {
@@ -1605,37 +1631,62 @@ function showQrFull(id) {
   const order = findOrder(id);
   const url = state.qrUrls.get(id);
   if (!order || !url) return;
-  openDialog('Show this at the bar', `<div class="qr-full"><img src="${escape(url)}" alt="Enlarged pickup QR for the bartender"><p class="qr-full-code">${escape(say(order.color))} ${escape(order.number)}</p><p class="qr-full-word">${escape(say(order.word))}</p><p class="fine-print">Turn your brightness up. If it still will not scan, read the bartender these words.</p></div>`);
+  openDialog('Show this at the bar', `<div class="qr-full"><p class="qr-full-bar">${escape(barName())}</p><img src="${escape(url)}" alt="Enlarged pickup QR for the bartender"><p class="qr-full-code">${escape(say(order.color))} ${escape(order.number)}</p><p class="qr-full-word">${escape(say(order.word))}</p><p class="fine-print">Turn your brightness up. If it still will not scan, read the bartender these words.</p></div>`);
   dialog.classList.add('qr-dialog');
   dialog.addEventListener('close', () => { dialog.classList.remove('qr-dialog'); syncWakeLock(); }, { once: true });
   syncWakeLock();
 }
 
 const qrLoading = new Set();
-async function loadQr() {
-  const box = $('#pickup-qr');
-  const id = box?.dataset.order;
-  if (!id || state.qrUrls.has(id) || qrLoading.has(id)) return;
+async function fetchQr(id) {
+  if (state.qrUrls.has(id)) return state.qrUrls.get(id);
   const token = state.session?.token;
-  if (!token) return;
+  if (!token || qrLoading.has(id)) return null;
   qrLoading.add(id);
   try {
     const image = await request(`/orders/${encodeURIComponent(id)}/qr`, { format: 'blob', token });
-    if (state.session?.token !== token) return;
+    if (state.session?.token !== token) return null;
     const url = URL.createObjectURL(image);
     state.qrUrls.set(id, url);
     // Kept on the phone, so the QR still shows after a reload with no signal at the bar.
     const svg = await image.text();
     const waiting = new Set(state.orders.filter(order => !order.ownerId && !order.closedAt).map(order => order.id));
     await update(accountKey('qr'), previous => Object.fromEntries([...Object.entries(previous ?? {}).filter(([key]) => waiting.has(key)), [id, svg]])).catch(() => {});
-    const target = $('#pickup-qr');
-    if (target?.dataset.order === id) target.innerHTML = `<img width="320" height="320" src="${escape(url)}" alt="Pickup QR for the bartender">`;
+    return url;
   } catch {
-    const target = $('#pickup-qr');
-    if (target?.dataset.order === id) target.textContent = 'QR unavailable. Tell the bartender your color, number and word.';
+    return null;
   } finally {
     qrLoading.delete(id);
   }
+}
+
+async function loadQr() {
+  const id = $('#pickup-qr')?.dataset.order;
+  if (!id || state.qrUrls.has(id) || qrLoading.has(id)) return;
+  const url = await fetchQr(id);
+  const target = $('#pickup-qr');
+  if (target?.dataset.order !== id) return;
+  if (url) target.innerHTML = `<img width="320" height="320" src="${escape(url)}" alt="Pickup QR for the bartender">`;
+  else target.textContent = 'QR unavailable. Tell the bartender your color, number and word.';
+}
+
+// The pickup code floats (owner, 2026-12-11): on every guest screen, while a round waits to be claimed, a button above the
+// bottom edge opens the biggest QR the phone allows, in one tap from anywhere.
+function pickupQrOrder() {
+  return state.orders.filter(order => !order.ownerId && !order.closedAt && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting')
+    .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+}
+function qrFloat() {
+  const order = pickupQrOrder();
+  if (!order || !(state.qrUrls.has(order.id) || (state.online && !state.sessionExpired))) return '';
+  return option(`${icon('scan')}<span class="qr-float-copy"><strong>Show QR</strong><small>${escape(say(order.color))} ${escape(order.number)}</small></span>`, 'qr-float', order.id,
+    { className: 'qr-float', ariaLabel: `Show pickup QR for ${order.color} ${order.number}` });
+}
+async function openFloatQr(id) {
+  const order = findOrder(id);
+  if (!order) return;
+  if (!await fetchQr(id)) return toast(`QR unavailable. Tell the bartender ${say(order.color)} ${order.number}, ${say(order.word)}.`, 'warning');
+  showQrFull(id);
 }
 
 function metric(label, value, accent = '') {
@@ -1771,7 +1822,7 @@ function ticket(order) {
     ? option('Hand off', 'serve', order.id, { className: 'btn btn-primary btn-xl', disabled: prohibited() || !ready })
     : option(`All made${left > 1 ? ` (${left})` : ''}`, 'prepare-all', order.id, { className: 'btn btn-xl', disabled: prohibited(), ariaLabel: `Mark every drink made for order ${label}` });
   const extra = more ? `<div class="ticket-more">${option('Report issue', 'issue', order.id, { className: 'btn btn-quiet', disabled: prohibited(), ariaLabel: `Report issue for order ${label}` })}${canTransfer() ? option('Transfer', 'transfer', order.id, { className: 'btn', disabled: prohibited() }) : ''}</div>` : '';
-  return `<article class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))} · ${ready ? 'Ready to hand off' : `${count(left, 'drink')} to make`}</p>${bigTipChip(order)}</div><button type="button" class="btn btn-quiet more-button" data-action="ticket-more" data-value="${escape(order.id)}" aria-expanded="${more}" aria-label="More for order ${escape(label)}">More</button></div>
+  return `<article id="ticket-${escape(order.id)}" class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}${state.flashTicket === order.id ? ' ticket-flash' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))} · ${ready ? 'Ready to hand off' : `${count(left, 'drink')} to make`}</p>${bigTipChip(order)}</div><button type="button" class="btn btn-quiet more-button" data-action="ticket-more" data-value="${escape(order.id)}" aria-expanded="${more}" aria-label="More for order ${escape(label)}">More</button></div>
     ${extra}<div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div>${next}</article>`;
 }
 
@@ -3623,7 +3674,9 @@ async function openScannedTab(id) {
 // Why a scanned pickup code is not on the waiting list, in words the bartender can act on.
 function scanMiss(order) {
   if (!order) return 'This pickup code is not waiting here. Ask the guest for their code word or last name.';
-  if (order.ownerId) return `${staffName(order.ownerId) ?? 'Another bartender'} already claimed this order${order.fulfillment === 'served' ? ' and handed it off' : ''}.`;
+  const by = order.ownerId === state.session?.actor.id ? 'you' : staffName(order.ownerId) ?? 'another bartender';
+  if (order.ownerId && order.fulfillment === 'served') return `Already handed off${order.closedAt ? ` at ${clock(order.closedAt)}` : ''} by ${by}.`;
+  if (order.ownerId) return `${staffName(order.ownerId) ?? 'Another bartender'} already claimed this order.`;
   if (order.fulfillment === 'cancelled' || order.closedAt) return 'This order was cancelled or expired. Nothing was charged. Ask the guest to order again.';
   return 'This order is not ready to claim yet. Ask the guest to check their phone.';
 }
@@ -3640,19 +3693,31 @@ async function applyScan(raw) {
     return true;
   }
   cue('scan');
-  if (scan.tab) { await openScannedTab(scan.tab); return true; }
+  if (scan.tab) { closeScanner(); await openScannedTab(scan.tab); return true; }
   let order = scan.id ? waitingOrders().find(entry => entry.id === scan.id) : undefined;
   // A guest who just checked out may not be on this device's list yet: fetch once before giving up.
   if (scan.id && !order) {
     await refresh({ forceRender: true });
     order = waitingOrders().find(entry => entry.id === scan.id);
   }
+  // My own round, still open: its hand-off sheet when it's all made, else its ticket in Making.
+  const known = scan.id && !order ? findOrder(scan.id) : null;
+  if (known && known.ownerId && known.ownerId === state.session?.actor.id && !known.closedAt && !['served', 'cancelled'].includes(known.fulfillment)) {
+    state.scanToken = '';
+    state.scanOrder = '';
+    openMyRound(known);
+    return true;
+  }
   state.scanToken = order || !scan.id ? scan.token : '';
   state.scanOrder = order?.id ?? '';
   render();
   if (order) orderDialog(order, 'claim');
-  else {
-    if (scan.id) { cue('scan-miss'); toast(scanMiss(findOrder(scan.id)), 'warning'); }
+  else if (scan.id && scanner.open) {
+    // Keep scanning: say why over the camera and stay on it for the next guest.
+    cue('scan-miss');
+    toast(scanMiss(known), 'warning');
+  } else {
+    if (scan.id) { cue('scan-miss'); toast(scanMiss(known), 'warning'); }
     if (!$('#lookup')) { state.barView = 'new'; render(); }
     $('#lookup')?.focus();
   }
@@ -3756,13 +3821,18 @@ async function jsQrReader() {
   const jsQR = await loadJsQR();
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { willReadFrequently: true });
+  let pass = 0;
   return async video => {
     if (!video.videoWidth) return [];
-    // At most 720 px on the long side: plenty for a phone-screen QR, and quick enough to try every 300 ms.
-    const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    // Every other frame reads the middle half of the picture at full resolution, so a small QR held a hand away in a
+    // wide frame still has enough pixels. The other frames read the whole picture at most 720 px on the long side.
+    const whole = pass++ % 2 === 0;
+    const [width, height] = whole ? [video.videoWidth, video.videoHeight] : [Math.round(video.videoWidth / 2), Math.round(video.videoHeight / 2)];
+    const [left, top] = whole ? [0, 0] : [Math.round((video.videoWidth - width) / 2), Math.round((video.videoHeight - height) / 2)];
+    const scale = Math.min(1, (whole ? 720 : 960) / Math.max(width, height));
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    context.drawImage(video, left, top, width, height, 0, 0, canvas.width, canvas.height);
     const frame = context.getImageData(0, 0, canvas.width, canvas.height);
     // Both polarities: a phone in dark mode or an inverted screenshot still reads.
     const found = jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'attemptBoth' });
@@ -3773,6 +3843,7 @@ async function jsQrReader() {
 // Close the scanner and put the cursor in the code search. The dialog hands focus back to its opener when it closes,
 // so the search is focused after that.
 function toCodeSearch() {
+  closeScanner();
   if (!$('#lookup')) { state.barView = 'new'; render(); }
   if (dialog.open) {
     dialog.addEventListener('close', () => $('#lookup')?.focus(), { once: true });
@@ -3780,103 +3851,289 @@ function toCodeSearch() {
   } else $('#lookup')?.focus();
 }
 
-async function scanPickup() {
-  if (prohibited()) return;
-  if (state.demo) return demoCameraScan();
-  if (!navigator.mediaDevices?.getUserMedia) return;
-  openDialog('Scan pickup QR', `<div class="stack"><p>Point the camera at the guest’s pickup QR.</p><video id="pickup-camera" autoplay muted playsinline></video><p id="scan-note" class="fine-print" role="status">Requesting camera access…</p>${option(`${icon('search')} Type the code instead`, 'type-code', '', { className: 'btn wide' })}</div>`);
-  const video = $('#pickup-camera');
+// The scanner fills the screen (docs/superpowers/specs/2026-12-11-bartender-app-strategy.md §7): the camera behind a big
+// square, Close and Torch at the top, Keep scanning and the two no-camera ways in (Number, Last name) at the bottom within
+// thumb reach. It is its own <dialog>, so a claim or hand-off sheet slides up over the camera, and with Keep scanning on
+// the camera picks up again when that sheet closes: a bartender works down the rail without reopening it.
+const keepScanning = () => remembered('keepScanning', 'off') === 'on';
+let scanSession = null;
+let scanNoteUntil = 0;
+const keypad = { digits: '', color: '' };
+
+function scannerView() {
+  const keep = keepScanning();
+  return `<div class="scanner-view scanning">
+    <video id="pickup-camera" autoplay muted playsinline></video>
+    <div class="scanner-top">${option('<span aria-hidden="true">✕</span> Close', 'scanner-close', '', { className: 'scanner-btn', ariaLabel: 'Close scanner' })}<h2 id="scanner-title" class="scanner-title">${escape(barName())}</h2><span id="scanner-torch" class="scanner-torch-slot"></span></div>
+    <div class="scanner-reticle" aria-hidden="true"><span class="scanner-frame"></span><span class="scanner-line"></span></div>
+    <p id="scan-note" class="scanner-note" role="status" aria-live="polite">${state.demo ? 'Demo: hold up a guest’s QR, or wait a moment and Rounds picks a guest.' : 'Starting the camera…'}</p>
+    <div class="scanner-bottom">${option('<span class="scanner-switch" aria-hidden="true"></span>Keep scanning', 'keep-scanning', '', { className: `scanner-btn scanner-keep${keep ? ' on' : ''}`, pressed: keep })}<div class="scanner-row">${option('<span class="scanner-key" aria-hidden="true">123</span>Number', 'scan-keypad', '', { className: 'scanner-btn scanner-big', ariaLabel: 'Find by number' })}${option('<span class="scanner-key" aria-hidden="true">Aa</span>Last name', 'type-code', '', { className: 'scanner-btn scanner-big', ariaLabel: 'Find by last name' })}</div></div>
+  </div>`;
+}
+
+function setScanNote(message, type = '', hold = 0) {
   const note = $('#scan-note');
-  let stream;
-  let scanInterval;
-  let closed = false;
-  let detecting = false;
-  let startedAt = 0;
-  let strangers = 0;
-  function stopCamera() {
-    clearInterval(scanInterval);
-    stream?.getTracks().forEach(track => track.stop());
-  }
-  // The camera cannot help: close it and put the bartender straight into the code search, with the reason.
-  function fallBack(message) {
-    stopCamera();
-    toast(message, 'warning');
-    toCodeSearch();
-  }
-  dialog.addEventListener('close', () => { closed = true; stopCamera(); }, { once: true });
+  if (!note) return;
+  note.textContent = message;
+  note.className = `scanner-note${type ? ` is-${type}` : ''}`;
+  if (hold) scanNoteUntil = Date.now() + hold;
+}
+
+function closeScanner() {
+  if (scanner.open) scanner.close();
+}
+
+function stopCamera(session) {
+  session.run += 1;
+  clearTimeout(session.timer);
+  clearTimeout(session.demoTimer);
+  session.stream?.getTracks().forEach(track => track.stop());
+  session.stream = null;
+  session.track = null;
+}
+
+async function scanPickup() {
+  if (prohibited() || scanner.open) return;
+  if (!state.demo && !navigator.mediaDevices?.getUserMedia) return;
+  const session = { run: 0, closed: false, stream: null, track: null, torch: false, timer: 0, demoTimer: 0, startedAt: 0, strangers: 0,
+    lastRaw: '', quietUntil: 0, hit: false, keypad: false };
+  scanSession = session;
+  keypad.digits = '';
+  keypad.color = '';
+  scanNoteUntil = 0;
+  scanner.innerHTML = scannerView();
+  scanner.showModal();
+  scanner.addEventListener('close', () => {
+    session.closed = true;
+    stopCamera(session);
+    if (scanSession === session) scanSession = null;
+    scanner.innerHTML = '';
+  }, { once: true });
+  await startCamera(session);
+}
+
+async function startCamera(session) {
+  const video = $('#pickup-camera');
   try {
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('No camera API'), { name: 'NotFoundError' });
     const read = await qrReader();
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-    if (closed) return stopCamera();
+    // Ask for a sharp picture: a phone screen a hand away is small in a wide frame.
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    if (session.closed || session.keypad) { stream.getTracks().forEach(track => track.stop()); return; }
+    session.stream = stream;
     video.srcObject = stream;
     await video.play();
-    note.textContent = 'Scanning for a Rounds pickup code.';
-    startedAt = Date.now();
-    scanInterval = setInterval(async () => {
-      if (detecting || closed) return;
-      detecting = true;
-      try {
-        const results = await read(video);
-        if (closed) return;
-        const raw = results.find(match => parseScan(match.rawValue))?.rawValue;
-        if (raw) {
-          dialog.close();
-          await applyScan(raw);
-          return;
-        }
-        if (results.length) strangers += 1;
-        if (strangers >= 3) note.textContent = 'That QR is not a Rounds pickup code. Ask the guest to open My orders in Rounds.';
-        else if (Date.now() - startedAt > 8000) note.textContent = 'Still nothing? Ask the guest to turn their brightness up and tap the QR to enlarge it, or type the code instead.';
-      } catch {
-        fallBack('The camera stopped. Type the guest’s code word, number or last name.');
-      } finally {
-        detecting = false;
-      }
-    }, 300);
+    session.track = stream.getVideoTracks()[0] ?? null;
+    tuneCamera(session);
+    if (!state.demo) setScanNote('Hold the guest’s phone a hand away, inside the square.');
+    session.startedAt = Date.now();
+    scanFrames(session, video, read);
   } catch (error) {
-    reportError('native', error, { where: 'camera' });
-    fallBack(error?.name === 'NotAllowedError'
-      ? 'Camera access is off for Rounds. Type the guest’s code word, number or last name, or allow the camera in the browser settings.'
-      : 'The camera is not available. Type the guest’s code word, number or last name.');
+    if (session.closed) return;
+    if (state.demo) {
+      // Most demo visitors have no camera, or say no: only an unexpected failure is reported.
+      if (!['NotAllowedError', 'NotFoundError', 'OverconstrainedError'].includes(error?.name)) reportError('native', error, { where: 'camera' });
+      $('.scanner-view')?.classList.add('no-camera');
+    } else {
+      reportError('native', error, { where: 'camera' });
+      return scanFallBack(error?.name === 'NotAllowedError'
+        ? 'Camera access is off for Rounds. Type the guest’s code word, number or last name, or allow the camera in the browser settings.'
+        : 'The camera is not available. Type the guest’s code word, number or last name.');
+    }
+  }
+  if (state.demo) demoAutoPick(session);
+}
+
+// Continuous focus where the camera offers it, and a torch button where the browser can switch the light (Android Chrome).
+function tuneCamera(session) {
+  const capabilities = session.track?.getCapabilities?.() ?? {};
+  if (capabilities.focusMode?.includes('continuous')) session.track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  const slot = $('#scanner-torch');
+  if (slot && capabilities.torch) slot.innerHTML = option('<span aria-hidden="true">⚡</span> Torch', 'scanner-torch', '', { className: 'scanner-btn', pressed: false, ariaLabel: 'Torch' });
+}
+
+async function toggleTorch() {
+  const session = scanSession;
+  if (!session?.track) return;
+  const on = !session.torch;
+  try {
+    await session.track.applyConstraints({ advanced: [{ torch: on }] });
+    session.torch = on;
+    const button = $('[data-action="scanner-torch"]');
+    button?.setAttribute('aria-pressed', String(on));
+    button?.classList.toggle('on', on);
+  } catch { setScanNote('This camera can’t switch its light on.', 'warning', 3000); }
+}
+
+// The camera cannot help: close it and put the bartender straight into the code search, with the reason.
+function scanFallBack(message) {
+  closeScanner();
+  toast(message, 'warning');
+  toCodeSearch();
+}
+
+// Every new camera frame is read (requestVideoFrameCallback where there is one); a frame that arrives while the last is
+// still being read is skipped. Reading pauses while a sheet is open over the camera.
+function scanFrames(session, video, read) {
+  const run = session.run;
+  const live = () => !session.closed && run === session.run;
+  const next = () => {
+    if (!live()) return;
+    if (typeof video.requestVideoFrameCallback === 'function') video.requestVideoFrameCallback(() => { tick(); });
+    else session.timer = setTimeout(tick, 100);
+  };
+  const tick = async () => {
+    if (!live()) return;
+    if (session.hit || dialog.open) { session.timer = setTimeout(next, 200); return; }
+    let results;
+    try {
+      results = await read(video);
+    } catch (error) {
+      if (!live()) return;
+      reportError('native', error, { where: 'camera' });
+      return scanFallBack('The camera stopped. Type the guest’s code word, number or last name.');
+    }
+    if (!live()) return;
+    const raw = results.find(match => parseScan(match.rawValue))?.rawValue;
+    const now = Date.now();
+    if (raw && raw === session.lastRaw && now < session.quietUntil) {
+      // The same code still in front of the camera after its sheet closed: wait until it has been out of view a moment.
+      session.quietUntil = now + 2000;
+    } else if (raw) {
+      await scanHit(session, raw);
+    } else {
+      if (results.length) session.strangers += 1;
+      if (now > scanNoteUntil) {
+        const waited = now - session.startedAt;
+        if (session.strangers >= 3) setScanNote('That QR isn’t a Rounds code. Ask the guest to open My orders in Rounds.', 'warning');
+        else if (waited > 8000) setScanNote('Still nothing? Ask them to turn their brightness up, or tap Number.');
+        else if (waited > 4000) setScanNote('Tilt their phone a little: glare hides the code.');
+      }
+    }
+    next();
+  };
+  next();
+}
+
+// A read: the reticle flashes green and the phone clinks (cue('scan') in applyScan). Without Keep scanning the camera
+// closes; with it, the result opens over the camera and scanning picks up when that sheet closes.
+async function scanHit(session, raw) {
+  session.hit = true;
+  session.lastRaw = raw;
+  session.strangers = 0;
+  $('.scanner-reticle')?.classList.add('hit');
+  if (!keepScanning()) closeScanner();
+  try {
+    await applyScan(raw);
+  } finally {
+    const resume = () => {
+      if (session.closed) return;
+      session.hit = false;
+      session.startedAt = Date.now();
+      session.quietUntil = Date.now() + 2000;
+      $('.scanner-reticle')?.classList.remove('hit');
+    };
+    if (session.closed) { /* closed: nothing to resume */ } else if (dialog.open) dialog.addEventListener('close', resume, { once: true });
+    else setTimeout(resume, 900);
   }
 }
 
-// Demo mode: the camera opens as usual and reads a real QR if one is held up; otherwise, after a moment, it "finds" a guest:
-// the one on this browser's Customer tab, else someone already waiting (a round or an open tab), else a new sample patron.
-async function demoCameraScan() {
-  openDialog('Scan guest QR', `<div class="stack"><div class="demo-viewfinder"><video id="pickup-camera" autoplay muted playsinline></video><span class="scanner-frame" aria-hidden="true"></span><span class="scanner-line" aria-hidden="true"></span></div><p id="scan-note" class="fine-print" role="status">Demo mode: hold up a guest’s QR, or wait a second and Rounds picks a guest for you.</p></div>`);
-  dialog.classList.add('scan-dialog');
-  const video = $('#pickup-camera');
-  let stream;
-  let closed = false;
-  let timer;
-  const stop = () => { clearInterval(timer); stream?.getTracks().forEach(track => track.stop()); };
-  dialog.addEventListener('close', () => { closed = true; stop(); dialog.classList.remove('scan-dialog'); }, { once: true });
-  try {
-    const read = await qrReader();
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-    if (closed) return stop();
-    video.srcObject = stream;
-    await video.play();
-    let busy = false;
-    timer = setInterval(async () => {
-      if (busy || closed) return;
-      busy = true;
-      try {
-        const raw = (await read(video)).find(match => parseScan(match.rawValue))?.rawValue;
-        if (raw && !closed) { dialog.close(); await applyScan(raw); }
-      } catch { /* the demo pick below still runs */ } finally { busy = false; }
-    }, 300);
-  } catch (error) {
-    // Most demo visitors have no camera, or say no: only an unexpected failure is reported.
-    if (!['NotAllowedError', 'NotFoundError', 'OverconstrainedError'].includes(error?.name)) reportError('native', error, { where: 'camera' });
-    video.closest('.demo-viewfinder')?.classList.add('no-camera');
+// Demo mode: the camera reads a real QR if one is held up; otherwise, after a moment, it "finds" a guest.
+function demoAutoPick(session) {
+  session.demoTimer = setTimeout(async () => {
+    if (session.closed || session.hit || session.keypad) return;
+    closeScanner();
+    await demoPickGuest();
+  }, matchMedia('(prefers-reduced-motion: reduce)').matches ? 400 : 1800);
+}
+
+// 123 Number: a big keypad with the order colours. Order numbers keep growing, so the last digits the guest reads out
+// match the end of the number. Waiting rounds and my own open rounds are shown; tap the right one.
+function keypadMatches() {
+  if (!keypad.digits && !keypad.color) return [];
+  const me = state.session?.actor.id;
+  return state.orders.filter(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment)
+    && ((!order.ownerId && order.payment.state === 'authorization_confirmed' && order.fulfillment === 'waiting') || order.ownerId === me)
+    && (!keypad.digits || String(order.number).endsWith(keypad.digits)) && (!keypad.color || clean(order.color) === keypad.color))
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, 6);
+}
+
+function keypadView() {
+  const colors = ['blue', 'green', 'lilac', 'coral', 'white'];
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'clear', '0', 'back'];
+  const matches = keypadMatches();
+  const label = key => key === 'clear' ? 'Clear' : key === 'back' ? '⌫' : key;
+  const list = !keypad.digits && !keypad.color ? '<p class="keypad-hint">Type the last digits of the guest’s number, or tap their colour.</p>'
+    : matches.length ? matches.map(order => option(`${identity(order)}<span class="keypad-name">${escape(order.customerName)}${order.ownerId ? ' · yours' : ''}</span>`, 'keypad-pick', order.id, { className: 'keypad-match', ariaLabel: `${order.color} ${order.number}, ${order.word}, ${order.customerName}` })).join('')
+    : '<p class="keypad-hint">No open round matches. Check the number, or try Last name.</p>';
+  return `<div class="keypad-view">
+    <div class="scanner-top">${option('<span aria-hidden="true">✕</span> Close', 'scanner-close', '', { className: 'scanner-btn', ariaLabel: 'Close scanner' })}<h2 id="scanner-title" class="scanner-title">Find by number</h2>${option('Camera', 'scan-camera', '', { className: 'scanner-btn', ariaLabel: 'Back to the camera' })}</div>
+    <div class="keypad-colors" role="group" aria-label="Colour">${colors.map(color => option(`<span class="sr-only">${human(color)}</span>`, 'keypad-color', color, { className: `keypad-color c-${color}${keypad.color === color ? ' selected' : ''}`, pressed: keypad.color === color, ariaLabel: human(color) })).join('')}</div>
+    <p class="keypad-display" aria-live="polite"><span class="sr-only">Typed: </span>${escape(keypad.digits) || '<span class="keypad-placeholder">Number</span>'}</p>
+    <div id="keypad-matches" class="keypad-matches">${list}</div>
+    <div class="keypad-keys" role="group" aria-label="Number keys">${keys.map(key => option(label(key), 'keypad-key', key, { className: `keypad-key${/\d/.test(key) ? '' : ' keypad-key-quiet'}`, ariaLabel: key === 'back' ? 'Delete' : key === 'clear' ? 'Clear' : key })).join('')}</div>
+  </div>`;
+}
+
+function showKeypad() {
+  const session = scanSession;
+  if (!session) return;
+  session.keypad = true;
+  stopCamera(session);
+  scanner.innerHTML = keypadView();
+  $('[data-action="keypad-key"][data-value="1"]')?.focus();
+}
+
+function redrawKeypad(focusAction, focusValue) {
+  if (!scanSession?.keypad) return;
+  scanner.innerHTML = keypadView();
+  $(`[data-action="${focusAction}"][data-value="${focusValue}"]`)?.focus();
+}
+
+function keypadKey(key) {
+  if (key === 'back') keypad.digits = keypad.digits.slice(0, -1);
+  else if (key === 'clear') { keypad.digits = ''; keypad.color = ''; }
+  else if (/^\d$/.test(key) && keypad.digits.length < 6) keypad.digits += key;
+  redrawKeypad('keypad-key', key);
+}
+
+async function backToCamera() {
+  const session = scanSession;
+  if (!session) return;
+  session.keypad = false;
+  session.hit = false;
+  session.strangers = 0;
+  scanner.innerHTML = scannerView();
+  await startCamera(session);
+}
+
+// A round picked on the keypad goes the same way as a scan without the QR's token: the claim sheet for a waiting round
+// (a scan-only bar still asks for the QR there), my own round to its hand-off or its ticket.
+function keypadPick(id) {
+  const order = findOrder(id);
+  if (!order) return;
+  closeScanner();
+  state.scanToken = '';
+  state.scanOrder = '';
+  if (!order.ownerId) { render(); return orderDialog(order, 'claim'); }
+  openMyRound(order);
+}
+
+// My own round, found by a scan or the keypad: hand it off if it's all made, else show its ticket in Making.
+function openMyRound(order) {
+  if (order.payment.state !== 'capture_confirmed' || order.fulfillment === 'held') {
+    cue('scan-miss');
+    toast('Payment is still being checked for this round. Don’t make or hand it off yet.', 'error');
+    return;
   }
-  $('.demo-viewfinder')?.classList.add('scanning');
-  await new Promise(resolve => setTimeout(resolve, matchMedia('(prefers-reduced-motion: reduce)').matches ? 400 : 1800));
-  if (closed) return;
-  dialog.close();
-  await demoPickGuest();
+  if (order.fulfillment === 'ready') return orderDialog(order, 'serve');
+  closeScanner();
+  state.barView = 'making';
+  state.makeBy = 'round';
+  state.flashTicket = order.id;
+  render();
+  $(`#ticket-${CSS.escape(order.id)}`)?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  setTimeout(() => { if (state.flashTicket === order.id) { state.flashTicket = ''; $(`#ticket-${CSS.escape(order.id)}`)?.classList.remove('ticket-flash'); } }, 2600);
 }
 
 async function demoPickGuest() {
@@ -4395,7 +4652,22 @@ const actionHandlers = {
   'clear-scan': () => { state.scanToken = ''; state.scanOrder = ''; render(); },
   'demo-scan': demoScan,
   'type-code': toCodeSearch,
+  'scanner-close': closeScanner,
+  'scanner-torch': toggleTorch,
+  'keep-scanning': () => {
+    const on = !keepScanning();
+    remember('keepScanning', on ? 'on' : 'off');
+    const button = $('[data-action="keep-scanning"]');
+    button?.setAttribute('aria-pressed', String(on));
+    button?.classList.toggle('on', on);
+  },
+  'scan-keypad': showKeypad,
+  'scan-camera': backToCamera,
+  'keypad-key': keypadKey,
+  'keypad-color': color => { keypad.color = keypad.color === color ? '' : color; redrawKeypad('keypad-color', color); },
+  'keypad-pick': keypadPick,
   'qr-full': showQrFull,
+  'qr-float': openFloatQr,
   'open-tab': () => tabHoldDialog({ title: 'Open a tab', amount: state.config?.tabHold ?? 6000 }),
   'tab-raise': id => tabHoldDialog({ title: 'More room on your tab', raise: id }),
   'tab-card-forget': id => tabCall(`/${encodeURIComponent(id)}/card`, {}, () => 'Saved card removed. You’ll approve more room yourself if you need it.'),
@@ -4484,6 +4756,13 @@ document.addEventListener('click', event => {
     errorLog.action = button.dataset.action;
     actionHandlers[button.dataset.action](button.dataset.value);
   }
+});
+
+// The number keypad also takes a keyboard's digits.
+scanner.addEventListener('keydown', event => {
+  if (!scanSession?.keypad || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (/^\d$/.test(event.key)) { event.preventDefault(); keypadKey(event.key); }
+  else if (event.key === 'Backspace') { event.preventDefault(); keypadKey('back'); }
 });
 
 document.addEventListener('change', event => {
