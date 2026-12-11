@@ -102,6 +102,28 @@ test('a chargeback is a warning with its deadline while open, and an error once 
   assert.equal(service.getOrder(manager, sold.id).payment.state, 'capture_confirmed');
 });
 
+test('break round 4: a late, older webhook never takes back a lost chargeback or a finished outside refund', async (t) => {
+  const { service } = setup(t);
+  const sold = await captured(service);
+  const paymentId = service.getOrder(manager, sold.id).payment.providerId;
+  const dispute = (state) => ({ event_id: randomUUID(), type: 'dispute.state.updated',
+    data: { object: { dispute: { id: 'dp-9', state, amount_money: { amount: 1000, currency: 'USD' }, disputed_payment: { payment_id: paymentId } } } } });
+  service.recordProviderEvent(dispute('LOST'));
+  // Square can deliver events out of order: an older "evidence required" arrives after the loss.
+  service.recordProviderEvent(dispute('EVIDENCE_REQUIRED'));
+  assert.ok(errors(service).includes('dispute_lost'));
+  const refund = (status) => ({ event_id: randomUUID(), type: 'refund.updated', data: { object: { refund: { id: 'rf-9', payment_id: paymentId,
+    location_id: 'LOC1', status, amount_money: { amount: 700, currency: 'USD' } } } } });
+  service.recordProviderEvent(refund('COMPLETED'));
+  service.recordProviderEvent(refund('PENDING'));
+  assert.ok(errors(service).includes('refund_outside_rounds'));
+  // A dispute still moving forward is updated as before.
+  const open = (state) => ({ ...dispute(state), data: { object: { dispute: { ...dispute(state).data.object.dispute, id: 'dp-10' } } } });
+  service.recordProviderEvent(open('EVIDENCE_REQUIRED'));
+  service.recordProviderEvent(open('WON'));
+  assert.ok(!findings(service).some((finding) => finding.code === 'payment_disputed'));
+});
+
 test('webhook signatures: Square’s HMAC over URL and body is accepted; any change, a wrong key or no signature is refused', () => {
   const key = 'test-signature-key';
   const url = 'https://rounds.example/api/webhooks/square';

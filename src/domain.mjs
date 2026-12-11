@@ -2153,12 +2153,14 @@ export class RoundsService {
       let objectId = null;
       if (event.type.startsWith('payment.')) { paymentId = object.payment?.id ?? null; objectId = paymentId; }
       const owner = () => this.#paymentOwner(paymentId);
+      // Square may deliver events out of order: a refund or dispute that has finished never goes back to an earlier state.
       if (event.type.startsWith('refund.') && object.refund?.id && object.refund.payment_id) {
         const refund = object.refund;
         paymentId = refund.payment_id;
         objectId = refund.id;
         this.#db.prepare(`INSERT INTO provider_refunds(id, payment_id, order_id, amount, status, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET amount = excluded.amount, status = excluded.status, updated_at = excluded.updated_at`)
+          ON CONFLICT(id) DO UPDATE SET amount = excluded.amount, status = excluded.status, updated_at = excluded.updated_at
+          WHERE provider_refunds.status NOT IN ('COMPLETED', 'FAILED', 'REJECTED')`)
           .run(refund.id, paymentId, owner()?.orderId ?? null, cents(refund.amount_money), String(refund.status ?? 'UNKNOWN'), now);
       }
       if (event.type.startsWith('dispute.')) {
@@ -2169,7 +2171,8 @@ export class RoundsService {
         if (id && paymentId) {
           const found = owner();
           this.#db.prepare(`INSERT INTO disputes(id, payment_id, order_id, venue_id, state, amount, reason, due_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET state = excluded.state, amount = excluded.amount, reason = excluded.reason, due_at = excluded.due_at, updated_at = excluded.updated_at`)
+            ON CONFLICT(id) DO UPDATE SET state = excluded.state, amount = excluded.amount, reason = excluded.reason, due_at = excluded.due_at, updated_at = excluded.updated_at
+            WHERE disputes.state NOT IN ('WON', 'LOST', 'ACCEPTED')`)
             .run(String(id), paymentId, found?.orderId ?? null, found?.venueId ?? null, String(dispute.state ?? 'UNKNOWN'), cents(dispute.amount_money),
               dispute.reason ? String(dispute.reason).slice(0, 100) : null, dispute.due_at ? String(dispute.due_at).slice(0, 40) : null, now);
         }

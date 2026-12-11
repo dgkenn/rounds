@@ -154,7 +154,9 @@ export class SquareConnections {
       throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before switching Square accounts.');
     }
     const keep = existing?.merchant_id === merchantId && locations.some((location) => location.id === existing.location_id) ? existing.location_id : null;
-    const locationId = keep ?? (locations.length === 1 ? locations[0].id : null);
+    const picked = keep ?? (locations.length === 1 ? locations[0].id : null);
+    // One Square location takes one bar's payments: a location another bar uses is never picked for this one.
+    const locationId = picked && !this.#locationTaken(picked, row.venue_id) ? picked : null;
     const expiresAt = Date.parse(token.body.expires_at ?? '') || null;
     const past = existing?.merchant_id === merchantId ? JSON.parse(existing.past_locations ?? '[]') : [];
     this.#db.prepare(`INSERT INTO square_connections(venue_id, merchant_id, business_name, location_id, locations, access_token, refresh_token,
@@ -213,11 +215,18 @@ export class SquareConnections {
       applePay: row.apple_pay, connectedAt: row.connected_at, refreshedAt: row.refreshed_at, problem: row.last_error };
   }
 
+  #locationTaken(locationId, venueId) {
+    return Boolean(this.#db.prepare('SELECT 1 FROM square_connections WHERE location_id = ? AND venue_id != ?').get(locationId, venueId));
+  }
+
   chooseLocation(venueId, locationId, { outstanding = () => false } = {}) {
     const row = this.#row(venueId);
     if (!row || row.state !== 'connected') throw new SquareConnectError(409, 'not_connected', 'Connect Square first.');
     if (!JSON.parse(row.locations).some((location) => location.id === locationId)) throw new SquareConnectError(422, 'invalid_location', 'Choose one of the bar’s Square locations.');
     if (row.location_id === locationId) return this.status(venueId);
+    if (this.#locationTaken(locationId, venueId)) {
+      throw new SquareConnectError(409, 'location_in_use', 'Another bar on Rounds takes payments at this Square location. Choose a different location.');
+    }
     if (row.location_id && outstanding(venueId)) throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before changing location.');
     this.#db.prepare('UPDATE square_connections SET location_id = ?, past_locations = ?, updated_at = ? WHERE venue_id = ?')
       .run(locationId, JSON.stringify(withLocation(JSON.parse(row.past_locations ?? '[]'), locationId)), this.#now(), venueId);
@@ -232,6 +241,13 @@ export class SquareConnections {
     if (outstanding(venueId)) throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before disconnecting Square.');
     const shared = this.#db.prepare(`SELECT 1 FROM square_connections WHERE merchant_id = ? AND venue_id != ? AND state = 'connected'`).get(row.merchant_id, venueId);
     const revokeAtSquare = row.state === 'connected' || String(row.last_error ?? '').startsWith('revoke_failed');
+    // Stop taking payments on this account first, then look again: a checkout that started before this is now visible, and
+    // none can start while Square is revoking.
+    this.#db.prepare(`UPDATE square_connections SET state = 'revoked', last_error = 'disconnecting', updated_at = ? WHERE venue_id = ?`).run(this.#now(), venueId);
+    if (outstanding(venueId)) {
+      this.#db.prepare('UPDATE square_connections SET state = ?, last_error = ?, updated_at = ? WHERE venue_id = ?').run(row.state, row.last_error, this.#now(), venueId);
+      throw new SquareConnectError(409, 'money_in_flight', 'Finish open tabs and pending payments before disconnecting Square.');
+    }
     if (!shared && revokeAtSquare) {
       const reply = await this.#call('/oauth2/revoke', { method: 'POST', client: true, body: { client_id: this.#applicationId,
         access_token: this.#open(venueId, 'access', row.access_token) } });

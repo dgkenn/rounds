@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createApplication } from '../src/server.mjs';
-import { roundsShare } from '../src/domain.mjs';
+import { RoundsService, roundsShare } from '../src/domain.mjs';
 import { SquareConnections, refreshEvery, tokenKey } from '../src/payments/square-connect.mjs';
 import { SquarePayments, squareSettings } from '../src/payments/square-provider.mjs';
 import { fakeSquare } from './fake-square.mjs';
@@ -452,6 +452,8 @@ test('review 4: webhooks for a bar’s earlier location still arrive after it ch
   assert.notDeepEqual(await send('LOC-1'), { ignored: true }, 'the earlier location is still the bar’s');
   assert.notDeepEqual(await send('LOC-2'), { ignored: true });
   assert.deepEqual(await send('LOC-SOMEONE-ELSE'), { ignored: true }, 'a payment Rounds never made, at a location no bar uses');
+  // Break round 4: an event without a location is recorded only if it is about a payment Rounds made.
+  assert.deepEqual(await send(undefined), { ignored: true });
 });
 
 test('review 5: a token renewal that races a reconnect never writes the old account’s token over the new one', async (t) => {
@@ -500,4 +502,58 @@ test('review 9: when Square doesn’t confirm a disconnect, Rounds stops using t
   assert.equal(square.revoked.size, 1, 'revoked at Square on the retry');
   assert.equal(connections.status('bar').connected, false);
   assert.deepEqual(connections.problems(), []);
+});
+
+// Break round 4: a bar's Square connection with a checkout racing the disconnect, and two bars on one Square location.
+function rig(t, { fetchWrap } = {}) {
+  const square = fakeSquare({ sellers: { ...sellers(), 'MERCHANT-TWO': { businessName: 'Two Rooms', code: 'code-two', locations: [location('LOC-T1'), location('LOC-T2')] } } });
+  const folder = mkdtempSync(join(tmpdir(), 'rounds-connect-race-'));
+  const fetchImpl = fetchWrap ? (url, init) => fetchWrap(url, init, square.fetchImpl) : square.fetchImpl;
+  const connections = new SquareConnections({ environment: 'sandbox', applicationId: 'sandbox-sq0idb-app', applicationSecret: 'test-only-secret', tokenKey: key,
+    redirectUrl: 'https://rounds.example/api/square/oauth/callback', dbPath: join(folder, 'square.sqlite'), fetchImpl });
+  const service = new RoundsService({ dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite'),
+    payments: () => new SquarePayments({ connections, journalPath: join(folder, 'square.sqlite'), fetchImpl }) });
+  t.after(() => { service.close(); connections.close(); rmSync(folder, { recursive: true, force: true }); });
+  const outstanding = (venueId) => service.moneyInFlight(venueId);
+  const connect = (venueId, code) => connections.complete({ ...begin(connections, venueId, 'manager-a'), code, outstanding });
+  return { square, connections, service, connect, outstanding };
+}
+
+test('break round 4: a checkout racing a disconnect is never stranded, and a new account can’t take over its money', async (t) => {
+  let release = null;
+  let revoking = null;
+  const seen = new Promise((resolve) => { revoking = resolve; });
+  const { square, connections, service, connect, outstanding } = rig(t, { fetchWrap: async (url, init, next) => {
+    if (String(url).endsWith('/oauth2/revoke')) { revoking(); await new Promise((resolve) => { release = resolve; }); }
+    return next(url, init);
+  } });
+  await connect('small-victories', 'code-bar');
+  const disconnecting = connections.disconnect('small-victories', { outstanding });
+  await seen;
+  // While Square is revoking, Rounds no longer takes payments on this account.
+  const guest = { venueId: 'small-victories', id: 'guest-a', role: 'customer' };
+  await assert.rejects(service.checkout(guest, orderInput()));
+  assert.equal(square.payments.size, 0, 'no hold placed on an account being disconnected');
+  release();
+  await disconnecting;
+  assert.equal(connections.status('small-victories').state, 'not_connected');
+});
+
+test('break round 4: two bars can’t take payments into the same Square location', async (t) => {
+  const { square, connections, connect } = rig(t);
+  await connect('small-victories', 'code-bar');
+  assert.equal(connections.status('small-victories').locationId, 'LOC-BAR');
+  square.sellers['MERCHANT-BAR'].codeUsed = false;
+  await connect('other-venue', 'code-bar');
+  // The only location is taken: the second bar is connected but must choose, and can't choose the first bar's location.
+  assert.equal(connections.status('other-venue').locationId, null);
+  assert.throws(() => connections.chooseLocation('other-venue', 'LOC-BAR'), { code: 'location_in_use' });
+  assert.equal(connections.venueForLocation('LOC-BAR'), 'small-victories');
+  // A bar with two locations can still use the one nobody else uses.
+  await connect('third-venue', 'code-two');
+  connections.chooseLocation('third-venue', 'LOC-T1');
+  square.sellers['MERCHANT-TWO'].codeUsed = false;
+  await connect('fourth-venue', 'code-two');
+  assert.throws(() => connections.chooseLocation('fourth-venue', 'LOC-T1'), { code: 'location_in_use' });
+  assert.equal(connections.chooseLocation('fourth-venue', 'LOC-T2').locationId, 'LOC-T2');
 });

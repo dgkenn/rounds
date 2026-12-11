@@ -397,7 +397,10 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           // refunds on earlier payments still arrive after it changes location or disconnects; review finding 4).
           const object = event?.data?.object ?? {};
           const paymentId = object.payment?.id ?? object.refund?.payment_id ?? object.dispute?.disputed_payment?.payment_id ?? object.dispute?.payment_id;
-          if (location && (connections ? !connections.venueForLocation(location) && !service.knowsPayment(paymentId) : location !== square.locationId)) {
+          // Without a location, only an event about a payment Rounds made is recorded (break round 4).
+          const ours = location ? (connections ? connections.venueForLocation(location) || service.knowsPayment(paymentId) : location === square.locationId)
+            : service.knowsPayment(paymentId);
+          if (!ours) {
             return json(200, { data: { ignored: true } });
           }
           return json(200, { data: service.recordProviderEvent(event) });
