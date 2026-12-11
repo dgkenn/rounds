@@ -129,3 +129,19 @@ test('a browser found signed out (the sign-in ended with the browser) forgets th
   await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
   await expect.poll(async () => Object.keys(await storedEntries(page))).toEqual([]);
 });
+
+test('signing out drops this browser’s notification subscription, so the next person here doesn’t get the last one’s notices', async ({ page }) => {
+  // Headless Chromium has no push service: the subscription is stood in for.
+  await page.addInitScript(() => {
+    window.__unsubscribed = 0;
+    const subscription = { unsubscribe: async () => { window.__unsubscribed += 1; return true; } };
+    const registration = { pushManager: { getSubscription: async () => subscription } };
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => registration,
+      register: async () => registration, ready: Promise.resolve(registration), addEventListener() {}, controller: null } });
+  });
+  await signInAsManager(page);
+  expect(await page.evaluate(() => window.__unsubscribed)).toBe(0);
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
+  expect(await page.evaluate(() => window.__unsubscribed)).toBe(1);
+});

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http2';
-import { generateKeyPairSync, randomUUID, verify } from 'node:crypto';
+import { createECDH, generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,7 +34,7 @@ function setup(t, options = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'rounds-notices-'));
   const apns = options.apns === undefined ? fakeApns() : options.apns;
   const service = new RoundsService({ dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite'), ...(apns && { apns }),
-    ...(options.staff && { staff: options.staff }) });
+    ...(options.staff && { staff: options.staff }), ...(options.push && { push: options.push }) });
   t.after(() => { service.close(); rmSync(folder, { recursive: true, force: true }); });
   return { service, apns, dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite') };
 }
@@ -199,9 +199,9 @@ test('removed staff and phones signed out everywhere stop hearing about orders',
   await service.claim({ ...bartender, id: 'bartender-b' }, placed.id, { version: placed.version, eligible: true, claimToken: placed.claimToken });
   await flushed(service);
   assert.equal(outbox(dbPath, `SELECT id FROM notice_outbox WHERE target = ?`, token(3)).length, 1);
-  assert.deepEqual(service.forgetAppDevices('guest-a'), { appDevices: 2 });
+  assert.deepEqual(service.forgetAppDevices('guest-a'), { appDevices: 2, pushSubscriptions: 0 });
   assert.equal(outbox(dbPath, `SELECT id FROM notice_outbox WHERE target IN (?, ?)`, token(3), token(4)).length, 0);
-  assert.deepEqual(service.forgetAppDevices('guest-a', { venueId: 'other-bar' }), { appDevices: 0 });
+  assert.deepEqual(service.forgetAppDevices('guest-a', { venueId: 'other-bar' }), { appDevices: 0, pushSubscriptions: 0 });
 });
 
 test('a declined refund does not repeat "your bartender has your order"', async (t) => {
@@ -218,6 +218,39 @@ test('a declined refund does not repeat "your bartender has your order"', async 
     code('refund_declined'));
   await flushed(service);
   assert.deepEqual(apns.sent.map((entry) => entry.payload.kind), ['claimed']);
+});
+
+test('browser notices: a browser that changes hands, a deleted account and "sign out other devices" leave nothing queued', async (t) => {
+  // The push service is unreachable, so every browser notice waits in the outbox for a retry.
+  const push = { fetchImpl: async () => { throw new Error('offline'); }, subject: 'https://rounds.example' };
+  const { service, dbPath } = setup(t, { apns: null, push });
+  const keys = () => ({ p256dh: createECDH('prime256v1').generateKeys().toString('base64url'), auth: Buffer.alloc(16, 7).toString('base64url') });
+  const browser = (name) => `https://fcm.googleapis.com/fcm/send/${name}`;
+  const queued = (endpoint) => outbox(dbPath, `SELECT id FROM notice_outbox WHERE transport = 'web' AND target = ?`, endpoint).length;
+  const claimOne = async (who) => {
+    const placed = await service.checkout(who, order());
+    await service.claim(bartender, placed.id, { version: placed.version, eligible: true, claimToken: placed.claimToken });
+    await flushed(service);
+  };
+  service.subscribePush(guest, { endpoint: browser('shared'), keys: keys() });
+  service.subscribePush(guest, { endpoint: browser('laptop'), keys: keys() });
+  await claimOne(guest);
+  assert.equal(queued(browser('shared')), 1);
+  // The same guest again: nothing changes hands.
+  service.subscribePush(guest, { endpoint: browser('shared'), keys: keys() });
+  assert.equal(queued(browser('shared')), 1);
+  // Someone else turns on notices in that browser: the first guest's queued notice must not reach them.
+  service.subscribePush(otherGuest, { endpoint: browser('shared'), keys: keys() });
+  assert.equal(queued(browser('shared')), 0);
+  // "Sign out other devices" forgets the guest's browsers too, with what is queued for them.
+  assert.equal(queued(browser('laptop')), 1);
+  assert.deepEqual(service.forgetAppDevices('guest-a'), { appDevices: 0, pushSubscriptions: 1 });
+  assert.equal(queued(browser('laptop')), 0);
+  // Deleting an account drops what is queued for its browsers.
+  await claimOne(otherGuest);
+  assert.equal(queued(browser('shared')), 1);
+  assert.deepEqual(service.forgetPerson('guest-b'), { pushSubscriptions: 1, appDevices: 0 });
+  assert.equal(queued(browser('shared')), 0);
 });
 
 test('closing a tab tells the guest the total charged', async (t) => {

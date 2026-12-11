@@ -244,6 +244,16 @@ async function bindAppPush(token) {
   try { await request('/push/app', { method: 'POST', body: { token } }); appPush.boundTo = who; } catch { /* Tried again next time. */ }
 }
 
+// Before signing out in a browser: drop its Web Push subscription, so the next person on this device doesn't see this person's
+// notices. The push service then refuses the old address and the server forgets it.
+async function unsubscribeBrowserPush() {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration?.();
+    const subscription = await registration?.pushManager?.getSubscription();
+    await subscription?.unsubscribe();
+  } catch { /* No subscription, or no service worker here. */ }
+}
+
 // Before signing out: this phone stops getting this person's notices.
 async function unbindAppPush() {
   if (!appPush.token) return;
@@ -930,6 +940,7 @@ function exitDemo() {
 
 async function signOut() {
   await unbindAppPush();
+  await unsubscribeBrowserPush();
   try { await request('/logout', { method: 'POST', body: {}, token: null }); } catch { /* The cookie expires on its own. */ }
   showSignIn();
   await forgetWorkspace({ preferences: true });

@@ -1648,8 +1648,8 @@ export class RoundsService {
   // A deleted account's notification addresses (as guest and as manager, at every bar). Its orders stay as receipts.
   forgetPerson(userId) {
     requireCondition(typeof userId === 'string' && userId.length > 0, 422, 'invalid_person', 'Which account to forget is missing.');
-    return { pushSubscriptions: Number(this.#db.prepare('DELETE FROM push_subscriptions WHERE customer_id = ?').run(userId).changes),
-      appDevices: Number(this.#db.prepare('DELETE FROM apns_devices WHERE person_id = ?').run(userId).changes) };
+    const { pushSubscriptions, appDevices } = this.forgetAppDevices(userId);
+    return { pushSubscriptions, appDevices };
   }
 
   // A guest subscribes for tab notices; a manager subscribes a phone for monitoring alerts (src/alerts.mjs).
@@ -1660,6 +1660,11 @@ export class RoundsService {
     const { endpoint, keys } = request;
     requireCondition(isPushEndpoint(endpoint) && isPushKeys(keys), 422, 'invalid_subscription', 'This browser’s notification subscription is not supported.');
     transaction(this.#db, () => {
+      // A browser that changes hands drops anything still queued for the last person.
+      const before = this.#db.prepare('SELECT venue_id, customer_id, role FROM push_subscriptions WHERE endpoint = ?').get(endpoint);
+      if (before && (before.venue_id !== actor.venueId || before.customer_id !== actor.id || before.role !== actor.role)) {
+        this.#db.prepare(`DELETE FROM notice_outbox WHERE transport = 'web' AND target = ?`).run(endpoint);
+      }
       this.#db.prepare(`INSERT INTO push_subscriptions(endpoint, venue_id, customer_id, role, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(endpoint) DO UPDATE SET venue_id = excluded.venue_id, customer_id = excluded.customer_id, role = excluded.role, p256dh = excluded.p256dh, auth = excluded.auth`)
         .run(endpoint, actor.venueId, actor.id, actor.role, keys.p256dh, keys.auth, Date.now());
@@ -1725,17 +1730,22 @@ export class RoundsService {
     return { removed };
   }
 
-  // "Sign out other devices" (a lost phone) and removal from a bar's staff: the person's phones stop hearing anything, including
-  // notices still waiting to be retried. The phone in hand registers again on its next load.
+  // "Sign out other devices" (a lost phone), removal from a bar's staff and account deletion: the person's phones and browsers
+  // stop hearing anything, including notices still waiting to be retried. The app in hand registers again on its next load.
   forgetAppDevices(personId, { venueId = null, roles = null } = {}) {
+    const wanted = (row) => (venueId === null || row.venue_id === venueId) && (roles === null || roles.includes(row.role));
     return transaction(this.#db, () => {
-      const devices = this.#db.prepare('SELECT token, venue_id, role FROM apns_devices WHERE person_id = ?').all(personId)
-        .filter((row) => (venueId === null || row.venue_id === venueId) && (roles === null || roles.includes(row.role)));
+      const devices = this.#db.prepare('SELECT token, venue_id, role FROM apns_devices WHERE person_id = ?').all(personId).filter(wanted);
       for (const { token } of devices) {
         this.#db.prepare('DELETE FROM apns_devices WHERE token = ?').run(token);
         this.#db.prepare(`DELETE FROM notice_outbox WHERE transport = 'apns' AND target = ?`).run(token);
       }
-      return { appDevices: devices.length };
+      const browsers = this.#db.prepare('SELECT endpoint, venue_id, role FROM push_subscriptions WHERE customer_id = ?').all(personId).filter(wanted);
+      for (const { endpoint } of browsers) {
+        this.#db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
+        this.#db.prepare(`DELETE FROM notice_outbox WHERE transport = 'web' AND target = ?`).run(endpoint);
+      }
+      return { appDevices: devices.length, pushSubscriptions: browsers.length };
     });
   }
 
