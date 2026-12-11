@@ -86,13 +86,15 @@ jobs:
 
       - name: Put the App Store Connect key on disk
         if: env.HAS_KEY == 'true'
+        working-directory: ios-app
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey.p8
+        # Rebuilt from the key text, so a paste without its BEGIN and END lines, or on one line, still works.
         run: |
           umask 077
           mkdir -p "$RUNNER_TEMP/keys"
-          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+          node scripts/asc.mjs key
 
       - name: Check the App Store Connect setup
         if: env.HAS_KEY == 'true'
@@ -100,7 +102,7 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
+          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey.p8
         run: |
           echo "TEAM_ID=$(node scripts/asc.mjs team "$BUNDLE_ID")" >> "$GITHUB_ENV"
           node scripts/asc.mjs app "$BUNDLE_ID"
@@ -111,9 +113,12 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
+          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey.p8
         run: |
           set -o pipefail
+          # A space or line break pasted around a secret would break xcodebuild's key lookup.
+          ASC_KEY_ID="$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]')"
+          ASC_ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]')"
           AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           BUILD="${{ github.run_number }}.${{ github.run_attempt }}"
           xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination 'generic/platform=iOS' \

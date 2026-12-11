@@ -4,11 +4,33 @@
 //   node scripts/asc.mjs app <bundle id>    fails with a clear message if App Store Connect has no app for it
 //   node scripts/asc.mjs capabilities <bundle id>   turns on Push Notifications and Associated Domains for the
 //                                                   App ID when they are off (App.entitlements needs both)
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createPrivateKey, sign } from 'node:crypto';
 
 const [command, bundleId] = process.argv.slice(2);
 const { ASC_KEY_PATH: keyPath } = process.env;
+
+// The .p8 as pasted into the secret: with or without its BEGIN and END lines, on one line, with "\n" typed out, with
+// spaces or Windows line ends. Rebuilt from the key text alone; the key is never printed.
+function readKey(text) {
+  const body = String(text ?? '').replace(/\\n/g, '\n').replace(/-----(BEGIN|END)[A-Z ]*-----/g, '').replace(/\s+/g, '');
+  if (!body) return { problem: 'ASC_KEY_P8 is empty.' };
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return { problem: 'ASC_KEY_P8 holds something other than key text. Open the AuthKey_XXXXXXXXXX.p8 file in a text editor and paste all of it.' };
+  try {
+    const key = createPrivateKey({ key: Buffer.from(body, 'base64'), format: 'der', type: 'pkcs8' });
+    if (key.asymmetricKeyType !== 'ec') return { problem: 'ASC_KEY_P8 is a private key, but not an Apple .p8 key.' };
+    return { key, pem: key.export({ format: 'pem', type: 'pkcs8' }) };
+  } catch { return { problem: 'ASC_KEY_P8 is not a complete .p8 key (part of it is missing, or it is a different file). Paste the whole file, including its BEGIN and END lines.' }; }
+}
+
+// Writes the key from ASC_KEY_P8 to ASC_KEY_PATH as a clean .p8 that xcodebuild can read.
+if (command === 'key') {
+  const { pem, problem } = readKey(process.env.ASC_KEY_P8);
+  if (problem) { console.log(`::error title=App Store Connect::${problem}`); process.exit(1); }
+  writeFileSync(keyPath, pem, { mode: 0o600 });
+  console.log('Key written.');
+  process.exit(0);
+}
 // A space or line break pasted into a secret makes Apple refuse the key, so both are trimmed (and named, never shown).
 const keyId = process.env.ASC_KEY_ID?.trim();
 const issuer = process.env.ASC_ISSUER_ID?.trim();
@@ -21,10 +43,9 @@ if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(issu
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const now = Math.floor(Date.now() / 1000);
 const unsigned = `${b64({ alg: 'ES256', kid: keyId, typ: 'JWT' })}.${b64({ iss: issuer, iat: now, exp: now + 900, aud: 'appstoreconnect-v1' })}`;
-let token;
-try {
-  token = `${unsigned}.${sign('sha256', Buffer.from(unsigned), { key: createPrivateKey(readFileSync(keyPath, 'utf8')), dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
-} catch { stop('ASC_KEY_P8 is not a valid .p8 key. Paste the whole file, including its BEGIN and END lines.'); }
+const { key, problem } = readKey(readFileSync(keyPath, 'utf8'));
+if (problem) stop(problem);
+const token = `${unsigned}.${sign('sha256', Buffer.from(unsigned), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
 
 const reason = async (response) => {
   try { const body = await response.json(); return body.errors?.map((error) => error.detail ?? error.title).join(' ').slice(0, 300) || 'no detail'; } catch { return 'no detail'; }
