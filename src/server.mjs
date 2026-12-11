@@ -12,6 +12,7 @@ import { createAlerts } from './alerts.mjs';
 import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
 import { Identity, normalEmail, ownerId, rememberSeconds } from './identity.mjs';
+import { checkRegistration, checkSignIn, deviceName, registrationOptions, responseShape, signInOptions } from './passkeys.mjs';
 import { createMailer, resetEmail, verificationEmail } from './email.mjs';
 import { barDirectory } from './bars.mjs';
 import { SquarePayments, squareSettings } from './payments/square-provider.mjs';
@@ -267,6 +268,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     `${accountName}=${value}; Path=/; HttpOnly; SameSite=Strict${publicHost ? '; Secure' : ''}${remember === null ? '; Max-Age=0' : remember ? `; Max-Age=${seconds}` : ''}`,
     ...(publicHost ? [clearLegacyCookie] : [])];
   // Ties a Google or Apple round trip to this browser. Apple answers with a cross-site POST, so it must be SameSite=None.
+  // Ties a Face ID sign-in to the browser that asked for its challenge (docs/superpowers/specs/2026-12-11-passkeys-design.md).
+  const passkeyCookie = (value) => `rounds_passkey=${value}; Path=/api/passkeys/; HttpOnly; SameSite=Strict; Max-Age=${value ? 300 : 0}${publicHost ? '; Secure' : ''}`;
   const binderCookie = (value) => `rounds_signin=${value}; Path=/auth/; HttpOnly; Max-Age=${value ? 600 : 0}; ${publicHost ? 'SameSite=None; Secure' : 'SameSite=Lax'}`;
   if (appLinks && (!/^[A-Z0-9]{10}$/.test(appLinks.teamId ?? '') || !/^[A-Za-z0-9.-]{3,155}$/.test(appLinks.bundleId ?? ''))) throw new Error('App links need a 10-character Team ID and a bundle ID.');
   const appId = appLinks && `${appLinks.teamId}.${appLinks.bundleId}`;
@@ -402,7 +405,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const now = Date.now();
         if (known || req.method !== 'GET') {
           // Session-less writes are split by purpose, so junk requests with made-up tokens cannot stop people signing on.
-          const purpose = path === '/api/session' ? 'session' : path === '/api/login' ? 'login' : 'other';
+          const purpose = path === '/api/session' ? 'session' : path === '/api/login' || path.startsWith('/api/passkeys/') ? 'login' : 'other';
           spend(known ? `session:${known}` : `address:${address}:${purpose}`, now);
         }
         if (req.method === 'GET' && path === '/api/health') return json(200, { data: { mode: live ? 'live' : mode, productionEnabled: live, toastMode: toast.mode, commit, startedAt } });
@@ -519,7 +522,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           return json(200, { data: { ...identity.profile(userId), required: true } });
         };
         if (req.method === 'GET' && path === '/api/sign-in-options') {
-          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), appleNative: Boolean(providers.apple?.finishNative), demo: Boolean(demoWorld), venues, renamedVenues,
+          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), passkeys: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), appleNative: Boolean(providers.apple?.finishNative), demo: Boolean(demoWorld), venues, renamedVenues,
             email: Boolean(identity) && mailer.configured, outbox: Boolean(identity && mailer.outbox) } });
         }
         if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: connections ? { ...paymentOptions, locations: barLocations() } : paymentOptions });
@@ -539,6 +542,33 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           // Only the account's own count: a sign-in to an account you own must not reset your address (security finding 4).
           addressFailures.forgive(address); accountFailures.clear(`${lockKey}\n${address}`); accountWide.clear(lockKey);
           return signedInAs(userId, body.remember === true);
+        }
+        // Face ID: a passkey on this phone signs in to the account it was added to. Never in the demo world.
+        if (req.method === 'POST' && (path === '/api/passkeys/options' || path === '/api/passkeys/sign-in')) {
+          if (!identity) throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
+          refuseDemo();
+          const body = await bodyOf(req);
+          if (addressFailures.locked(address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many failed sign-ins. Try again in 15 minutes.'); }
+          const rpID = new URL(siteOrigin).hostname;
+          if (path === '/api/passkeys/options') {
+            const binder = randomBytes(32).toString('base64url');
+            const challenge = identity.createPasskeyChallenge('sign-in', { binder, remember: body.remember === true });
+            res.setHeader('Set-Cookie', passkeyCookie(binder));
+            return json(200, { data: await signInOptions({ rpID, challenge }) });
+          }
+          // Counted before the check, like a password; forgiven when it works.
+          addressFailures.fail(address);
+          const response = responseShape(body.response, 'sign-in');
+          const found = identity.passkeyCredential(response.id);
+          if (!found) throw fail(401, 'PASSKEY_UNKNOWN', 'This passkey isn’t on a Rounds account. Sign in another way, then add Face ID in Account.');
+          const binder = readCookie(req.headers.cookie, 'rounds_passkey');
+          let taken = null;
+          const { newCounter } = await checkSignIn({ response, origin: siteOrigin, rpID, credential: found.credential,
+            takeChallenge: (challenge) => Boolean(taken = identity.takePasskeyChallenge(challenge, 'sign-in', { binder })) });
+          if (!taken || !identity.usePasskey(found.credential.id, found.credential.counter, newCounter)) throw fail(401, 'PASSKEY_FAILED', 'Face ID sign-in didn’t work. Try again, or use your password.');
+          addressFailures.forgive(address);
+          res.setHeader('Set-Cookie', [passkeyCookie(''), ...accountCookie(identity.createSession(found.userId, taken.remember), taken.remember)]);
+          return json(200, { data: { ...identity.profile(found.userId), required: true } });
         }
         if (req.method === 'POST' && path === '/api/signup') {
           if (!identity) throw fail(404, 'NOT_FOUND', 'Sign-up is not set up on this server.');
@@ -639,6 +669,22 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             }
           };
           if (action === 'settings') { identity.updateSettings(signedIn, body); return json(200, { data: profile() }); }
+          // Face ID: add (password or a fresh sign-in first, then the phone makes the passkey), or remove.
+          if (action === 'passkey-options') {
+            await checked(() => identity.confirmForPasskey(signedIn, body.password, accountToken));
+            const current = identity.profile(signedIn);
+            const challenge = identity.createPasskeyChallenge('register', { userId: signedIn });
+            return json(200, { data: await registrationOptions({ rpID: new URL(siteOrigin).hostname, userId: signedIn, userName: current.email ?? current.name,
+              displayName: current.name, challenge, existing: current.passkeys.map((passkey) => passkey.id) }) });
+          }
+          if (action === 'passkey') {
+            const response = responseShape(body.response, 'register');
+            const added = await checkRegistration({ response, origin: siteOrigin, rpID: new URL(siteOrigin).hostname,
+              takeChallenge: (challenge) => Boolean(identity.takePasskeyChallenge(challenge, 'register', { userId: signedIn })) });
+            identity.addPasskey(signedIn, { ...added, name: deviceName(req.headers['user-agent']) });
+            return json(200, { data: profile() });
+          }
+          if (action === 'passkey-remove') { identity.removePasskey(signedIn, body.id); return json(200, { data: profile() }); }
           if (action === 'confirm-age') { identity.confirmAdult(signedIn); return json(200, { data: profile() }); }
           if (action === 'password') {
             await checked(() => identity.setPassword(signedIn, { current: body.current, next: body.next }, accountToken));

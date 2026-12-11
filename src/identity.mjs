@@ -14,6 +14,8 @@ export const rememberSeconds = 30 * 86400;
 const browserSessionMs = 12 * 3600_000;
 const inviteMs = 7 * 86400_000;
 const stateMs = 10 * 60_000;
+const passkeyChallengeMs = 5 * 60_000;
+export const passkeyLimit = 10;
 // Email links: confirming an address works for 24 hours, a password reset for 30 minutes. Each works once.
 export const verifyMs = 24 * 3600_000;
 export const resetMs = 30 * 60_000;
@@ -72,7 +74,15 @@ export class Identity {
       CREATE TABLE IF NOT EXISTS email_tokens (
         token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, purpose TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
         email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER);
-      CREATE INDEX IF NOT EXISTS email_tokens_user ON email_tokens (user_id, purpose);`);
+      CREATE INDEX IF NOT EXISTS email_tokens_user ON email_tokens (user_id, purpose);
+      -- Passkeys (Face ID): the public key only, docs/superpowers/specs/2026-12-11-passkeys-design.md.
+      CREATE TABLE IF NOT EXISTS passkeys (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL CHECK (counter >= 0),
+        transports TEXT NOT NULL DEFAULT '[]', name TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER);
+      CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys (user_id);
+      CREATE TABLE IF NOT EXISTS passkey_challenges (
+        challenge_hash TEXT PRIMARY KEY, purpose TEXT NOT NULL CHECK (purpose IN ('register', 'sign-in')), user_id TEXT,
+        binder_hash TEXT, remember INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL);`);
     // Added after launch: guest settings and the 21+ confirmation. ADD COLUMN fails harmlessly once it exists.
     for (const column of ["settings TEXT NOT NULL DEFAULT '{}'", 'adult_confirmed_at INTEGER']) {
       try { db.exec(`ALTER TABLE users ADD COLUMN ${column}`); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
@@ -110,6 +120,7 @@ export class Identity {
     this.#db.prepare('DELETE FROM sign_in_states WHERE expires_at < ?').run(now);
     // Used and expired links are kept a day so a late click still gets a clear "already used" or "expired" answer.
     this.#db.prepare('DELETE FROM email_tokens WHERE expires_at < ?').run(now - 86400_000);
+    this.#db.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').run(now);
   }
 
   #tx(work) {
@@ -336,7 +347,90 @@ export class Identity {
     const roles = Object.fromEntries(this.#db.prepare('SELECT venue_id, role FROM staff WHERE user_id = ?').all(userId).map((row) => [row.venue_id, row.role]));
     return { userId, name: user.name, email: user.email, owner: false, username: user.email ?? user.name, roles,
       settings: this.#settings(user), hasPassword: Boolean(user.password_hash), linked: { google: Boolean(user.google_sub), apple: Boolean(user.apple_sub) },
-      emailVerified: Boolean(user.email && user.email_verified), adultConfirmed: Boolean(user.adult_confirmed_at), memberSince: user.created_at };
+      emailVerified: Boolean(user.email && user.email_verified), adultConfirmed: Boolean(user.adult_confirmed_at), memberSince: user.created_at,
+      passkeys: this.passkeysFor(userId) };
+  }
+
+  // ---- Passkeys (Face ID) --------------------------------------------------------------------------------------------
+  // The WebAuthn checks themselves are in src/passkeys.mjs; this keeps the records. Challenges are stored as hashes and
+  // work once: taking one deletes it, whatever happens next.
+
+  createPasskeyChallenge(purpose, { userId = null, binder = null, remember = false } = {}) {
+    if (purpose === 'register') this.#user(userId);
+    const challenge = token();
+    this.#db.prepare('INSERT INTO passkey_challenges VALUES (?, ?, ?, ?, ?, ?)')
+      .run(digest(challenge), purpose, userId, binder ? digest(binder) : null, Number(Boolean(remember)), Date.now() + passkeyChallengeMs);
+    return challenge;
+  }
+
+  // A sign-in challenge belongs to the browser that asked for it (binder); a registration challenge to the account.
+  takePasskeyChallenge(challenge, purpose, { userId = null, binder = null } = {}) {
+    if (!isToken(challenge)) return null;
+    const row = this.#db.prepare('DELETE FROM passkey_challenges WHERE challenge_hash = ? RETURNING *').get(digest(challenge));
+    if (!row || row.purpose !== purpose || row.expires_at < Date.now()) return null;
+    if (purpose === 'register' && (!userId || row.user_id !== userId)) return null;
+    if (purpose === 'sign-in' && (!isToken(binder) || row.binder_hash !== digest(binder))) return null;
+    return { remember: Boolean(row.remember), userId: row.user_id };
+  }
+
+  // Adding a passkey is a new way into the account, so a stolen session alone must not be enough: an account with a
+  // password confirms it; one without (Google or Apple only) must have signed in within the last 15 minutes.
+  async confirmForPasskey(userId, password, sessionToken) {
+    const user = this.#user(userId);
+    if (user.password_hash) {
+      if (!(await verifyPassword(typeof password === 'string' ? password : '', user.password_hash))) throw fail(403, 'WRONG_PASSWORD', 'Your password is not right.');
+      return;
+    }
+    const row = isToken(sessionToken) ? this.#db.prepare('SELECT remember, expires_at FROM user_sessions WHERE token_hash = ? AND user_id = ?').get(digest(sessionToken), userId) : null;
+    const startedAt = row ? row.expires_at - (row.remember ? rememberSeconds * 1000 : browserSessionMs) : 0;
+    if (Date.now() - startedAt > 15 * 60_000) throw fail(403, 'SIGN_IN_AGAIN', 'For your safety, sign out and sign in again with Google or Apple, then add Face ID.');
+  }
+
+  passkeysFor(userId) {
+    return this.#db.prepare('SELECT id, name, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at').all(userId)
+      .map((row) => ({ id: row.id, name: row.name, createdAt: row.created_at, lastUsedAt: row.last_used_at }));
+  }
+
+  // The stored credential for a sign-in, and whose it is. Null for an unknown id or an account that no longer exists.
+  passkeyCredential(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,1400}$/.test(id)) return null;
+    const row = this.#db.prepare('SELECT passkeys.* FROM passkeys JOIN users ON users.id = passkeys.user_id WHERE passkeys.id = ?').get(id);
+    if (!row) return null;
+    let transports = [];
+    try { transports = JSON.parse(row.transports); } catch { transports = []; }
+    return { userId: row.user_id, credential: { id: row.id, publicKey: new Uint8Array(Buffer.from(row.public_key, 'base64url')), counter: row.counter, transports } };
+  }
+
+  addPasskey(userId, { id, publicKey, counter, transports, name }) {
+    this.#user(userId);
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,1400}$/.test(id)) throw fail(422, 'PASSKEY_INVALID', 'That passkey could not be saved.');
+    return this.#tx(() => {
+      const count = this.#db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id = ?').get(userId).count;
+      if (count >= passkeyLimit) throw fail(409, 'PASSKEY_LIMIT', `An account can have ${passkeyLimit} passkeys. Remove one first.`);
+      try {
+        this.#db.prepare('INSERT INTO passkeys (id, user_id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(id, userId, Buffer.from(publicKey).toString('base64url'), counter, JSON.stringify(Array.isArray(transports) ? transports.filter((entry) => typeof entry === 'string').slice(0, 8) : []),
+            cleanName(name, 'Passkey'), Date.now());
+      } catch (error) {
+        if (/UNIQUE|PRIMARY KEY/.test(error.message)) throw fail(409, 'PASSKEY_EXISTS', 'That passkey is already on an account.');
+        throw error;
+      }
+      return this.passkeysFor(userId);
+    });
+  }
+
+  // After a verified sign-in: the counter moves only from the value that was checked, so two sign-ins racing with the
+  // same counter cannot both pass.
+  usePasskey(id, checkedCounter, newCounter) {
+    const result = this.#db.prepare('UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ? AND counter = ?').run(newCounter, Date.now(), id, checkedCounter);
+    return result.changes === 1;
+  }
+
+  removePasskey(userId, id) {
+    this.#user(userId);
+    const result = this.#db.prepare('DELETE FROM passkeys WHERE user_id = ? AND id = ?').run(userId, typeof id === 'string' ? id : '');
+    if (!result.changes) throw fail(404, 'PASSKEY_NOT_FOUND', 'That passkey is not on your account.');
+    return this.passkeysFor(userId);
   }
 
   // ---- Account settings (guests and staff; the owner's sign-in lives in the server environment) ------------------------
@@ -424,6 +518,8 @@ export class Identity {
     this.#tx(() => {
       this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM email_tokens WHERE user_id = ?').run(userId);
+      this.#db.prepare('DELETE FROM passkeys WHERE user_id = ?').run(userId);
+      this.#db.prepare('DELETE FROM passkey_challenges WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM staff WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM users WHERE id = ?').run(userId);
     });

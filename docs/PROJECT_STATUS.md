@@ -2,6 +2,56 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Sign in with Face ID (passkeys) (2026-12-11, plan item)
+
+Design: `docs/superpowers/specs/2026-12-11-passkeys-design.md`.
+
+**What a guest or staff member sees**
+- **Account → Face ID & passkeys → Add Face ID** (Touch ID on a Mac, "a passkey" elsewhere). Up to 10 per account. Each is named after the device and shows when it was added and last used. Each can be removed.
+- **Sign in with Face ID** on the sign-in screen. It needs no email: the phone offers the passkeys it has for this site. "Keep me signed in" works as it does with a password.
+- The iPhone app already lists the site under `webcredentials`, so the same passkey works in Safari and in the app.
+
+**Rules (server)**
+- `@simplewebauthn/server`, pinned to 13.3.3. Verification is required (Face ID or passcode, not just a tap). Attestation: none.
+- Challenges are random, stored only as a hash, live 5 minutes and work once.
+  - A sign-in challenge is tied to the browser that asked for it by an HttpOnly, SameSite=Strict cookie.
+  - An add challenge is tied to the signed-in account.
+- **Adding a passkey needs the account password.** An account with no password (Apple or Google sign-in) must have signed in within the last 15 minutes. A phone left signed in can't be given a new way in.
+- The signature counter must go up when the phone keeps one. The update is compare-and-set, so two sign-ins racing on one counter can't both pass.
+- Passkey sign-in failures count toward the same per-address lockout as passwords.
+- Deleting the account deletes its passkeys. Nobody can remove another account's passkey.
+- The owner's sign-in and demo mode don't have passkeys: the demo refuses all five routes.
+- Signing out on the Account page no longer leaves the next sign-in on that page (found by the browser test).
+
+Tests:
+- `test/passkeys.test.mjs` (10), with a software authenticator (ES256, a hand-built "none" attestation). It covers:
+  - add, then sign in;
+  - a replayed challenge, another browser's challenge, no cookie, wrong origin, wrong host, unknown challenge;
+  - no user verification, on add and on sign-in;
+  - a counter replay, and two sign-ins racing (one wins);
+  - the password rule, the 15-minute rule, signed out, the owner, another user's add challenge;
+  - removing another account's passkey, account deletion, the same passkey on two accounts;
+  - demo refusal, a malformed response, the lockout.
+- `test/browser/passkeys.spec.mjs` uses Chromium's virtual authenticator. It adds Face ID on the Account page, signs out, signs in with it alone, removes it, and checks the removed passkey no longer opens the account.
+
+Mutation checks (each broke a test, then restored):
+- no browser binding;
+- a reusable challenge;
+- an add challenge not tied to the account;
+- no counter compare-and-set;
+- removing any account's passkey;
+- no 15-minute rule;
+- no password to add;
+- sign-in without verification;
+- add without verification;
+- demo reaching passkey sign-in;
+- no lockout count.
+
+**Not built / not verified**
+- Not tried on a real iPhone (Safari or the app) or a real Android phone. Face ID itself can only be checked on a device.
+- No email to the account when a passkey is added.
+- A passkey can't create an account: it is added to an existing one.
+
 ## Full-screen scanner, and the pickup QR one tap away (2026-12-11, plan item, owner decisions)
 
 Built from the bartender strategy §7 (`docs/superpowers/specs/2026-12-11-bartender-app-strategy.md`).

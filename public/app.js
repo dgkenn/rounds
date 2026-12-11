@@ -237,6 +237,7 @@ const scanner = $('#scanner');
 
 const symbols = {
   scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M4 12h16"/>',
+  faceid: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/><path d="M9 9v1.5M15 9v1.5M12 9v4h-1M9.5 16a3.5 3.5 0 0 0 5 0"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
 };
@@ -949,6 +950,7 @@ function signInScreen() {
     ${state.authNotice ? `<p class="notice sign-in-done" role="status">${escape(state.authNotice)}</p>` : ''}
     <p class="sign-in-note">Simulated payments and POS. No real charges.</p>
     ${demoButton()}
+    ${!signUp && options.passkeys && passkeysReady() ? `<div class="provider-list">${option(`${icon('faceid')}<span>Sign in with ${faceIdName()}</span>`, 'passkey-sign-in', '', { className: 'btn provider-button passkey-button wide', disabled: state.busy })}</div>` : ''}
     ${providers ? `<div class="provider-list">${providers}</div><p class="or-divider"><span>or use email</span></p>` : ''}
     <form id="sign-in-form" class="sign-in-form" novalidate data-mode="${signUp ? 'sign-up' : 'sign-in'}">
       ${fields}
@@ -1149,7 +1151,7 @@ function pickBar(id) {
 
 function showSignIn(message = '') {
   workspaceVersion += 1;
-  Object.assign(state, { signIn: true, signInError: message, account: null, loading: false, session: null, busy: false, directory: [], staffAdmin: null, inviteLink: null });
+  Object.assign(state, { signIn: true, signInError: message, account: null, accountPage: false, loading: false, session: null, busy: false, directory: [], staffAdmin: null, inviteLink: null });
   render();
 }
 
@@ -3364,6 +3366,7 @@ function accountPage() {
       <button class="btn" type="submit"${state.busy ? ' disabled' : ''}>${account.hasPassword ? 'Change password' : 'Add password'}</button>` : ''}
       <div class="account-row"><div><strong>Lost a phone?</strong><p class="muted">Sign out everywhere except here.</p></div>${option('Sign out other devices', 'sign-out-others', '', { className: 'btn' })}</div>
     </form>
+    ${passkeyCard(account)}
     <div class="account-card danger-zone"><h2>Delete account</h2><p class="muted">Removes your sign-in, settings and any staff access. Past orders stay in the bar’s records as receipts.</p>${option('Delete my account', 'delete-account', '', { className: 'btn btn-danger' })}</div>
   </section>`;
 }
@@ -3378,6 +3381,84 @@ function emailStatus(account) {
   const actions = !account.emailVerified && state.options?.email
     ? `<div class="email-actions">${option('Resend link', 'resend-verification', '', { className: 'btn', disabled: state.busy })}${state.options?.outbox ? option('Open local outbox', 'open-outbox', '', { className: 'btn btn-quiet' }) : ''}</div>` : '';
   return `<div class="account-row email-status"><div><strong>Email</strong><p class="email-line"><span>${escape(account.email)}</span> ${badge}</p>${note}</div>${actions}</div>`;
+}
+
+// ---- Face ID: passkeys (docs/superpowers/specs/2026-12-11-passkeys-design.md) ---------------------------------------------
+// The phone keeps the key and checks the face or fingerprint; Rounds keeps only the public key. The server makes and checks
+// every challenge; these helpers only carry the bytes between it and the browser.
+const passkeysReady = () => typeof window.PublicKeyCredential === 'function' && Boolean(navigator.credentials?.create) && window.isSecureContext !== false;
+const faceIdName = () => /iPhone|iPad/.test(navigator.userAgent) ? 'Face ID' : /Macintosh/.test(navigator.userAgent) ? 'Touch ID' : 'a passkey';
+const fromB64 = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4)), char => char.charCodeAt(0)).buffer;
+const toB64 = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const withIds = list => (list ?? []).map(entry => ({ ...entry, id: fromB64(entry.id) }));
+
+function credentialJSON(credential) {
+  const answer = credential.response;
+  const base = { id: credential.id, rawId: toB64(credential.rawId), type: credential.type, clientExtensionResults: {}, ...(credential.authenticatorAttachment && { authenticatorAttachment: credential.authenticatorAttachment }) };
+  if (answer.attestationObject) return { ...base, response: { clientDataJSON: toB64(answer.clientDataJSON), attestationObject: toB64(answer.attestationObject), transports: answer.getTransports?.() ?? [] } };
+  return { ...base, response: { clientDataJSON: toB64(answer.clientDataJSON), authenticatorData: toB64(answer.authenticatorData), signature: toB64(answer.signature), ...(answer.userHandle && { userHandle: toB64(answer.userHandle) }) } };
+}
+
+// The person closed the sheet, or this device has no passkey for Rounds: nothing went wrong, so say nothing.
+const passkeyCancelled = error => ['NotAllowedError', 'AbortError'].includes(error?.name);
+
+async function passkeySignIn() {
+  if (state.busy) return;
+  state.busy = true;
+  state.signInError = '';
+  render();
+  try {
+    const options = await request('/passkeys/options', { method: 'POST', token: null, body: { remember: $('#sign-in-remember')?.checked === true } });
+    let credential;
+    try {
+      credential = await navigator.credentials.get({ publicKey: { ...options, challenge: fromB64(options.challenge), allowCredentials: withIds(options.allowCredentials) } });
+    } catch (error) {
+      if (passkeyCancelled(error)) { state.busy = false; render(); return; }
+      reportError('native', error, { where: 'passkey sign-in' });
+      throw new Error(`${faceIdName() === 'a passkey' ? 'Passkey' : faceIdName()} sign-in didn’t work on this device. Use your password.`);
+    }
+    const account = await request('/passkeys/sign-in', { method: 'POST', token: null, body: { response: credentialJSON(credential) } });
+    Object.assign(state, { signIn: false, signInError: '', busy: false, signUp: false, authNotice: '', account });
+    applyAccountSettings();
+    await acceptInvite();
+    await confirmEmailLink();
+    loadWorkspace();
+  } catch (error) {
+    showSignIn(error.message);
+  }
+}
+
+function passkeyCard(account) {
+  if (!state.options?.passkeys) return '';
+  const when = ms => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const rows = (account.passkeys ?? []).map(passkey => `<div class="account-row"><div><strong>${escape(passkey.name)}</strong><p class="muted">Added ${escape(when(passkey.createdAt))}${passkey.lastUsedAt ? `. Last used ${escape(when(passkey.lastUsedAt))}` : ''}</p></div>${option('Remove', 'passkey-remove', passkey.id, { className: 'btn btn-quiet', disabled: state.busy, ariaLabel: `Remove the ${passkey.name} passkey` })}</div>`).join('');
+  const add = !passkeysReady() ? '<p class="muted">This browser can’t make passkeys. Try Safari on iPhone or Chrome.</p>'
+    : `<form id="passkey-form" class="stack">${account.hasPassword ? '<div class="field"><label for="passkey-password">Your password, to add it</label><input id="passkey-password" name="password" type="password" autocomplete="current-password" required></div>' : ''}<button class="btn" type="submit"${state.busy ? ' disabled' : ''}>${icon('faceid')} Add ${faceIdName()}</button></form>`;
+  return `<div class="account-card stack" id="passkeys"><h2>Face ID &amp; passkeys</h2><p class="muted">Sign in with ${faceIdName()} instead of a password. Your phone keeps the key and checks it’s you; Rounds never sees your face or fingerprint.</p>${rows}${add}</div>`;
+}
+
+async function addPasskey(form) {
+  state.busy = true;
+  render();
+  try {
+    const options = await request('/account/passkey-options', { method: 'POST', token: null, body: { password: String(new FormData(form).get('password') ?? '') } });
+    let credential;
+    try {
+      credential = await navigator.credentials.create({ publicKey: { ...options, challenge: fromB64(options.challenge), user: { ...options.user, id: fromB64(options.user.id) }, excludeCredentials: withIds(options.excludeCredentials) } });
+    } catch (error) {
+      if (passkeyCancelled(error)) return;
+      if (error?.name === 'InvalidStateError') throw new Error('This phone already has a passkey for your account.');
+      reportError('native', error, { where: 'passkey add' });
+      throw new Error('This device couldn’t make a passkey. Try again.');
+    }
+    state.account = await request('/account/passkey', { method: 'POST', token: null, body: { response: credentialJSON(credential) } });
+    toast(`${faceIdName() === 'a passkey' ? 'Passkey' : faceIdName()} added. Use it next time you sign in.`);
+  } catch (error) {
+    toast(error.message, 'warning');
+  } finally {
+    state.busy = false;
+    render();
+  }
 }
 
 async function accountCall(path, body, success) {
@@ -4592,6 +4673,8 @@ const actionHandlers = {
   'start-demo': enterDemo,
   'exit-demo': exitDemo,
   'change-bar': () => { state.pickBar = true; state.barSearch = ''; render(); },
+  'passkey-sign-in': passkeySignIn,
+  'passkey-remove': id => accountCall('/account/passkey-remove', { id }, 'Passkey removed. It no longer signs in to your account.'),
   'apple-native': async value => {
     if (state.busy) return;
     state.busy = true;
@@ -4877,6 +4960,7 @@ document.addEventListener('submit', event => {
       payMethod: form.get('payMethod') || null, homeVenue: form.get('homeVenue') || null }, 'Settings saved.');
     return;
   }
+  if (event.target.id === 'passkey-form') { event.preventDefault(); if (!state.busy) addPasskey(event.target); return; }
   if (event.target.id === 'password-form') {
     event.preventDefault();
     if (state.busy) return;
