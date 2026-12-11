@@ -1,0 +1,65 @@
+# Cross-browser check (scripts/browser-check.mjs): Rounds in WebKit (every iPhone browser and Safari) and Chromium, at phone and
+# desktop sizes. Screenshots, page and console errors, failed requests, CSP blocks, the app's own error reports and a logo probe
+# are published to the ci-reports branch (browser/<branch or "live">/), so a cloud session reads them with git; problems are
+# also posted as annotations on the commit. It uses no secret.
+name: Browser check
+
+on:
+  push:
+    branches: [main, main-h84f36]
+    paths: ['public/**', 'src/**', 'scripts/browser-check.mjs', '.github/workflows/browser-check.yml']
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Site to check, e.g. https://roundsdrinks.onrender.com (blank: this commit on a local server)'
+        required: false
+        default: ''
+
+# Write access only to publish the report on the ci-reports branch.
+permissions:
+  contents: write
+
+concurrency:
+  group: browser-check-${{ github.ref }}-${{ inputs.url || 'local' }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps webkit chromium
+      - name: Check
+        id: check
+        env:
+          SITE: ${{ inputs.url }}
+        run: |
+          set +e
+          if [ -n "$SITE" ]; then node scripts/browser-check.mjs --url "$SITE" --out "$RUNNER_TEMP/report"; else node scripts/browser-check.mjs --out "$RUNNER_TEMP/report"; fi
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+      - name: Publish to the ci-reports branch
+        env:
+          SITE: ${{ inputs.url }}
+          REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+        run: |
+          folder="browser/$([ -n "$SITE" ] && echo live || echo "${GITHUB_REF_NAME//\//-}")"
+          work="$(mktemp -d)"
+          cd "$work" && git init -q && git config user.name rounds-ci && git config user.email rounds-ci@users.noreply.github.com
+          for attempt in 1 2 3 4; do
+            if git fetch -q --depth=1 "$REMOTE" ci-reports 2>/dev/null; then git checkout -q -B ci-reports FETCH_HEAD; else git checkout -q --orphan ci-reports; fi
+            rm -rf "$folder" && mkdir -p "$folder" && cp -r "$RUNNER_TEMP/report/." "$folder/"
+            printf '%s\n' "run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" "commit: ${GITHUB_SHA}" "site: ${SITE:-local}" "status: ${{ steps.check.outputs.status }}" > "$folder/run.txt"
+            git add -A && git commit -q -m "Browser check ${GITHUB_SHA::7} (${folder})" || true
+            git push -q "$REMOTE" HEAD:ci-reports && break
+            sleep $((attempt * 5))
+          done
+      - name: Result
+        if: steps.check.outputs.status != '0'
+        run: echo "::error title=Browser check::Problems found; see browser/ on the ci-reports branch." && exit 1
