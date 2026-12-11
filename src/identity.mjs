@@ -21,6 +21,25 @@ export const verifyMs = 24 * 3600_000;
 export const resetMs = 30 * 60_000;
 export const tipChoices = [0, 1800, 2000, 2500, 3000];
 export const payChoices = ['card', 'apple_pay', 'google_pay'];
+
+// The manager's Tonight page, as each manager sets it up (user, 2026-12-11): which sections show and in what order, which
+// tiles are hidden, when a wait counts as slow, and how roomy the tiles are. "Payments to check" is not in the list: money
+// whose outcome is unknown always shows (AGENTS.md).
+export const tonightSections = ['needs', 'rush', 'money', 'people', 'trend'];
+export const tonightTiles = ['disputes', 'held', 'tabRequests', 'posNotSynced', 'waiting', 'making', 'readyNotPicked', 'average',
+  'sales', 'tips', 'refunds', 'tabsHeld', 'bartenders', 'vips', 'lastWeek'];
+function cleanTonight(value) {
+  if (value === null) return null;
+  const bad = () => fail(422, 'INVALID_TONIGHT', 'That Tonight layout could not be saved. Reset it and try again.');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad();
+  const { order, hidden, slowMinutes, density } = value;
+  if (!Array.isArray(order) || order.length !== tonightSections.length || new Set(order).size !== order.length || !order.every((id) => tonightSections.includes(id))) throw bad();
+  const known = [...tonightSections, ...tonightTiles];
+  if (!Array.isArray(hidden) || hidden.length > known.length || new Set(hidden).size !== hidden.length || !hidden.every((id) => known.includes(id))) throw bad();
+  if (!Number.isSafeInteger(slowMinutes) || slowMinutes < 1 || slowMinutes > 120) throw bad();
+  if (!['comfortable', 'compact'].includes(density)) throw bad();
+  return { order: [...order], hidden: [...hidden], slowMinutes, density };
+}
 // A real, fixed hash, so a sign-in for an email that has no account costs the same as a wrong password.
 const decoyHash = await hashPassword(randomBytes(12).toString('base64url'));
 
@@ -454,7 +473,7 @@ export class Identity {
   #settings(user) {
     let saved = {};
     try { saved = JSON.parse(user.settings ?? '{}'); } catch { saved = {}; }
-    return { defaultTipBps: saved.defaultTipBps ?? 2000, payMethod: saved.payMethod ?? null, homeVenue: saved.homeVenue ?? null };
+    return { defaultTipBps: saved.defaultTipBps ?? 2000, payMethod: saved.payMethod ?? null, homeVenue: saved.homeVenue ?? null, tonight: saved.tonight ?? null };
   }
 
   #user(userId) {
@@ -486,6 +505,7 @@ export class Identity {
       if (changes.homeVenue !== null && !Object.hasOwn(this.venues, changes.homeVenue)) throw fail(422, 'INVALID_VENUE', 'Pick a bar that is on Rounds.');
       next.homeVenue = changes.homeVenue;
     }
+    if (changes.tonight !== undefined) next.tonight = cleanTonight(changes.tonight);
     this.#db.prepare('UPDATE users SET name = ?, settings = ? WHERE id = ?').run(name, JSON.stringify(next), userId);
     return this.profile(userId);
   }

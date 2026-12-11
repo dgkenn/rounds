@@ -2078,9 +2078,9 @@ function tonightTile(label, value, { tone = '', go = null, detail = '' } = {}) {
 }
 
 // Rounds per 15 minutes since the night began; last week's same stretch in grey. One scale, both lines named below it.
-function sparkline(trend, start) {
+function sparkline(trend, start, { lastWeek: showLast = true } = {}) {
   const now = trend.tonight;
-  const last = trend.lastWeek;
+  const last = showLast ? trend.lastWeek : [];
   const points = Math.max(now.length, 2);
   const top = Math.max(1, ...now, ...last);
   const width = 320;
@@ -2092,37 +2092,113 @@ function sparkline(trend, start) {
   const path = values => values.map((value, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join('');
   const slot = trend.slotMinutes * 60_000;
   const sum = values => values.reduce((total, value) => total + value, 0);
-  const hits = now.map((value, index) => `<rect x="${Math.max(0, x(index) - step / 2).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${height}" fill="transparent"><title>${escape(`${clock(start + index * slot)}: ${value} tonight, ${last[index] ?? 0} last week`)}</title></rect>`).join('');
+  const hits = now.map((value, index) => `<rect x="${Math.max(0, x(index) - step / 2).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${height}" fill="transparent"><title>${escape(`${clock(start + index * slot)}: ${value} tonight${last.length ? `, ${last[index] ?? 0} last week` : ''}`)}</title></rect>`).join('');
   const end = now.length - 1;
-  const summary = `${count(sum(now), 'round')} so far tonight, ${count(sum(last), 'round')} by this time last week`;
+  const summary = `${count(sum(now), 'round')} so far tonight${last.length ? `, ${count(sum(last), 'round')} by this time last week` : ''}`;
   return `<figure class="sparkline"><svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${escape(`Rounds per 15 minutes: ${summary}`)}">
-    <path d="${path(last)}" class="spark-last"/><path d="${path(now)}" class="spark-now"/><circle cx="${x(end).toFixed(1)}" cy="${y(now[end]).toFixed(1)}" r="4" class="spark-dot"/>${hits}</svg>
-    <figcaption><span class="spark-key is-now">Tonight</span><span class="spark-key is-last">Same night last week</span><span class="spark-sum">${escape(summary)}</span></figcaption></figure>`;
+    ${last.length ? `<path d="${path(last)}" class="spark-last"/>` : ''}<path d="${path(now)}" class="spark-now"/><circle cx="${x(end).toFixed(1)}" cy="${y(now[end]).toFixed(1)}" r="4" class="spark-dot"/>${hits}</svg>
+    <figcaption><span class="spark-key is-now">Tonight</span>${last.length ? '<span class="spark-key is-last">Same night last week</span>' : ''}<span class="spark-sum">${escape(summary)}</span></figcaption></figure>`;
+}
+
+// Each manager sets Tonight up their own way (user, 2026-12-11): sections in any order, any section or tile hidden, when a
+// wait counts as slow, roomy or compact tiles. Saved on their account (src/identity.mjs checks it); on this device for the
+// owner sign-in and the local app, which have no account settings. "Payments to check" can't be hidden: unknown money
+// always shows (AGENTS.md).
+const tonightDefaults = { order: ['needs', 'rush', 'money', 'people', 'trend'], hidden: [], slowMinutes: 10, density: 'comfortable' };
+const tonightNames = { needs: 'Needs you', rush: 'The rush', money: 'Money tonight', people: 'People', trend: 'Rounds per 15 minutes' };
+const tonightTileNames = {
+  needs: [['disputes', 'Guest problems'], ['held', 'Held rounds'], ['tabRequests', 'Tab requests over 5 min'], ['posNotSynced', 'Not on the POS yet']],
+  rush: [['waiting', 'Waiting to claim'], ['making', 'Being made'], ['readyNotPicked', 'Ready, not picked up'], ['average', 'Order to hand-off']],
+  money: [['sales', 'Sales'], ['tips', 'Tips'], ['refunds', 'Refunds'], ['tabsHeld', 'Open tabs held']],
+  people: [['bartenders', 'Bartenders'], ['vips', 'VIPs here']],
+  trend: [['lastWeek', 'Same night last week']],
+};
+const tonightOnAccount = () => Boolean(state.account?.settings && !state.account.owner);
+function tonightLayout() {
+  let saved = null;
+  if (tonightOnAccount()) saved = state.account.settings.tonight;
+  else { try { saved = JSON.parse(localStorage.getItem(`rounds:tonight:${state.venueId}`) ?? 'null'); } catch { saved = null; } }
+  if (!saved || typeof saved !== 'object') return structuredClone(tonightDefaults);
+  const order = Array.isArray(saved.order) && saved.order.length === tonightDefaults.order.length && tonightDefaults.order.every(id => saved.order.includes(id)) ? saved.order : tonightDefaults.order;
+  return { order: [...order], hidden: Array.isArray(saved.hidden) ? saved.hidden.filter(id => typeof id === 'string') : [],
+    slowMinutes: Number.isSafeInteger(saved.slowMinutes) && saved.slowMinutes >= 1 && saved.slowMinutes <= 120 ? saved.slowMinutes : 10,
+    density: saved.density === 'compact' ? 'compact' : 'comfortable' };
 }
 
 function tonightPanel() {
   const t = state.dashboard?.tonight;
   if (!t) return `<section class="panel">${panelHeading('Tonight')}${empty('Tonight didn’t load', 'It loads when Rounds reconnects.')}</section>`;
+  const layout = state.tonightDraft ?? tonightLayout();
+  const shown = id => !layout.hidden.includes(id);
   const { needsYou: n, rush, money: cash, people } = t;
-  const needs = [
-    n.unknownPayments ? tonightTile('Payments to check', n.unknownPayments, { tone: 'danger', go: 'activity' }) : '',
-    n.disputesOpen ? tonightTile(n.disputesOpen === 1 ? 'Guest problem' : 'Guest problems', n.disputesOpen, { tone: 'warning', go: 'refunds' }) : '',
-    n.heldRounds ? tonightTile('Held rounds', n.heldRounds, { tone: 'warning', go: 'refunds' }) : '',
-    n.tabRequestsWaiting ? tonightTile('Tab requests over 5 min', n.tabRequestsWaiting, { tone: 'warning' }) : '',
-    n.posNotSynced ? tonightTile('Not on the POS yet', n.posNotSynced, { tone: 'warning', go: 'activity' }) : '',
-  ].join('');
   const row = (title, tiles, className = '') => `<div class="tonight-row${className}"><h3>${title}</h3><div class="tonight-tiles">${tiles}</div></div>`;
-  const slow = rush.oldestWaitSeconds !== null && rush.oldestWaitSeconds >= 600;
-  const bartenders = people.bartenders.length
-    ? `<ul class="tonight-people">${people.bartenders.map(person => `<li><strong>${escape(person.name ?? staffName(person.id))}</strong><span>${escape(count(person.rounds, 'round'))}${person.averageSeconds !== null ? ` · ${escape(waitWords(person.averageSeconds))} avg` : ''}${person.making ? ` · making ${person.making}` : ''}</span></li>`).join('')}</ul>`
-    : '<p class="fine-print">No bartender has handed off a round tonight yet.</p>';
-  const vips = people.vipsHere.length ? `<div class="chip-row">${people.vipsHere.map(vip => chip(vip.name, 'vip')).join('')}</div>` : '';
-  return `<section class="tonight" aria-labelledby="tonight-title"><h2 id="tonight-title">Tonight <small>${escape(t.businessDate)}</small></h2>
-    ${needs ? row('Needs you', needs, ' is-needs') : '<p class="tonight-calm">Nothing needs you right now.</p>'}
-    ${row('The rush', `${tonightTile('Waiting to claim', rush.waitingToClaim, { tone: slow ? 'warning' : '', detail: rush.oldestWaitSeconds !== null ? `oldest ${waitWords(rush.oldestWaitSeconds)}` : '' })}${tonightTile('Being made', rush.beingMade)}${tonightTile('Ready, not picked up', rush.readyNotPicked)}${tonightTile('Order to hand-off', waitWords(rush.averageSeconds), { detail: 'average tonight' })}`)}
-    ${row('Money tonight', `${tonightTile('Sales', money(cash.sales))}${tonightTile('Tips', money(cash.tips))}${tonightTile('Refunds', money(cash.refunds))}${tonightTile('Open tabs held', money(cash.openTabsHeld))}`)}
-    <div class="tonight-row"><h3>People</h3>${bartenders}${vips ? `<h4>VIPs here</h4>${vips}` : ''}</div>
-    <div class="tonight-row"><h3>Rounds per 15 minutes</h3>${sparkline(t.trend, t.nightStart)}</div></section>`;
+  const slow = rush.oldestWaitSeconds !== null && rush.oldestWaitSeconds >= layout.slowMinutes * 60;
+  const sections = {
+    needs: () => {
+      const needs = [
+        n.unknownPayments ? tonightTile('Payments to check', n.unknownPayments, { tone: 'danger', go: 'activity' }) : '',
+        n.disputesOpen && shown('disputes') ? tonightTile(n.disputesOpen === 1 ? 'Guest problem' : 'Guest problems', n.disputesOpen, { tone: 'warning', go: 'refunds' }) : '',
+        n.heldRounds && shown('held') ? tonightTile('Held rounds', n.heldRounds, { tone: 'warning', go: 'refunds' }) : '',
+        n.tabRequestsWaiting && shown('tabRequests') ? tonightTile('Tab requests over 5 min', n.tabRequestsWaiting, { tone: 'warning' }) : '',
+        n.posNotSynced && shown('posNotSynced') ? tonightTile('Not on the POS yet', n.posNotSynced, { tone: 'warning', go: 'activity' }) : '',
+      ].join('');
+      return needs ? row('Needs you', needs, ' is-needs') : '<p class="tonight-calm">Nothing needs you right now.</p>';
+    },
+    rush: () => {
+      const tiles = [
+        shown('waiting') ? tonightTile('Waiting to claim', rush.waitingToClaim, { tone: slow ? 'warning' : '', detail: rush.oldestWaitSeconds !== null ? `oldest ${waitWords(rush.oldestWaitSeconds)}` : '' }) : '',
+        shown('making') ? tonightTile('Being made', rush.beingMade) : '',
+        shown('readyNotPicked') ? tonightTile('Ready, not picked up', rush.readyNotPicked) : '',
+        shown('average') ? tonightTile('Order to hand-off', waitWords(rush.averageSeconds), { detail: 'average tonight' }) : '',
+      ].join('');
+      return tiles ? row('The rush', tiles) : '';
+    },
+    money: () => {
+      const tiles = [shown('sales') ? tonightTile('Sales', money(cash.sales)) : '', shown('tips') ? tonightTile('Tips', money(cash.tips)) : '',
+        shown('refunds') ? tonightTile('Refunds', money(cash.refunds)) : '', shown('tabsHeld') ? tonightTile('Open tabs held', money(cash.openTabsHeld)) : ''].join('');
+      return tiles ? row('Money tonight', tiles) : '';
+    },
+    people: () => {
+      const bartenders = !shown('bartenders') ? '' : people.bartenders.length
+        ? `<ul class="tonight-people">${people.bartenders.map(person => `<li><strong>${escape(person.name ?? staffName(person.id))}</strong><span>${escape(count(person.rounds, 'round'))}${person.averageSeconds !== null ? ` · ${escape(waitWords(person.averageSeconds))} avg` : ''}${person.making ? ` · making ${person.making}` : ''}</span></li>`).join('')}</ul>`
+        : '<p class="fine-print">No bartender has handed off a round tonight yet.</p>';
+      const vips = shown('vips') && people.vipsHere.length ? `<h4>VIPs here</h4><div class="chip-row">${people.vipsHere.map(vip => chip(vip.name, 'vip')).join('')}</div>` : '';
+      return bartenders || vips ? `<div class="tonight-row"><h3>People</h3>${bartenders}${vips}</div>` : '';
+    },
+    trend: () => `<div class="tonight-row"><h3>Rounds per 15 minutes</h3>${sparkline(t.trend, t.nightStart, { lastWeek: shown('lastWeek') })}</div>`,
+  };
+  // Needs you always shows when there is unknown money, even with the section hidden.
+  const body = layout.order.map(id => shown(id) ? sections[id]() : id === 'needs' && n.unknownPayments ? row('Needs you', tonightTile('Payments to check', n.unknownPayments, { tone: 'danger', go: 'activity' }), ' is-needs') : '').join('');
+  const edit = state.tonightDraft ? tonightCustomizer(layout) : '';
+  return `<section class="tonight${layout.density === 'compact' ? ' is-compact' : ''}" aria-labelledby="tonight-title"><h2 id="tonight-title">Tonight <small>${escape(t.businessDate)}</small>${state.tonightDraft ? '' : option('Customize', 'tonight-edit', '', { className: 'btn btn-small btn-quiet tonight-edit', ariaLabel: 'Customize Tonight' })}</h2>
+    ${edit}${body}</section>`;
+}
+
+function tonightCustomizer(layout) {
+  const on = id => !layout.hidden.includes(id);
+  const last = layout.order.length - 1;
+  const rows = layout.order.map((id, index) => `<li class="custom-section${on(id) ? '' : ' is-off'}"><div class="custom-head">${option(`${on(id) ? 'Showing' : 'Hidden'}: ${tonightNames[id]}`, 'tonight-toggle', id, { className: `btn btn-small${on(id) ? ' selected' : ''}`, pressed: on(id), ariaLabel: `Show ${tonightNames[id]}` })}<span class="custom-move">${option('↑', 'tonight-move', `${id}|-1`, { className: 'btn btn-small', disabled: index === 0, ariaLabel: `Move ${tonightNames[id]} up` })}${option('↓', 'tonight-move', `${id}|1`, { className: 'btn btn-small', disabled: index === last, ariaLabel: `Move ${tonightNames[id]} down` })}</span></div>
+    ${on(id) ? `<div class="chip-row">${tonightTileNames[id].map(([tile, label]) => option(label, 'tonight-toggle', tile, { className: `custom-tile${on(tile) ? ' selected' : ''}`, pressed: on(tile) })).join('')}</div>` : ''}${id === 'needs' ? '<p class="fine-print">Payments to check always show: that money isn’t confirmed yet.</p>' : ''}</li>`).join('');
+  const choice = (action, value, label, current) => option(label, action, value, { className: `custom-tile${current ? ' selected' : ''}`, pressed: current });
+  return `<div class="panel tonight-custom" role="group" aria-label="Customize Tonight"><div class="panel-body stack"><p class="fine-print">Pick what you see and in what order. ${tonightOnAccount() ? 'Saved to your account, on every device.' : 'Saved on this device.'}</p>
+    <ol class="custom-list">${rows}</ol>
+    <div><h3>A wait is slow after</h3><div class="chip-row">${[5, 10, 15, 20, 30].map(minutes => choice('tonight-slow', minutes, `${minutes} min`, layout.slowMinutes === minutes)).join('')}</div></div>
+    <div><h3>Tiles</h3><div class="chip-row">${choice('tonight-density', 'comfortable', 'Roomy', layout.density === 'comfortable')}${choice('tonight-density', 'compact', 'Compact', layout.density === 'compact')}</div></div>
+    <div class="button-row">${option('Save', 'tonight-save', '', { className: 'btn btn-primary', disabled: state.busy })}${option('Reset to default', 'tonight-reset', '', { className: 'btn' })}${option('Cancel', 'tonight-cancel', '', { className: 'btn btn-quiet' })}</div></div></div>`;
+}
+
+async function saveTonight() {
+  const layout = state.tonightDraft;
+  if (!layout) return;
+  if (tonightOnAccount()) {
+    const result = await accountCall('/account/settings', { tonight: layout }, 'Tonight saved.');
+    if (result) { state.tonightDraft = null; render(); }
+    return;
+  }
+  try { localStorage.setItem(`rounds:tonight:${state.venueId}`, JSON.stringify(layout)); } catch { toast('This browser didn’t keep it. Try again.', 'warning'); return; }
+  state.tonightDraft = null;
+  toast('Tonight saved on this device.');
+  render();
 }
 
 // Guests (spec §2): problems guests raised, finding a guest, and one guest's page with what a manager can do.
@@ -4646,6 +4722,20 @@ const actionHandlers = {
   'batch-step': step => { if (batch) { batch.made = Math.min(batch.lines.length, Math.max(1, batch.made + Number(step))); redrawBatch(); } },
   'batch-add': () => { if (batch) { const added = batchNew(); batch.lines.push(...added.map(({ order, line }) => ({ orderId: order.id, lineId: line.id }))); batch.made += added.length; redrawBatch(); } },
   'undo-made': key => undoMade(key),
+  'tonight-edit': () => { state.tonightDraft = tonightLayout(); render(); },
+  'tonight-cancel': () => { state.tonightDraft = null; render(); },
+  'tonight-reset': () => { state.tonightDraft = structuredClone(tonightDefaults); render(); },
+  'tonight-save': () => saveTonight(),
+  'tonight-toggle': id => { const draft = state.tonightDraft; if (!draft) return; draft.hidden = draft.hidden.includes(id) ? draft.hidden.filter(entry => entry !== id) : [...draft.hidden, id]; render(); },
+  'tonight-move': value => {
+    const draft = state.tonightDraft; if (!draft) return;
+    const [id, step] = value.split('|'); const from = draft.order.indexOf(id); const to = from + Number(step);
+    if (from < 0 || to < 0 || to >= draft.order.length) return;
+    draft.order.splice(to, 0, draft.order.splice(from, 1)[0]); render();
+    requestAnimationFrame(() => document.querySelector(`[data-action="tonight-move"][data-value="${CSS.escape(value)}"]:not(:disabled)`)?.focus());
+  },
+  'tonight-slow': minutes => { if (state.tonightDraft) { state.tonightDraft.slowMinutes = Number(minutes); render(); } },
+  'tonight-density': value => { if (state.tonightDraft) { state.tonightDraft.density = value === 'compact' ? 'compact' : 'comfortable'; render(); } },
   'unmake-pick': id => {
     const order = findOrder(id);
     const lines = order?.items.filter(line => line.prepared) ?? [];

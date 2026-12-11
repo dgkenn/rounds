@@ -1068,3 +1068,21 @@ dialog.scanner-screen::backdrop { background: #000; }
 .history-recent { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--bartop-raised); }
 .history-recent h3 { font-size: 1rem; }
 .history-recent .list-row:last-child { border-bottom: 0; padding-bottom: 0; }
+
+/* Tonight, set up by each manager (user, 2026-12-11). */
+.tonight > h2 .tonight-edit { margin-left: auto; align-self: center; }
+.tonight.is-compact { gap: 12px; }
+.tonight.is-compact .tonight-tile { min-height: 64px; padding: 8px 10px; }
+.tonight.is-compact .tonight-tile strong { font-size: clamp(1.3rem, 4.5vw, 1.8rem); }
+.tonight.is-compact .tonight-tiles { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.tonight-custom h3 { margin: 0 0 6px; font-size: .9rem; }
+.custom-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.custom-section { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: var(--r-control); }
+.custom-section.is-off { border-style: dashed; color: var(--muted); }
+.custom-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.custom-head > .btn { flex: 1; justify-content: flex-start; text-align: left; }
+.custom-head .btn.selected { border-color: var(--amber); }
+.custom-move { display: flex; gap: 6px; }
+.custom-move .btn { min-width: 44px; min-height: 44px; font-size: 1.1rem; }
+.custom-tile { min-height: 40px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: .88rem; }
+.custom-tile.selected { border-color: var(--amber); color: var(--text); background: var(--bartop-raised); }

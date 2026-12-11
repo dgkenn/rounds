@@ -2,6 +2,21 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Tonight, set up by each manager (2026-12-11, user request)
+
+- **Customize** on the Tonight page opens an editor above the live page, which shows the draft as it changes:
+  - each section (Needs you, The rush, Money tonight, People, Rounds per 15 minutes) can be shown or hidden and moved up or down;
+  - each tile in it can be hidden, as can last week's line on the chart;
+  - "A wait is slow after" 5, 10, 15, 20 or 30 minutes (it was fixed at 10);
+  - Roomy or Compact tiles;
+  - **Save**, **Reset to default**, **Cancel**.
+- Saved to the manager's account, so it follows them to every device. The server checks it: every section once, known tiles only, 1–120 minutes, a known density. The owner sign-in and the local app have no account settings, so it is kept on that device.
+- **Payments to check can't be hidden.** That money's outcome isn't known yet (AGENTS.md). With Needs you hidden, it still shows when there is any.
+- Tests:
+  - `accounts.test`: save, read back, other settings kept, reset with null, six bad layouts refused.
+  - `tonight-custom.spec`: hide, reorder, compact, reload, reset; with Needs you hidden, a lost capture still shows.
+- Mutation check: dropping the always-shown rule fails `tonight-custom.spec`.
+
 ## Every undo lives in History (2026-12-11, user request)
 
 - No undo button on the Making screen any more, so a stray tap during a rush can't undo work.

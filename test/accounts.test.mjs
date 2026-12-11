@@ -387,16 +387,28 @@ test('sign-up needs the 21+ confirmation; settings change only checked fields; p
   const cookie = await signUp('sam@example.com', 'Sam Lee');
   const fresh = (await call('/api/account', { cookie })).body.data;
   assert.equal(fresh.adultConfirmed, true);
-  assert.deepEqual(fresh.settings, { defaultTipBps: 2000, payMethod: null, homeVenue: null });
+  assert.deepEqual(fresh.settings, { defaultTipBps: 2000, payMethod: null, homeVenue: null, tonight: null });
   assert.equal(fresh.hasPassword, true);
 
   const saved = await call('/api/account/settings', { cookie, body: { name: '  Sam  Q. Lee ', defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'oconnors', email: 'evil@example.com' } });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.data.name, 'Sam Q. Lee');
   assert.equal(saved.body.data.email, 'sam@example.com', 'email is not a setting');
-  assert.deepEqual(saved.body.data.settings, { defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'oconnors' });
+  assert.deepEqual(saved.body.data.settings, { defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'oconnors', tonight: null });
+  const layout = { order: ['money', 'needs', 'rush', 'trend', 'people'], hidden: ['tips', 'vips'], slowMinutes: 15, density: 'compact', extra: 'dropped' };
+  const tonight = await call('/api/account/settings', { cookie, body: { tonight: layout } });
+  assert.deepEqual(tonight.body.data.settings.tonight, { order: ['money', 'needs', 'rush', 'trend', 'people'], hidden: ['tips', 'vips'], slowMinutes: 15, density: 'compact' });
+  assert.equal(tonight.body.data.settings.defaultTipBps, 2500, 'other settings are kept');
+  assert.equal((await call('/api/account/settings', { cookie, body: { tonight: null } })).body.data.settings.tonight, null);
   for (const [body, codeName] of [[{ defaultTipBps: 1234 }, 'INVALID_TIP'], [{ payMethod: 'venmo' }, 'INVALID_PAYMENT'],
-    [{ homeVenue: 'bell-in-hand' }, 'INVALID_VENUE'], [{ name: '' }, 'NAME_REQUIRED']]) {
+    [{ homeVenue: 'bell-in-hand' }, 'INVALID_VENUE'], [{ name: '' }, 'NAME_REQUIRED'],
+    // The Tonight layout (user, 2026-12-11): every section once, known tiles only, a sane slow wait, a known density.
+    [{ tonight: { order: ['needs', 'rush', 'money', 'people'], hidden: [], slowMinutes: 10, density: 'compact' } }, 'INVALID_TONIGHT'],
+    [{ tonight: { order: ['needs', 'rush', 'money', 'people', 'people'], hidden: [], slowMinutes: 10, density: 'compact' } }, 'INVALID_TONIGHT'],
+    [{ tonight: { order: ['needs', 'rush', 'money', 'people', 'trend'], hidden: ['unknownPayments'], slowMinutes: 10, density: 'compact' } }, 'INVALID_TONIGHT'],
+    [{ tonight: { order: ['needs', 'rush', 'money', 'people', 'trend'], hidden: [], slowMinutes: 0, density: 'compact' } }, 'INVALID_TONIGHT'],
+    [{ tonight: { order: ['needs', 'rush', 'money', 'people', 'trend'], hidden: [], slowMinutes: 10, density: '<b>' } }, 'INVALID_TONIGHT'],
+    [{ tonight: 'big' }, 'INVALID_TONIGHT']]) {
     assert.equal((await call('/api/account/settings', { cookie, body })).body.error.code, codeName);
   }
   assert.equal((await call('/api/account/settings', { cookie: ownerCookie, body: { name: 'X' } })).body.error.code, 'OWNER_SETTINGS');
