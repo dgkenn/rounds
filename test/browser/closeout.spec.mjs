@@ -33,10 +33,10 @@ test('manager imports the Toast menu, closes out with a mistake, corrects it and
   await expect(page.getByRole('switch', { name: 'Boulevardier offered in Rounds' })).toBeDisabled();
 
   // Service settings: switch the venue to the nightly close-out route.
-  await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
   await page.getByLabel('POS route').selectOption({ label: 'Toast nightly close-out' });
-  await page.getByRole('button', { name: 'Save settings', exact: true }).click();
-  await expect(page.getByText('Venue settings updated.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Save preferences', exact: true }).click();
+  await expect(page.getByText('Preferences saved.', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Customer', exact: true }).click();
   const card = page.locator('.menu-card', { hasText: 'THE Espresso Marini' });

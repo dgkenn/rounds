@@ -1,0 +1,76 @@
+# Signs the app with the App Store Connect API key and uploads it to TestFlight.
+# Trigger: `tools/ci.sh testflight` (workflow_dispatch, or a pushed commit containing [testflight]).
+# One-time prerequisites: secrets ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY, SIGNING_PASSPHRASE;
+# `tools/ci.sh asc provision`; an App Store Connect app record for the bundle ID.
+name: testflight
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [ci-reports, signing]
+
+permissions:
+  contents: write
+
+env:
+  SCHEME: __APP__
+  BUNDLE_ID: __BUNDLE_ID__
+  EXPECT_WATCH: "__HAS_WATCH__"
+
+jobs:
+  upload:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[testflight]') }}
+    # job-level, so the skipped runs created by ordinary pushes never queue behind an upload
+    concurrency:
+      group: testflight-upload
+      cancel-in-progress: false
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          brew install xcodegen
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet codemagic-cli-tools
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Set build number and generate project
+        run: |
+          sed -i '' -E "s/^([[:space:]]*)CURRENT_PROJECT_VERSION:.*/\1CURRENT_PROJECT_VERSION: \"$BUILD_NUMBER\"/" project.yml
+          grep -n "CURRENT_PROJECT_VERSION" project.yml
+          xcodegen generate
+      - name: Sign, archive, verify, upload
+        run: bash .github/scripts/testflight.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-testflight
+          path: ci-out
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    name: publish report
+    needs: [upload]
+    if: ${{ always() && needs.upload.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: collected
+      - name: Publish to ci-reports
+        env:
+          REPORT_KIND: testflight
+          TITLE: "testflight build ${{ github.run_number }}"
+          RESULTS: upload=${{ needs.upload.result }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: bash .github/scripts/publish-report.sh collected

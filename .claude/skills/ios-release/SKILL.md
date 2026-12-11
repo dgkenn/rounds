@@ -57,6 +57,16 @@ Exit codes: 0 success, 1 failed, 2 still running, 3 no build for that commit (th
 - Marketing version is `MARKETING_VERSION` in `project.pbxproj` (Xcode's "Version"). Raise it for each App Store release; build numbers rise on their own.
 - External TestFlight testers and App Store release need Apple's review. The user submits those in App Store Connect. They need screenshots (6.9" iPhone), the privacy and support URLs (`https://roundsdrinks.onrender.com/privacy`, `/support`), age rating 17+ (alcohol), a demo login for the reviewer, and an export-compliance answer (`ITSAppUsesNonExemptEncryption` is already false).
 
+## 3b. The general no-Mac skill
+
+`.claude/skills/ios-without-mac/` (the user added it on 2026-12-11) is the general playbook for native SwiftUI and watchOS apps built with XcodeGen. Rounds' iPhone app is a Capacitor shell, so **do not run its `scripts/bootstrap.sh` here**: it scaffolds a separate SwiftUI project. What carries over to Rounds:
+- `references/error-catalog.md`: Swift, signing, provisioning and upload errors and their fixes.
+- `references/debugging.md`: how to debug on a device through TestFlight, by symptom.
+- The report-to-a-branch pattern (`publish-report.sh`, `ci-reports`). Build logs come back through git when Actions log downloads are blocked.
+- The App Store Connect lane (`asc.py`): build processing status, TestFlight crash logs and tester feedback.
+
+Adopt one of these only when it answers a real question, and keep this skill's key rules (section 1).
+
 ## 4. When the build fails
 
 Logs can't be read from this session. Annotations can. The workflow posts up to 9 error lines per stage (compile / archive / export). Match the stage first, then the message: [reference/troubleshooting.md](reference/troubleshooting.md).

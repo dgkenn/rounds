@@ -1,0 +1,20 @@
+# __DISPLAY_NAME__: notes for Claude
+
+Native iPhone app__WATCH_NOTE__ built without a Mac. The workflow is in the `ios-without-mac` skill
+(`.claude/skills/ios-without-mac/SKILL.md`): read it before making changes.
+
+## Project facts
+- Bundle ID: `__BUNDLE_ID__`__WATCH_ID_NOTE__ · Apple team: __TEAM_NOTE__
+- Targets: `__APP__` (iOS 17+)__WATCH_TARGET_NOTE__, `__APP__Tests`; shared logic in the `Core` Swift package (Linux-testable)
+- Project file: `project.yml` (XcodeGen). The `.xcodeproj`, `Info.plist` and `.entitlements` files are generated and gitignored.
+- Capabilities: __CAPS_NOTE__
+
+## Loop
+`tools/ci.sh lint` → `tools/ci.sh core-test` → commit (tags: `[test]` `[shots]` `[shots-watch]` `[skip mac]`) → push →
+`tools/ci.sh wait` → `tools/ci.sh report`. Ship: `tools/ci.sh testflight`. Crashes: `tools/ci.sh asc crashes`.
+
+## Rules
+- Pure logic goes in `Core` with unit tests; Apple-framework code stays thin, behind protocols.
+- Log state changes on device-only paths with `DiagnosticsLog.shared.record(category, message)`.
+- Never commit secrets; Apple credentials live only in GitHub Secrets.
+- The user works from the Claude mobile app: report in a few lines with CI result and build number.

@@ -1,0 +1,75 @@
+# App Store Connect lane (Linux, cheap). Commands:
+#   status    latest builds and their TestFlight processing state
+#   crashes   TestFlight crash feedback + crash logs
+#   feedback  TestFlight screenshot feedback
+#   provision register bundle IDs, enable HealthKit, create the encrypted signing key (one-time, idempotent)
+# Trigger: `tools/ci.sh asc <command>` (workflow_dispatch, or a pushed commit containing [asc:<command>]).
+name: asc
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        type: choice
+        options: [status, crashes, feedback, provision]
+        default: status
+  push:
+    branches-ignore: [ci-reports, signing]
+
+permissions:
+  contents: write
+
+env:
+  BUNDLE_ID: __BUNDLE_ID__
+  WATCH_BUNDLE_ID: "__WATCH_BUNDLE_ID__"
+  CAPABILITIES: "__CAPABILITIES__"
+
+jobs:
+  asc:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[asc:') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick command
+        id: pick
+        env:
+          INPUT_COMMAND: ${{ inputs.command }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          cmd="$INPUT_COMMAND"
+          if [ -z "$cmd" ]; then
+            cmd="$(printf '%s' "$HEAD_MSG" | grep -oE '\[asc:[a-z]+\]' | head -n 1 | sed -E 's/\[asc:([a-z]+)\]/\1/')"
+          fi
+          case "$cmd" in status|crashes|feedback|provision) ;; *) echo "unknown command '$cmd'"; exit 1 ;; esac
+          echo "command=$cmd" >> "$GITHUB_OUTPUT"
+      - name: Install tools
+        run: pip install --quiet pyjwt cryptography codemagic-cli-tools
+      - name: Run
+        id: run
+        env:
+          CMD: ${{ steps.pick.outputs.command }}
+        run: |
+          mkdir -p ci-out
+          if [ "$CMD" = provision ]; then
+            bash .github/scripts/provision.sh
+          else
+            python3 .github/scripts/asc.py "$CMD" --bundle-id "$BUNDLE_ID" --out ci-out
+          fi
+      - name: Publish to ci-reports
+        if: ${{ always() && steps.pick.outputs.command != '' }}
+        env:
+          REPORT_KIND: asc
+          ASC_COMMAND: ${{ steps.pick.outputs.command }}
+          TITLE: "asc ${{ steps.pick.outputs.command }}"
+          RESULTS: asc=${{ steps.run.outcome }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: bash .github/scripts/publish-report.sh ci-out

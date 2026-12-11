@@ -45,7 +45,8 @@ const files = new Map([
   ['/fonts/pacifico-latin-400-normal.woff2', ['fonts/pacifico-latin-400-normal.woff2', 'font/woff2']],
 ]);
 // URL action → service method. Only these names reach the order service.
-const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard' });
+const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
+  order: 'orderTabLine', pour: 'pourTabRequest' });
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
 // URL action → close-out service method.
@@ -684,8 +685,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/staff/remove') { const body = await bodyOf(req); requireOwner(); identity.removeStaff(actor.venueId, body.userId); if (typeof body.userId === 'string') service.forgetAppDevices(body.userId, { venueId: actor.venueId, roles: ['bartender', 'manager'] }); return json(200, { data: identity.staffOverview(actor.venueId) }); }
         if (req.method === 'GET' && path === '/api/venue-qr') {
           if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
-          // The QR to print for the bar: it opens Rounds at this venue's menu.
-          const svg = await QRCode.toString(`${siteOrigin}/?venue=${encodeURIComponent(actor.venueId)}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
+          // The QR to print for the bar: it opens Rounds at this venue's menu. With ?spot=bar-7 or table-3 (Preferences → seats and
+          // tables), it opens on Start a tab and the tab remembers the seat.
+          const spot = url.searchParams.get('spot');
+          if (spot !== null && !/^(bar|table)-([1-9][0-9]?)$/.test(spot)) throw fail(422, 'INVALID_SPOT', 'That seat or table code isn’t valid.');
+          const svg = await QRCode.toString(`${siteOrigin}/?venue=${encodeURIComponent(actor.venueId)}${spot ? `&spot=${spot}` : ''}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
           res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
           return res.end(svg);
         }
@@ -768,7 +772,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/push/subscribe') return json(200, { data: svc.subscribePush(actor, await bodyOf(req)) });
         if (req.method === 'GET' && path === '/api/tabs') return json(200, { data: svc.listTabs(actor) });
         if (req.method === 'POST' && path === '/api/tabs') { adultOnly(); return json(201, { data: await svc.openTab(actor, await bodyOf(req)) }); }
-        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|ask|card|qr))?$/.exec(path);
+        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|ask|card|order|pour|qr))?$/.exec(path);
         if (tabRoute) {
           const [, id, action] = tabRoute;
           if (req.method === 'GET' && !action) return json(200, { data: svc.getTab(actor, id) });

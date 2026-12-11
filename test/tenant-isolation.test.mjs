@@ -41,7 +41,7 @@ const ROUTES = [
   // (test/app-notifications.test.mjs: venue and person scoping, rebinding, mutation-checked).
   ['POST', '/api/push/app'], ['POST', '/api/push/app/remove'],
   ['GET', '/api/tabs'], ['POST', '/api/tabs'], ['GET', '/api/tabs/:id'], ['GET', '/api/tabs/:id/qr'],
-  ...['drinks', 'remove', 'tip', 'raise', 'close', 'ask', 'card'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
+  ...['drinks', 'remove', 'tip', 'raise', 'close', 'ask', 'card', 'order', 'pour'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
   // A bar's own Square account: managers of that venue only; the callback is spent by its single-use state (test/square-connect.test.mjs).
   ['GET', '/api/square/connection'], ['POST', '/api/square/connect'], ['POST', '/api/square/location'], ['POST', '/api/square/disconnect'],
   ['GET', '/api/square/oauth/callback'],
@@ -143,6 +143,8 @@ function recordRoutes(f) {
     ['POST', `/api/tabs/${tab.id}/raise`, { amount: 20000, idempotencyKey: randomUUID() }],
     ['POST', `/api/tabs/${tab.id}/close`, { version: tab.version, defaultTip: true }],
     ['POST', `/api/tabs/${tab.id}/ask`, {}],
+    ['POST', `/api/tabs/${tab.id}/order`, { itemId: 'common0', idempotencyKey: randomUUID() }],
+    ['POST', `/api/tabs/${tab.id}/pour`, { lineId: tab.lines[0].id, eligible: true }],
     ['POST', `/api/closeouts/${closeout.id}/entered`, { revision: closeout.revision }],
     ['POST', `/api/closeouts/${closeout.id}/verify`, {}],
     ['POST', `/api/closeouts/${closeout.id}/waive`, { revision: closeout.revision, reason: 'Toast was down all night long' }],

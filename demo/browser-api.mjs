@@ -12,7 +12,8 @@ import { entryMistakes, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../s
 
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
-const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard' });
+const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
+  order: 'orderTabLine', pour: 'pourTabRequest' });
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
 const mode = 'simulation';
@@ -100,7 +101,7 @@ export function createDemoApi() {
     if (method === 'POST' && path === '/api/push/subscribe') return { data: service.subscribePush(actor, body) };
     if (method === 'GET' && path === '/api/tabs') return { data: service.listTabs(actor) };
     if (method === 'POST' && path === '/api/tabs') return { status: 201, data: await service.openTab(actor, body) };
-    const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|ask|card|qr))?$/.exec(path);
+    const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|ask|card|order|pour|qr))?$/.exec(path);
     if (tabRoute) {
       const [, id, action] = tabRoute;
       if (method === 'GET' && !action) return { data: service.getTab(actor, id) };

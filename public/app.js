@@ -81,10 +81,10 @@ const state = {
   // Email links: authMode 'forgot' or 'reset' swaps the sign-in form; authNotice is a success line on the sign-in screen.
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
-  directory: [], staffAdmin: null, inviteLink: null, venueQr: '',
+  directory: [], staffAdmin: null, inviteLink: null, venueQr: '', spotQr: null,
   customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
-  tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabChecked: new Set(), pushKey: null,
+  tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabOrderSearch: '', tabChecked: new Set(), pushKey: null, spot: null,
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
 };
 
@@ -980,6 +980,18 @@ function takeLinks() {
   // Order notifications open the guest's orders.
   if (hash === '#orders') { state.customerView = 'orders'; clean = true; }
   if (hash.startsWith('#sign-in-error=')) { state.signInError = signInErrors[hash.slice(15)] ?? signInErrors.failed; clean = true; }
+  // A seat or table code (manager → Preferences): opens straight on Start a tab, and the tab remembers the seat.
+  const spot = params.get('spot');
+  if (spot !== null) {
+    if (/^(bar|table)-[1-9][0-9]?$/.test(spot)) {
+      state.spot = spot;
+      state.customerView = 'tab';
+      try { sessionStorage.setItem('rounds:spot', spot); } catch { /* Kept in memory instead. */ }
+    }
+    params.delete('spot');
+    clean = true;
+  }
+  try { state.spot ??= sessionStorage.getItem('rounds:spot'); } catch { /* None remembered. */ }
   // The bar's own QR: remembered, since the guest is standing in it.
   if (venue) { state.venueId = venue; remember('venue', venue); savePreference('venue', venue); params.delete('venue'); clean = true; }
   try { state.invite ??= sessionStorage.getItem('rounds:invite'); } catch { /* Kept in memory instead. */ }
@@ -1057,7 +1069,7 @@ function subnav(actions, name) {
 
 // Right after picking a bar: order rounds in the app, or start a tab and order face to face. Skipped when the bar runs
 // no tabs, or the guest already has a tab or a round going.
-const showStartChoice = () => state.chooseStart && tabsOn() && !liveTab() && !state.basket.items.length
+const showStartChoice = () => state.chooseStart && !state.spot && tabsOn() && !liveTab() && !state.basket.items.length
   && !state.orders.some(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
 
 function startChoice() {
@@ -1068,8 +1080,8 @@ function startChoice() {
     <p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)}</p>
     <h1 id="start-title">How are you drinking tonight?</h1>
     <div class="start-options">
-      ${card('start-with', 'menu', 'Order rounds in the app', 'Pick drinks, pay on your phone, skip the wait at the bar.', ['Show your code, grab your round'])}
-      ${card('start-with', 'tab', 'Start a tab', 'Order face to face. The bartender rings drinks onto your tab.', ['A hold is placed on your card', 'Pay only for what you drink'])}
+      ${state.config?.roundsEnabled === false ? '' : card('start-with', 'menu', 'Order rounds in the app', 'Pick drinks, pay on your phone, skip the wait at the bar.', ['Show your code, grab your round'])}
+      ${card('start-with', 'tab', 'Start a tab', selfOrder() ? 'Order from your phone or at the bar, all on one tab.' : 'Order face to face. The bartender rings drinks onto your tab.', ['A hold is placed on your card', 'Pay only for what you drink'])}
     </div>
   </section>`;
 }
@@ -1184,6 +1196,7 @@ function basketPanel() {
   const needsReview = items.some(row => !state.menu.find(item => item.id === row.itemId)?.available);
   const note = pending ? '<p class="inline-warning">Authorization outcome needs confirmation. Retry sends the original request.</p>' : needsReview ? '<p class="inline-warning">Remove unavailable items to continue.</p>' : '';
   const button = pending ? option('Retry authorization', 'retry-checkout', '', { className: 'btn btn-primary wide', disabled: prohibited() || !state.durable })
+    : state.config?.roundsEnabled === false ? `<p class="inline-warning">This bar runs tabs only. Open a tab and order on it.</p>${option('Open a tab', 'customer-view', 'tab', { className: 'btn btn-primary wide' })}`
     : option('Check out your round', 'checkout', '', { className: 'btn btn-primary wide', disabled: !canEdit || Boolean(state.config?.paused) || needsReview || !state.durable });
   return `<aside class="panel basket" id="bag" aria-label="Your round">${header}<div class="panel-body stack">${rows}<fieldset><legend>Add a tip</legend>${tips}</fieldset>
     <fieldset class="name-fields"><legend>Name for pickup</legend><div class="name-grid"><div class="field"><label for="guest-first">First name</label><input type="text" id="guest-first" maxlength="40" autocomplete="given-name" value="${escape(firstName)}"${!canEdit ? ' disabled' : ''}></div><div class="field"><label for="guest-last">Last name</label><input type="text" id="guest-last" maxlength="40" autocomplete="family-name" value="${escape(lastName)}" placeholder="As on your ID"${!canEdit ? ' disabled' : ''}></div></div><p class="fine-print">The bartender may ask for your last name.</p></fieldset>
@@ -1345,13 +1358,16 @@ function bartenderWorkspace() {
     <div class="service-layout${captured.length || held.length ? ' has-queue' : ''}"><section class="panel production">${panelHeading(state.barView === 'tabs' ? 'Tabs' : 'Production', state.barView === 'tabs' ? chip(count(state.tabs.filter(tab => tab.state === 'open').length, 'open tab')) : chip(count(captured.length, 'order')))}${tabs}<div class="panel-body stack">${state.barView === 'tabs' ? tabsBoard() : state.barView === 'drinks' ? groupedDrinks(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.')}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}</div></section>${claimPanel()}</div>`;
 }
 
+// Preferences: a bar can keep hand-offs to managers.
+const canTransfer = () => state.role === 'manager' || state.config?.allowTransfers !== false;
+
 function resumable(order) {
   return Boolean(order.issue) && order.fulfillment === 'held' && order.payment.state === 'capture_confirmed';
 }
 
 function heldRow(order) {
   const detail = order.issue ? `Reported ${timestamp(order.issue.reportedAt)}, ${statusWords.held}` : statusWords[order.fulfillment] ?? human(order.fulfillment);
-  const actions = resumable(order) ? `<div class="button-row">${option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() })}${option('Resume', 'resume', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited(), ariaLabel: `Resume order ${order.word} ${order.number}` })}</div>` : '';
+  const actions = resumable(order) ? `<div class="button-row">${canTransfer() ? option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() }) : ''}${option('Resume', 'resume', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited(), ariaLabel: `Resume order ${order.word} ${order.number}` })}</div>` : '';
   const guest = [order.firstName, order.lastName].filter(Boolean).join(' ') || (order.customerName && order.customerName !== 'Guest' ? order.customerName : '');
   return `<div class="list-row held-row"><div><strong>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}${guest ? `, ${escape(guest)}` : ''}</strong><p>${escape(detail)}</p><div class="chip-row">${paymentChip(order)}${issueChip(order)}</div></div>${actions}</div>`;
 }
@@ -1408,7 +1424,7 @@ function ticket(order) {
   const ready = order.fulfillment === 'ready';
   const prepared = order.items.filter(line => line.prepared).length;
   return `<article class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))}, ${escape(timestamp(order.createdAt))}</p>${bigTipChip(order)}</div>${chip(ready ? 'Ready' : `${prepared}/${order.items.length} prepared`, ready ? 'success' : '')}</div>
-    <div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div><div class="button-row ticket-actions">${option('Report issue', 'issue', order.id, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Report issue for order ${order.word} ${order.number}` })}${option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() })}${option('Hand off', 'serve', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited() || !ready || !order.items.every(line => line.prepared) })}</div></article>`;
+    <div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div><div class="button-row ticket-actions">${option('Report issue', 'issue', order.id, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Report issue for order ${order.word} ${order.number}` })}${canTransfer() ? option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() }) : ''}${option('Hand off', 'serve', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited() || !ready || !order.items.every(line => line.prepared) })}</div></article>`;
 }
 
 function lineTask(order, line) {
@@ -1437,18 +1453,20 @@ function managerWorkspace() {
   const menuView = state.managerView === 'menu';
   const closeoutView = state.managerView === 'closeout';
   const staffView = state.managerView === 'staff';
+  const prefsView = state.managerView === 'preferences';
   const dashboard = state.dashboard;
   const metrics = dashboard?.metrics;
   const tabs = subnav([
     ['Overview', 'manager-view', 'overview', overview],
     ['Close out', 'manager-view', 'closeout', closeoutView],
-    ['Orders & refunds', 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView && !staffView],
+    ['Orders & refunds', 'manager-view', 'refunds', !overview && !activity && !menuView && !closeoutView && !staffView && !prefsView],
     ['Menu availability', 'manager-view', 'menu', menuView],
+    ['Preferences', 'manager-view', 'preferences', prefsView],
     ['Sync & event log', 'manager-view', 'activity', activity],
     ...(hosted() ? [[state.payOptions?.platform ? 'Payments, staff & QR' : 'Staff & bar QR', 'manager-view', 'staff', staffView]] : []),
   ], 'Manager views');
   const metricGrid = metrics && overview ? `<div class="metric-grid manager-metrics">${metric('Orders', metrics.orders)}${metric('Charged', money(metrics.captured), 'lime')}${metric('Refunded', money(metrics.refunded))}${metric('Waiting for POS', metrics.pendingPos, metrics.pendingPos ? 'amber' : '')}${metric('Payments to check', metrics.uncertainPayments, metrics.uncertainPayments ? 'amber' : '')}${metric('Books', metrics.ledgerBalance ? money(metrics.ledgerBalance) : 'Balanced', metrics.ledgerBalance ? 'amber' : '')}</div>` : '';
-  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : refundPanel();
+  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : prefsView ? preferencesPanel() : refundPanel();
   return `<h1 class="sr-only">Venue operations</h1>${tabs}${metricGrid}${panel}`;
 }
 
@@ -1525,7 +1543,8 @@ function controlsPanel() {
   ];
   const tools = `<details class="rehearsal"${state.rehearsalOpen ? ' open' : ''}><summary>Rehearsal tools <span class="chip">Simulation only</span></summary><div class="stack">${rehearsal.map(toggle).join('')}</div></details>`;
   return `<section class="panel">${panelHeading('Service controls')}<div class="panel-body stack">${service.map(toggle).join('')}${tools}
-    <form id="capacity-form" class="capacity-form"><label for="capacity">Queue capacity, estimated seconds</label><div><input id="capacity" name="seconds" type="number" inputmode="numeric" min="30" max="3600" value="${escape(state.config.capacitySeconds)}" required${prohibited() ? ' disabled' : ''}><button class="btn"${prohibited() ? ' disabled' : ''}>Save</button></div></form>${settingsForm()}</div></section>`;
+    <form id="capacity-form" class="capacity-form"><label for="capacity">Queue capacity, estimated seconds</label><div><input id="capacity" name="seconds" type="number" inputmode="numeric" min="30" max="3600" value="${escape(state.config.capacitySeconds)}" required${prohibited() ? ' disabled' : ''}><button class="btn"${prohibited() ? ' disabled' : ''}>Save</button></div></form>
+    <p class="fine-print">How the bar runs (ID checks, tabs, seats, POS and tax) is set in Preferences.</p></div></section>`;
 }
 
 function availabilityPanel() {
@@ -1631,8 +1650,22 @@ const checkErrors = {
 };
 const frozenStates = new Set(['entered', 'verified', 'discrepancy', 'waived']);
 
+// A printable code per seat or table (Preferences). One at a time: the manager picks which.
+async function loadSpotQr(spot = state.spotQr?.spot) {
+  if (state.managerView !== 'preferences' || !hosted() || !state.config) return;
+  const spots = [...Array.from({ length: state.config.barSeats ?? 0 }, (_, index) => `bar-${index + 1}`), ...Array.from({ length: state.config.tables ?? 0 }, (_, index) => `table-${index + 1}`)];
+  const pick = spots.includes(spot) ? spot : spots[0];
+  if (!pick || (state.spotQr?.spot === pick && state.spotQr.url)) return;
+  state.spotQr = { spot: pick, url: '' };
+  try {
+    const url = URL.createObjectURL(await request(`/venue-qr?spot=${encodeURIComponent(pick)}`, { format: 'blob' }));
+    if (state.spotQr?.spot === pick) { state.spotQr = { spot: pick, url }; render(); }
+  } catch (error) { toast(error.message, 'warning'); }
+}
+
 let extrasVersion = 0;
 async function loadExtras({ redraw = true } = {}) {
+  if (state.managerView === 'preferences') loadSpotQr();
   if (state.session?.actor.role !== 'manager' || !['menu', 'closeout', 'staff'].includes(state.managerView) || !navigator.onLine) return;
   const version = ++extrasVersion;
   const workspace = workspaceVersion;
@@ -1676,22 +1709,49 @@ function extraAction(path, body, success, after) {
   }, success);
 }
 
-function settingsForm() {
+// Manager → Preferences: how this bar runs. Every switch is enforced by the server; the app only shows it.
+function preferencesPanel() {
   const config = state.config;
+  if (!config) return `<section class="panel">${panelHeading('Preferences')}${empty('Preferences didn’t load', 'They load when Rounds reconnects.')}</section>`;
   const off = prohibited() ? ' disabled' : '';
+  const check = (name, label, hint = '') => `<label class="check-field"><input type="checkbox" name="${name}"${config[name] ? ' checked' : ''}${off}><span>${label}${hint ? `<small>${hint}</small>` : ''}</span></label>`;
+  const number = (id, name, label, value, min, max, step = 1) => `<div class="field"><label for="${id}">${label}</label><input id="${id}" name="${name}" type="number" inputmode="numeric" min="${min}" max="${max}" step="${step}" value="${escape(value)}"${off}></div>`;
   const routes = Object.entries(routeLabels).map(([value, label]) => `<option value="${value}"${config.posRoute === value ? ' selected' : ''}>${label}</option>`).join('');
-  return `<form id="settings-form" class="settings-form stack">
-    <div class="field"><label for="pos-route">POS route</label><select id="pos-route" name="posRoute"${off}>${routes}</select></div>
-    <div class="field"><label for="tax-rate">Tax rate (%)</label><input id="tax-rate" name="taxRate" type="number" inputmode="decimal" min="0" max="25" step="0.01" value="${escape((config.taxBps ?? 0) / 100)}" required${off}></div>
-    <div class="field"><label for="payment-type">Rounds payment type ID</label><input id="payment-type" name="roundsPaymentGuid" type="text" autocomplete="off" spellcheck="false" placeholder="Set by the Toast menu import" value="${escape(config.roundsPaymentGuid ?? '')}"${off}></div>
-    <fieldset class="settings-group"><legend>Bar tabs</legend>
-      <label class="check-field"><input type="checkbox" name="tabsEnabled"${config.tabsEnabled ? ' checked' : ''}${off}><span>Guests can open a tab</span></label>
-      <div class="field"><label for="tab-hold">Tab hold ($)</label><input id="tab-hold" name="tabHold" type="number" inputmode="numeric" min="20" max="500" step="1" value="${escape((config.tabHold ?? 6000) / 100)}"${off}></div>
-      <div class="field"><label for="tab-close-hour">Last call (hour, 0–23)</label><input id="tab-close-hour" name="tabCloseHour" type="number" inputmode="numeric" min="0" max="23" step="1" value="${escape(config.tabCloseHour ?? 2)}"${off}></div>
-      <div class="field"><label for="tab-grace">Auto-close after last call (minutes)</label><input id="tab-grace" name="tabGraceMinutes" type="number" inputmode="numeric" min="0" max="180" step="5" value="${escape(config.tabGraceMinutes ?? 60)}"${off}></div>
-      <p class="fine-print">A drink goes on a tab only if the tab still fits in the hold at a 25% tip. Guests can raise their own limit.</p></fieldset>
-    <p class="fine-print">Switching to the Toast close-out needs an empty bar: no open rounds and no sales yet tonight.</p>
-    <button class="btn"${off}>Save settings</button></form>`;
+  const idChoice = (value, label, hint) => `<label class="check-field"><input type="radio" name="idCheck" value="${value}"${config.idCheck === value ? ' checked' : ''}${off}><span>${label}<small>${hint}</small></span></label>`;
+  const spots = [...Array.from({ length: config.barSeats ?? 0 }, (_, index) => `bar-${index + 1}`), ...Array.from({ length: config.tables ?? 0 }, (_, index) => `table-${index + 1}`)];
+  const codes = !spots.length ? '<p class="fine-print">Set a number of seats or tables, save, and a code for each appears here to print.</p>'
+    : !hosted() ? '<p class="fine-print">Seat and table codes print from the hosted app (manager sign-in).</p>'
+    : `<div class="field"><label for="spot-pick">Code to print</label><select id="spot-pick">${spots.map(spot => `<option value="${spot}"${state.spotQr?.spot === spot ? ' selected' : ''}>${spotLabel(spot)}</option>`).join('')}</select></div>
+      <div class="bar-qr">${state.spotQr?.url ? `<img src="${escape(state.spotQr.url)}" alt="QR code for ${escape(spotLabel(state.spotQr.spot))}"><a class="btn" href="${escape(state.spotQr.url)}" download="${escape(`${state.venueId}-${state.spotQr.spot}.svg`)}">Download ${escape(spotLabel(state.spotQr.spot))}</a>` : '<p>Loading the code…</p>'}</div>`;
+  return `<form id="settings-form" class="settings-form preferences stack">
+    <section class="panel">${panelHeading('Age and ID')}<div class="panel-body stack">
+      ${idChoice('bartender', 'The bartender checks each guest’s ID', 'A box to tick before claiming a round, handing it off, or pouring on a tab.')}
+      ${idChoice('door', 'IDs are checked at the door or with wristbands', 'No ID box for bartenders. The record shows the door check.')}
+      <p class="fine-print">Guests always confirm they’re 21 or older in the app before they order or open a tab.</p></div></section>
+    <section class="panel">${panelHeading('Rounds')}<div class="panel-body stack">
+      ${check('roundsEnabled', 'Guests can order rounds ahead and pick them up', 'Off: a tabs-only bar.')}
+      ${number('max-open', 'maxOpenRounds', 'Rounds, or drink requests on a tab, one guest can have waiting', config.maxOpenRounds ?? 3, 1, 5)}
+      ${check('pickupScan', 'Claim rounds only by scanning the guest’s pickup QR', 'Stops a round going to the wrong person on a busy night.')}
+      ${check('allowTransfers', 'Bartenders can hand a round to another bartender', 'Managers always can.')}</div></section>
+    <section class="panel">${panelHeading('Bar tabs')}<div class="panel-body stack">
+      ${check('tabsEnabled', 'Guests can open a tab')}
+      ${check('tabSelfOrder', 'Guests order onto their tab from their phone', 'Each drink waits for a bartender to pour it, and only poured drinks are charged.')}
+      ${check('tabSavedCards', 'Guests can save their card so a full tab adds room by itself')}
+      ${check('walkoutClose', `Bartenders can close a tab at ${tabCapBps() / 100}% when the guest left`, 'After asking the guest on their phone and a 15-minute wait. Off: the tab waits for last call.')}
+      ${number('tab-hold', 'tabHold', 'Tab hold ($)', (config.tabHold ?? 6000) / 100, 20, 500)}
+      ${number('tab-close-hour', 'tabCloseHour', 'Last call (hour, 0–23)', config.tabCloseHour ?? 2, 0, 23)}
+      ${number('tab-grace', 'tabGraceMinutes', 'Auto-close after last call (minutes)', config.tabGraceMinutes ?? 60, 0, 180, 5)}
+      <p class="fine-print">A drink goes on a tab only if the tab still fits in the hold at a ${tabCapBps() / 100}% tip. Guests can raise their own limit.</p></div></section>
+    <section class="panel">${panelHeading('Seats and tables')}<div class="panel-body stack">
+      <p class="fine-print">Print a code for each seat and table. A guest who scans one opens a tab with no help from staff, and bartenders see where they are sitting.</p>
+      <div class="name-grid">${number('bar-seats', 'barSeats', 'Seats at the bar', config.barSeats ?? 0, 0, 60)}${number('tables', 'tables', 'Tables', config.tables ?? 0, 0, 60)}</div>
+      ${codes}</div></section>
+    <section class="panel">${panelHeading('POS and tax')}<div class="panel-body stack">
+      <div class="field"><label for="pos-route">POS route</label><select id="pos-route" name="posRoute"${off}>${routes}</select></div>
+      <div class="field"><label for="tax-rate">Tax rate (%)</label><input id="tax-rate" name="taxRate" type="number" inputmode="decimal" min="0" max="25" step="0.01" value="${escape((config.taxBps ?? 0) / 100)}" required${off}></div>
+      <div class="field"><label for="payment-type">Rounds payment type ID</label><input id="payment-type" name="roundsPaymentGuid" type="text" autocomplete="off" spellcheck="false" placeholder="Set by the Toast menu import" value="${escape(config.roundsPaymentGuid ?? '')}"${off}></div>
+      <p class="fine-print">Switching to the Toast close-out needs an empty bar: no open rounds and no sales yet tonight.</p></div></section>
+    <div class="save-bar"><button class="btn btn-primary"${off}>Save preferences</button></div></form>`;
 }
 
 function menuSourcePanel() {
@@ -2321,7 +2381,11 @@ function orderDialog(order, action) {
     const scanToken = state.scanToken;
     const unavailable = claim ? [...new Set(order.items.filter(line => state.menu.find(item => item.id === line.itemId)?.available === false).map(line => line.name))] : [];
     const warning = unavailable.length ? `<p class="inline-warning">Marked unavailable on the menu: ${unavailable.map(escape).join(', ')}. Confirm you can make it before claiming.</p>` : '';
-    openDialog(claim ? 'Check eligibility & claim' : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label><p class="fine-print">${claim ? `Claiming ${squareOn() ? `captures the guest’s held payment${liveOn() ? ' (real money)' : ' (Square sandbox)'}` : 'attempts a simulated capture'}. Prepare the order after the capture is confirmed.` : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary">${claim ? (squareOn() ? 'Claim & capture payment' : 'Claim & capture demo payment') : 'Mark handed off'}</button></form>`, form => {
+    // Preferences: IDs checked at the door need no box here; a scan-to-claim bar claims only from the guest's QR.
+    const idBox = doorCheck() ? '<p class="fine-print">IDs are checked at the door. Match the guest’s pickup details.</p>'
+      : '<label class="check-field"><input type="checkbox" name="eligible" required><span>I matched the guest’s pickup details and checked eligibility to serve.</span></label>';
+    const needScan = claim && state.config?.pickupScan && !scanToken;
+    openDialog(claim ? (doorCheck() ? 'Claim' : 'Check eligibility & claim') : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}${idBox}${needScan ? '<p class="inline-warning">This bar claims rounds by scanning. Scan the guest’s pickup QR to claim this round.</p>' : ''}<p class="fine-print">${claim ? `Claiming ${squareOn() ? `captures the guest’s held payment${liveOn() ? ' (real money)' : ' (Square sandbox)'}` : 'attempts a simulated capture'}. Prepare the order after the capture is confirmed.` : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary"${needScan ? ' disabled' : ''}>${claim ? (squareOn() ? 'Claim & capture payment' : 'Claim & capture demo payment') : 'Mark handed off'}</button></form>`, form => {
       dialog.close();
       return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? claimOutcome(result) : 'Handoff recorded.');
     });
@@ -2774,7 +2838,13 @@ function tabCall(path, body, success) {
   return perform(async () => saveTab(await request(`/tabs${path}`, { method: 'POST', body })), success);
 }
 
-const tabLines = tab => tab.lines.filter(line => !line.removed);
+// Drinks on the tab that count (poured). A guest's own request waits apart until a bartender pours it.
+const tabLines = tab => tab.lines.filter(line => !line.removed && !line.waiting);
+const tabRequests = tab => tab.lines.filter(line => line.waiting);
+// Preferences the app follows (the server enforces each one).
+const doorCheck = () => state.config?.idCheck === 'door';
+const selfOrder = () => state.config?.tabSelfOrder !== false;
+const spotLabel = spot => { const [kind, number] = String(spot).split('-'); return `${kind === 'bar' ? 'Bar' : 'Table'} ${number}`; };
 const tabUsed = tab => tab.hold.amount - tab.headroom;
 
 function tabMeter(tab) {
@@ -2807,10 +2877,31 @@ function savedCardNote(tab) {
   return `<div class="saved-card stack"><p class="fine-print">${escape(card.brand ? human(card.brand) : 'Card')} ending ${escape(card.last4 ?? '••••')} is saved for this tab, so it adds room by itself. It’s removed when the tab closes.</p>${option('Remove saved card', 'tab-card-forget', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}</div>`;
 }
 
+// The guest's own drink requests, waiting for a bartender to pour them. Not charged until then; the guest can take one back.
+function tabRequestRows(tab) {
+  const requests = tabRequests(tab);
+  if (!requests.length) return '';
+  return `<section class="tab-requests"><h3>Waiting for the bartender</h3>${requests.map(line => `<div class="prep-row"><div><strong>${escape(line.name)}</strong><p>${money(line.unitPrice)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</p></div>${option('Cancel', 'tab-withdraw', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Cancel ${line.name}` })}</div>`).join('')}<p class="fine-print">Charged only once it’s poured.</p></section>`;
+}
+
+// Self-service tabs: the guest's menu on their tab. A drink that won't fit in the hold offers more room instead.
+function guestOrderRows(tab) {
+  const search = clean(state.tabOrderSearch);
+  const words = search.split(/\s+/u).filter(Boolean);
+  const items = state.menu.filter(item => item.available && item.price > 0 && words.every(word => clean(`${item.name} ${item.category}`).includes(word)))
+    .sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular)) || (a.popular?.rank ?? 0) - (b.popular?.rank ?? 0)).slice(0, 8);
+  if (!items.length) return empty('No matching drinks', 'Try another name.');
+  const fits = price => Math.round(price * (1 + (state.config?.taxBps ?? 0) / 10000 + tabCapBps() / 10000)) <= tab.headroom;
+  const full = tabRequests(tab).length >= (state.config?.maxOpenRounds ?? 3);
+  return items.map(item => `<div class="prep-row"><div><strong>${escape(item.name)}</strong><p>${money(item.price)}</p></div>${fits(item.price) || tab.savedCard?.state === 'saved'
+    ? option('Order', 'tab-order', `${tab.id}/${item.id}`, { className: 'btn btn-small', disabled: prohibited() || full, ariaLabel: `Order ${item.name} on your tab` })
+    : option('Add room', 'tab-raise', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Add room to order ${item.name}` })}</div>`).join('');
+}
+
 function tabReceipt(tab) {
   const lines = tabLines(tab);
   return `${lines.length ? lines.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${money(line.unitPrice)}</span></div>`).join('')
-    : '<p class="muted">No drinks yet. Tell the bartender what you want.</p>'}${lines.length ? priceLines(tab.money, tab.state === 'open') : ''}`;
+    : `<p class="muted">No drinks yet. ${selfOrder() && tab.state === 'open' ? 'Order below or tell the bartender.' : 'Tell the bartender what you want.'}</p>`}${lines.length ? priceLines(tab.money, tab.state === 'open') : ''}`;
 }
 
 function customerTab() {
@@ -2818,7 +2909,8 @@ function customerTab() {
   if (!tab || tab.state === 'declined') {
     return `<section class="panel tab-start">${panelHeading('Start a tab')}<div class="panel-body stack">
       ${tab?.state === 'declined' ? '<p class="inline-warning">Your card didn’t take the hold, so nothing was charged. Try another card.</p>' : ''}
-      <p class="tab-lead">Rather order face to face? Open a tab once, then just tell the bartender what you want. They ring it in and you watch the total here.</p>
+      ${state.spot ? `<p class="inline-success">You’re at <strong>${escape(spotLabel(state.spot))}</strong>. Open a tab here; nobody needs to set it up for you.</p>` : ''}
+      <p class="tab-lead">${selfOrder() ? 'Open a tab once, then order from your phone or tell the bartender. Drinks go on when they’re poured, and you watch the total here.' : 'Rather order face to face? Open a tab once, then just tell the bartender what you want. They ring it in and you watch the total here.'}</p>
       <ul class="tab-points"><li>A hold is placed on your card. You pay only for what you drink.</li><li>When you’re done, pick a tip here and close out with your bartender.</li><li>Still open after last call? It closes by itself with a ${tabCapBps() / 100}% tip.</li></ul>
       ${option('Open a tab', 'open-tab', '', { className: 'btn btn-primary wide', disabled: prohibited() || !tabsOn() || Boolean(state.config?.paused) })}
       ${tabsOn() ? '' : '<p class="fine-print">This bar isn’t running tabs right now.</p>'}
@@ -2840,13 +2932,14 @@ function customerTab() {
   const notify = 'Notification' in window && 'serviceWorker' in navigator && Notification.permission !== 'granted' && state.pushKey
     ? option('Remind me at last call', 'tab-notify', '', { className: 'btn btn-small btn-quiet' }) : '';
   const tips = tabTips.map(bps => option(bps ? `${bps / 100}%` : 'No tip', 'tab-tip', `${tab.id}/${bps}`, { className: `category${tab.tipBps === bps ? ' selected' : ''}`, disabled: prohibited(), pressed: tab.tipBps === bps })).join('');
-  const leaving = tab.leftAskedAt != null && !tab.tipChosen ? `<p class="inline-warning">Your bartender is closing your tab. Pick a tip below by ${escape(clock(tab.walkoutCloseAt))}, or it closes with a ${tabCapBps() / 100}% tip.</p>` : '';
+  const leaving = tab.leftAskedAt != null && !tab.tipChosen ? `<p class="inline-warning">${state.config?.walkoutClose === false ? 'Your bartender is closing your tab. Pick a tip below to close it.' : `Your bartender is closing your tab. Pick a tip below by ${escape(clock(tab.walkoutCloseAt))}, or it closes with a ${tabCapBps() / 100}% tip.`}</p>` : '';
   const closing = tab.closingNotice ? `<p class="inline-warning">Last call. Close your tab with your bartender. Open tabs close by themselves at ${escape(clock(tab.autoCloseAt))} with ${tab.tipChosen ? `your ${tab.tipBps / 100}%` : `a ${tabCapBps() / 100}%`} tip.</p>` : '';
   return `<div class="tracking-layout">
-    <section class="pickup-hero c-${colorClass(tab)}${qr ? ' has-qr' : ''}" aria-labelledby="tab-title"><h2 id="tab-title" class="sr-only">Your tab</h2><p class="pickup-label">Your tab is open</p>${qr}<div role="img" aria-label="${escape(`${tab.color} ${tab.number}, ${tab.word}`)}"><p class="pickup-name">${escape(say(tab.color))} ${escape(tab.number)}</p><p class="pickup-word">${escape(say(tab.word))}</p></div><p class="pickup-fallback">Order out loud. The bartender finds your tab by this QR, or say <strong>${escape(spoken)}</strong>.</p>${closing}</section>
-    <aside class="panel receipt">${panelHeading('Your tab', chip(count(tab.drinks, 'drink')))}<div class="panel-body stack">${tabReceipt(tab)}${roomNotice(tab)}${savedCardNote(tab)}
+    <section class="pickup-hero c-${colorClass(tab)}${qr ? ' has-qr' : ''}" aria-labelledby="tab-title"><h2 id="tab-title" class="sr-only">Your tab</h2><p class="pickup-label">Your tab is open</p>${qr}<div role="img" aria-label="${escape(`${tab.color} ${tab.number}, ${tab.word}`)}"><p class="pickup-name">${escape(say(tab.color))} ${escape(tab.number)}</p><p class="pickup-word">${escape(say(tab.word))}</p></div><p class="pickup-fallback">${tab.spot ? `<span class="spot-chip">${escape(spotLabel(tab.spot))}</span>. ` : ''}${selfOrder() ? 'Order on your phone below, or out loud.' : 'Order out loud.'} The bartender finds your tab by this QR, or say <strong>${escape(spoken)}</strong>.</p>${closing}</section>
+    <aside class="panel receipt">${panelHeading('Your tab', chip(count(tab.drinks, 'drink')))}<div class="panel-body stack">${tabRequestRows(tab)}${tabReceipt(tab)}${roomNotice(tab)}${savedCardNote(tab)}
+      ${selfOrder() ? `<section class="tab-order stack"><h3>Order a drink</h3><div class="search-field">${icon('search')}<input id="tab-order-search" type="search" value="${escape(state.tabOrderSearch)}" aria-label="Find a drink to order" placeholder="Find a drink" autocomplete="off"></div><div id="tab-order-rows">${guestOrderRows(tab)}</div></section>` : ''}
       ${notify ? `<div class="button-row">${notify}</div>` : ''}
-      <section class="tab-close"><h3>Done for the night?</h3>${leaving}<p class="fine-print">Pick a tip, then close out with your bartender. Picking a tip doesn’t charge you; your bartender closes the tab.</p><div class="tip-grid">${tips}</div>
+      <section class="tab-close"><h3>Done for the night?</h3>${leaving}<p class="fine-print">Pick a tip, then close out with your bartender. Picking a tip doesn’t charge you; your bartender closes the tab.${tabRequests(tab).length ? ' Drinks still waiting are dropped when it closes.' : ''}</p><div class="tip-grid">${tips}</div>
       ${tab.tipChosen ? `<p class="inline-success">Ready to close with a ${tab.tipBps / 100}% tip: ${money(tab.money.total)}. Let your bartender know.</p>` : ''}</section>
       <p class="fine-print">${squareOn() ? `Held on your card${liveOn() ? '' : ' (Square sandbox)'}, charged when the tab closes.` : 'Simulated hold. No money moves.'}</p></div></aside></div>`;
 }
@@ -2890,7 +2983,7 @@ function tabHoldDialog({ title, amount, raise }) {
   const amounts = '';
   const chosen = () => raise ? Math.min(findTab(raise).hold.amount + Math.max(4000, state.config?.tabHold ?? 6000), maxTabHold) : amount;
   const label = (total, method) => (raise ? (method === 'apple_pay' ? 'Approve with Apple Pay' : 'Approve more room') : (method === 'apple_pay' ? 'Open tab with Apple Pay' : 'Open tab'));
-  const save = raise ? '' : `<label class="check-field" id="save-card-field"><input type="checkbox" name="saveCard" id="save-card"><span>Save this card for this tab, so it can add room by itself when you order more. It’s removed when the tab closes.</span></label>`;
+  const save = raise || state.config?.tabSavedCards === false ? '' : `<label class="check-field" id="save-card-field"><input type="checkbox" name="saveCard" id="save-card"><span>Save this card for this tab, so it can add room by itself when you order more. It’s removed when the tab closes.</span></label>`;
   openDialog(title, `<form id="checkout-form" class="stack" novalidate>${names}${amounts}${payPicker()}${save}<p class="fine-print">${raise ? 'A bigger hold is placed on your card and replaces the current one. It isn’t a charge: you still pay only for what you drink.' : `A hold is placed on your card. It isn’t a charge: you pay only for what you drink, plus a ${money(state.config?.customerFee ?? 99)} Rounds fee when the tab closes.`}</p><p class="form-error" id="pay-error" role="alert" hidden></p><button class="btn btn-primary wide" id="pay-submit">${label(chosen())}</button><div id="google-pay-button" hidden></div></form>`, async form => {
     const saving = savingCard();
     const payment = await paymentToken(chosen(), undefined, saving ? { intent: 'CHARGE_AND_STORE', givenName: String(form.get('firstName') ?? '').trim(), familyName: String(form.get('lastName') ?? '').trim() } : null);
@@ -2908,7 +3001,7 @@ function tabHoldDialog({ title, amount, raise }) {
       tab => tab.raise?.state === 'succeeded' ? 'Done. Your bartender can keep pouring.' : tab.raise?.state === 'failed' ? { text: 'Your card didn’t approve a bigger hold.', type: 'warning' } : { text: 'Still checking the bigger hold with your card.', type: 'warning' });
     return perform(async () => {
       const tab = saveTab(await request('/tabs', { method: 'POST', body: { firstName: String(form.get('firstName') ?? '').trim(), lastName: String(form.get('lastName') ?? '').trim(), idempotencyKey: crypto.randomUUID(), payment,
-        ...(savingCard() && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}) } }));
+        ...(savingCard() && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}), ...(state.spot ? { spot: state.spot } : {}) } }));
       state.customerView = 'tab';
       enableAppPush({ ask: true });
       return tab;
@@ -2939,19 +3032,31 @@ function tabRows() {
   const words = search.split(/\s+/u).filter(Boolean);
   const open = state.tabs.filter(tab => ['opening', 'open'].includes(tab.state) && words.every(word => lookupMatch(tab, word)));
   if (!open.length) return empty(search ? 'No matching tabs' : 'No open tabs', search ? 'Check the word or last name with the guest.' : 'Guests open tabs from their phone; they show up here.');
-  return open.map(tab => `<div class="claim-row">${identity(tab)}<div class="claim-guest">${guestCard(tab, `, ${count(tab.drinks, 'drink')}${tab.drinks ? `, ${money(tab.money.total)}` : ''}`)}<div class="chip-row">${tab.state === 'opening' ? chip('Card checking', 'warning') : ''}${tab.tipChosen ? chip('Ready to close', 'success') : ''}${tab.closingNotice ? chip('Last call', 'warning') : ''}</div></div>${option('Open', 'tab-pick', tab.id, { className: 'btn btn-small', disabled: tab.state !== 'open', ariaLabel: `Open tab ${tab.word} ${tab.number}` })}</div>`).join('');
+  return open.map(tab => `<div class="claim-row">${identity(tab)}<div class="claim-guest">${guestCard(tab, `${tab.spot ? `, ${spotLabel(tab.spot)}` : ''}, ${count(tab.drinks, 'drink')}${tab.drinks ? `, ${money(tab.money.total)}` : ''}`)}<div class="chip-row">${tab.requests ? chip(count(tab.requests, 'request'), 'warning') : ''}${tab.state === 'opening' ? chip('Card checking', 'warning') : ''}${tab.tipChosen ? chip('Ready to close', 'success') : ''}${tab.closingNotice ? chip('Last call', 'warning') : ''}</div></div>${option('Open', 'tab-pick', tab.id, { className: 'btn btn-small', disabled: tab.state !== 'open', ariaLabel: `Open tab ${tab.word} ${tab.number}` })}</div>`).join('');
+}
+
+// Self-service tabs: every guest's drink requests, oldest first, with Poured and Can't make it.
+function requestRow(tab, line) {
+  const who = `${tab.firstName ?? tab.customerName}${tab.spot ? ` · ${spotLabel(tab.spot)}` : ''}`;
+  return `<div class="claim-row request-row">${identity(tab)}<div class="claim-guest"><strong>${escape(line.name)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</strong><p>${escape(who)} · ${escape(clock(line.addedAt))}</p></div><div class="button-row">${option('Can’t make it', 'tab-decline', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Can’t make ${line.name} for ${who}` })}${option('Poured', 'tab-pour', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-primary', disabled: prohibited(), ariaLabel: `Poured ${line.name} for ${who}` })}</div></div>`;
+}
+
+function requestQueue() {
+  const rows = state.tabs.filter(tab => tab.state === 'open').flatMap(tab => tabRequests(tab).map(line => ({ tab, line })))
+    .sort((a, b) => a.line.addedAt - b.line.addedAt);
+  return rows.length ? `<section class="held-queue tab-requests"><h3>Drink requests</h3>${rows.map(({ tab, line }) => requestRow(tab, line)).join('')}</section>` : '';
 }
 
 function tabsBoard() {
   const tab = findTab(state.openTab);
   if (tab) return tabDetail(tab);
-  return `<div class="search-field">${icon('search')}<input id="tab-lookup" type="search" value="${escape(state.tabLookup)}" aria-label="Find a tab by word, number or last name" placeholder="Word or last name" autocomplete="off"></div><div id="tab-rows" class="waiting-orders">${tabRows()}</div>`;
+  return `${requestQueue()}<div class="search-field">${icon('search')}<input id="tab-lookup" type="search" value="${escape(state.tabLookup)}" aria-label="Find a tab by word, number or last name" placeholder="Word or last name" autocomplete="off"></div><div id="tab-rows" class="waiting-orders">${tabRows()}</div>`;
 }
 
 function tabDrinkRows(tab) {
   const search = clean(state.tabDrinkSearch);
   const words = search.split(/\s+/u).filter(Boolean);
-  const checked = state.tabChecked.has(tab.id);
+  const checked = state.tabChecked.has(tab.id) || doorCheck();
   const items = state.menu.filter(item => item.available && item.price > 0 && words.every(word => clean(`${item.name} ${item.category}`).includes(word)))
     .sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular)) || (a.popular?.rank ?? 0) - (b.popular?.rank ?? 0)).slice(0, 8);
   if (!items.length) return empty('No matching drinks', 'Try another name.');
@@ -2976,13 +3081,14 @@ function tabDetail(tab) {
       : !tabLines(tab).length ? option('Close tab', 'tab-close-default', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })
       // A guest who left is asked on their phone first; the 25% close unlocks 15 minutes later (the server checks the time).
       : tab.leftAskedAt == null ? `<p class="fine-print">Waiting for the guest to pick a tip on their phone.</p>${option('Guest left? Ask them to close', 'tab-ask', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}`
+      : state.config?.walkoutClose === false ? '<p class="fine-print">We asked the guest to pick a tip. This bar doesn’t close tabs for guests who left: it closes by itself after last call.</p>'
       : Date.now() < tab.walkoutCloseAt ? `<p class="fine-print">We asked the guest to pick a tip. If they don’t by ${escape(clock(tab.walkoutCloseAt))}, you can close at ${tabCapBps() / 100}%.</p>`
       : `<p class="fine-print">The guest didn’t pick a tip.</p>${option(`Guest left: close at ${tabCapBps() / 100}%`, 'tab-close-default', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}`;
   return `<div class="tab-detail stack">${option('<span aria-hidden="true">‹</span> All tabs', 'tab-back', '', { className: 'btn btn-quiet back-button' })}
-    <div class="dialog-order">${identity(tab)}${guestCard(tab)}</div>${tab.closingNotice && open ? '<p class="inline-warning">Last call sent. This tab closes by itself soon.</p>' : ''}
-    ${open ? `${tabMeter(tab)}${tab.autoRoom ? '<p class="fine-print">The guest saved their card: the tab adds room by itself.</p>' : ''}${tab.roomRequested ? `<p class="inline-warning">${tab.raise?.state === 'failed' ? 'The guest’s card didn’t approve more room. Ask for another card, or close the tab.' : 'The next drink didn’t fit. The guest has been asked to approve more room on their phone.'}</p>` : ''}<label class="check-field"><input type="checkbox" id="tab-id-check" data-tab="${escape(tab.id)}"${checked ? ' checked' : ''}><span>I checked this guest’s ID and can serve them.</span></label>
+    <div class="dialog-order">${identity(tab)}${guestCard(tab, tab.spot ? `, ${spotLabel(tab.spot)}` : '')}</div>${open && tabRequests(tab).length ? `<section class="tab-requests"><h3>Requested from their phone</h3>${tabRequests(tab).map(line => requestRow(tab, line)).join('')}</section>` : ''}${tab.closingNotice && open ? '<p class="inline-warning">Last call sent. This tab closes by itself soon.</p>' : ''}
+    ${open ? `${tabMeter(tab)}${tab.autoRoom ? '<p class="fine-print">The guest saved their card: the tab adds room by itself.</p>' : ''}${tab.roomRequested ? `<p class="inline-warning">${tab.raise?.state === 'failed' ? 'The guest’s card didn’t approve more room. Ask for another card, or close the tab.' : 'The next drink didn’t fit. The guest has been asked to approve more room on their phone.'}</p>` : ''}${doorCheck() ? '<p class="fine-print">IDs are checked at the door.</p>' : `<label class="check-field"><input type="checkbox" id="tab-id-check" data-tab="${escape(tab.id)}"${checked ? ' checked' : ''}><span>I checked this guest’s ID and can serve them.</span></label>`}
     <div class="search-field">${icon('search')}<input id="tab-drink-search" type="search" value="${escape(state.tabDrinkSearch)}" aria-label="Find a drink to add" placeholder="Add a drink" autocomplete="off"></div><div id="tab-drinks">${tabDrinkRows(tab)}</div>` : ''}
-    <section><h3>On the tab</h3>${lines.length ? lines.map(line => `<div class="prep-row"><div><strong>${escape(line.name)}</strong><p>${money(line.unitPrice)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</p></div>${!open ? '' : state.role === 'manager' || Date.now() - line.addedAt <= 10 * 60_000 ? option('Remove', 'tab-remove', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Remove ${line.name}` }) : '<span class="fine-print">A manager can remove it</span>'}</div>`).join('') : '<p class="muted">Nothing yet.</p>'}
+    <section><h3>On the tab</h3>${lines.length ? lines.map(line => `<div class="prep-row"><div><strong>${escape(line.name)}</strong><p>${money(line.unitPrice)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</p></div>${!open ? '' : state.role === 'manager' || Date.now() - (line.pouredAt ?? line.addedAt) <= 10 * 60_000 ? option('Remove', 'tab-remove', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Remove ${line.name}` }) : '<span class="fine-print">A manager can remove it</span>'}</div>`).join('') : '<p class="muted">Nothing yet.</p>'}
     ${lines.length ? priceLines(tab.money, open) : ''}</section>${close}</div>`;
 }
 
@@ -3013,6 +3119,49 @@ function addTabDrink(value) {
   openDialog(item.name, `<form class="stack"><div class="field"><label for="tab-modifier">Option</label><select id="tab-modifier" name="modifier">${item.requiredModifier ? '' : '<option value="">None</option>'}${item.modifiers.map(choice => `<option>${escape(choice)}</option>`).join('')}</select></div><button class="btn btn-primary">Add to tab</button></form>`, form => {
     dialog.close();
     return send(String(form.get('modifier') ?? '') || null);
+  });
+}
+
+// The guest orders onto their own tab. A lost answer is retried with the same key, so it can't order twice.
+const tabOrderKeys = new Map();
+function orderOnTab(value) {
+  const [tabId, itemId] = value.split('/');
+  const item = state.menu.find(entry => entry.id === itemId);
+  if (!findTab(tabId) || !item || prohibited()) return;
+  const send = async modifier => {
+    const slot = `${tabId}/${itemId}/${modifier ?? ''}`;
+    const idempotencyKey = tabOrderKeys.get(slot) ?? crypto.randomUUID();
+    tabOrderKeys.set(slot, idempotencyKey);
+    await perform(async () => {
+      try {
+        const tab = saveTab(await request(`/tabs/${encodeURIComponent(tabId)}/order`, { method: 'POST', body: { itemId, modifier, idempotencyKey, ...(state.spot ? { spot: state.spot } : {}) } }));
+        tabOrderKeys.delete(slot);
+        return tab;
+      } catch (error) {
+        if (!(error.status === 0 || error.status >= 500 || [408, 429].includes(error.status))) tabOrderKeys.delete(slot);
+        throw error;
+      }
+    }, `${item.name} ordered. It goes on your tab when it’s poured.`);
+  };
+  if (!item.modifiers?.length) return send(null);
+  openDialog(item.name, `<form class="stack"><div class="field"><label for="tab-modifier">Option</label><select id="tab-modifier" name="modifier">${item.requiredModifier ? '' : '<option value="">None</option>'}${item.modifiers.map(choice => `<option>${escape(choice)}</option>`).join('')}</select></div><button class="btn btn-primary">Order</button></form>`, form => {
+    dialog.close();
+    return send(String(form.get('modifier') ?? '') || null);
+  });
+}
+
+// The bartender pours a guest's request: the ID box first, unless IDs are checked at the door or this guest was already checked.
+function pourRequest(value) {
+  const [tabId, lineId] = value.split('/');
+  const tab = findTab(tabId);
+  const line = tab?.lines.find(entry => entry.id === lineId);
+  if (!tab || !line || prohibited()) return;
+  const pour = () => tabCall(`/${encodeURIComponent(tabId)}/pour`, { lineId, eligible: true }, `${line.name} is on ${tab.firstName ?? 'the guest'}’s tab.`);
+  if (doorCheck() || state.tabChecked.has(tabId)) return pour();
+  openDialog('Check ID & pour', `<form class="stack"><div class="dialog-order">${identity(tab)}${guestCard(tab, tab.spot ? `, ${spotLabel(tab.spot)}` : '')}</div><p><strong>${escape(line.name)}</strong>${line.modifier ? `, ${escape(line.modifier)}` : ''}</p><label class="check-field"><input type="checkbox" name="eligible" required><span>I checked this guest’s ID and can serve them.</span></label><button class="btn btn-primary">Poured</button></form>`, () => {
+    dialog.close();
+    state.tabChecked.add(tabId);
+    return pour();
   });
 }
 
@@ -3138,7 +3287,11 @@ const actionHandlers = {
   'tab-remove': value => { const [id, lineId] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/remove`, { lineId }, 'Drink removed.'); },
   'tab-close': id => closeTabDialog(id, false),
   'tab-close-default': id => closeTabDialog(id, true),
-  'tab-ask': id => tabCall(`/${encodeURIComponent(id)}/ask`, {}, result => `Asked the guest to pick a tip. If they don’t by ${clock(result.walkoutCloseAt)}, you can close at ${tabCapBps() / 100}%.`),
+  'tab-ask': id => tabCall(`/${encodeURIComponent(id)}/ask`, {}, result => state.config?.walkoutClose === false ? 'Asked the guest to pick a tip.' : `Asked the guest to pick a tip. If they don’t by ${clock(result.walkoutCloseAt)}, you can close at ${tabCapBps() / 100}%.`),
+  'tab-order': orderOnTab,
+  'tab-withdraw': value => { const [id, lineId] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/remove`, { lineId }, 'Cancelled. Nothing was charged for it.'); },
+  'tab-decline': value => { const [id, lineId] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/remove`, { lineId }, 'Turned down. The guest was told and nothing was charged.'); },
+  'tab-pour': pourRequest,
   claim: id => orderDialog(findOrder(id), 'claim'),
   serve: id => orderDialog(findOrder(id), 'serve'),
   transfer: id => orderDialog(findOrder(id), 'transfer'),
@@ -3221,6 +3374,11 @@ document.addEventListener('input', event => {
     state.tabLookup = value;
     $('#tab-rows').innerHTML = tabRows();
   }
+  if (id === 'tab-order-search') {
+    state.tabOrderSearch = value;
+    const tab = liveTab();
+    if (tab) $('#tab-order-rows').innerHTML = guestOrderRows(tab);
+  }
   if (id === 'tab-drink-search') {
     state.tabDrinkSearch = value;
     const tab = findTab(state.openTab);
@@ -3246,6 +3404,7 @@ document.addEventListener('change', event => {
   }
   if (event.target.id === 'guest-last') mutateBasket(basket => ({ ...basket, lastName: event.target.value }), { redraw: false });
   if (event.target.id === 'simulated-entry') state.simulatedEntry = event.target.value;
+  if (event.target.id === 'spot-pick') loadSpotQr(event.target.value);
   if (event.target.id === 'tab-id-check') {
     const id = event.target.dataset.tab;
     if (event.target.checked) state.tabChecked.add(id); else state.tabChecked.delete(id);
@@ -3322,15 +3481,17 @@ document.addEventListener('submit', event => {
     if (route !== state.config.posRoute) changes.posRoute = route;
     if (Number.isSafeInteger(taxBps) && taxBps !== state.config.taxBps) changes.taxBps = taxBps;
     if ((guid || null) !== (state.config.roundsPaymentGuid ?? null)) changes.roundsPaymentGuid = guid || null;
-    const tabsEnabled = fields.get('tabsEnabled') === 'on';
-    const tabHold = Math.round(Number(fields.get('tabHold')) * 100);
-    const tabCloseHour = Number(fields.get('tabCloseHour'));
-    const tabGraceMinutes = Number(fields.get('tabGraceMinutes'));
-    if (tabsEnabled !== state.config.tabsEnabled) changes.tabsEnabled = tabsEnabled;
-    if (Number.isSafeInteger(tabHold) && tabHold !== state.config.tabHold) changes.tabHold = tabHold;
-    if (Number.isSafeInteger(tabCloseHour) && tabCloseHour !== state.config.tabCloseHour) changes.tabCloseHour = tabCloseHour;
-    if (Number.isSafeInteger(tabGraceMinutes) && tabGraceMinutes !== state.config.tabGraceMinutes) changes.tabGraceMinutes = tabGraceMinutes;
-    return Object.keys(changes).length ? managerAction('config', changes, 'Venue settings updated.') : toast('No setting changed.');
+    for (const key of ['tabsEnabled', 'roundsEnabled', 'tabSelfOrder', 'tabSavedCards', 'walkoutClose', 'pickupScan', 'allowTransfers']) {
+      const on = fields.get(key) === 'on';
+      if (on !== Boolean(state.config[key])) changes[key] = on;
+    }
+    const idCheck = fields.get('idCheck');
+    if (idCheck && idCheck !== state.config.idCheck) changes.idCheck = idCheck;
+    const numbers = { tabHold: Math.round(Number(fields.get('tabHold')) * 100), tabCloseHour: Number(fields.get('tabCloseHour')),
+      tabGraceMinutes: Number(fields.get('tabGraceMinutes')), maxOpenRounds: Number(fields.get('maxOpenRounds')), barSeats: Number(fields.get('barSeats')), tables: Number(fields.get('tables')) };
+    for (const [key, value] of Object.entries(numbers)) if (Number.isSafeInteger(value) && value !== state.config[key]) changes[key] = value;
+    if (changes.barSeats !== undefined || changes.tables !== undefined) state.spotQr = null;
+    return Object.keys(changes).length ? managerAction('config', changes, 'Preferences saved.').then(() => loadSpotQr()) : toast('No setting changed.');
   }
   if (event.target.id !== 'capacity-form') return;
   event.preventDefault();

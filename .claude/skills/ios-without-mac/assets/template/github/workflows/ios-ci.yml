@@ -1,0 +1,121 @@
+# Compile check on every push that touches app code, plus optional tests and screenshots.
+# Lane tags in the head commit message: [test] runs iOS unit tests, [shots] captures simulator
+# screenshots (add [shots-watch] for the watch too), [skip mac] runs only the Linux Core tests.
+# Results are published to the `ci-reports` branch; read them with `tools/ci.sh report`.
+name: ios-ci
+
+on:
+  push:
+    branches-ignore: [ci-reports, signing]
+    paths:
+      - '**/*.swift'
+      - '**/Package.swift'
+      - '**/Package.resolved'
+      - 'project.yml'
+      - 'App/**'
+      - 'Watch/**'
+      - 'Core/**'
+      - '.github/workflows/ios-ci.yml'
+      - '.github/scripts/**'
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: Run iOS unit tests
+        type: boolean
+        default: false
+      screenshots:
+        description: Capture simulator screenshots
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write   # publish-report.sh pushes to the ci-reports branch
+
+env:
+  SCHEME: __APP__
+
+jobs:
+  core:
+    name: core (Linux swift test)
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift test (Core)
+        shell: bash
+        run: |
+          mkdir -p ci-out
+          if [ ! -f Core/Package.swift ]; then echo "no Core package" > ci-out/core-note.txt; exit 0; fi
+          set +e
+          swift test --package-path Core > ci-out/core-test.log 2>&1
+          code=$?
+          grep -E "error:|failed|✘|Fatal error" ci-out/core-test.log | sed "s#$PWD/##g" | awk '!seen[$0]++' | head -n 120 > ci-out/core-errors.txt
+          tail -n 25 ci-out/core-test.log
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-core
+          path: ci-out
+          retention-days: 3
+          if-no-files-found: ignore
+
+  apple:
+    name: apple (macOS build/test)
+    if: ${{ !contains(github.event.head_commit.message, '[skip mac]') }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: actions/cache@v4
+        with:
+          path: .spm
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml', '**/Package.resolved', 'Core/Package.swift') }}
+          restore-keys: spm-${{ runner.os }}-
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build iOS app + embedded watch app (simulator)
+        run: bash .github/scripts/xc.sh build
+      - name: Unit tests
+        if: ${{ inputs.tests || contains(github.event.head_commit.message, '[test]') }}
+        run: bash .github/scripts/xc.sh test
+      - name: Screenshots
+        if: ${{ inputs.screenshots || contains(github.event.head_commit.message, '[shots') }}
+        env:
+          SHOTS_WATCH: ${{ contains(github.event.head_commit.message, '[shots-watch]') && '1' || '0' }}
+          SHOTS_ARGS: ""   # extra launch arguments, e.g. "--screen=diagnostics"
+        run: bash .github/scripts/xc.sh shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-apple
+          path: ci-out
+          retention-days: 3
+          if-no-files-found: ignore
+
+  report:
+    name: publish report
+    needs: [core, apple]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: collected
+      - name: Publish to ci-reports
+        env:
+          REPORT_KIND: ci
+          TITLE: ios-ci
+          RESULTS: core=${{ needs.core.result }} apple=${{ needs.apple.result }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: bash .github/scripts/publish-report.sh collected

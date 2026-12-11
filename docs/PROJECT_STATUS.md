@@ -2,6 +2,52 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Self-service tabs and bar Preferences (2026-12-11, user request)
+
+Design: [2026-12-11-self-service-tabs-and-preferences-design.md](superpowers/specs/2026-12-11-self-service-tabs-and-preferences-design.md) (invariants S1–S7, the brainstormed preferences, and what was left for later).
+
+**Guest flow: no bartender tap to open a tab.**
+- A seat or table code (`/?venue=…&spot=bar-7`) opens Rounds straight on Start a tab. The tab remembers the seat.
+- With "Guests order onto their tab from their phone" on (the default), the guest orders from the menu on their tab.
+- Each drink is a **request**: it holds its room under the hold (S1) but is charged only once a bartender pours it (S2).
+- At close, including the last-call auto-close, a request nobody poured is dropped (`removed_by = 'tab-close'`) and never charged.
+- The guest can cancel a request that hasn't been poured. A poured drink comes off only through staff.
+
+**Bartender.**
+- The Tabs board starts with "Drink requests", oldest first ("Maya · Bar 7"), with **Poured** and **Can't make it**.
+- Poured asks for the ID box first, once per guest, unless IDs are checked at the door.
+- Turning a request down tells the guest and charges nothing.
+- The tip still goes to whoever poured the most (S5).
+
+**Manager → Preferences** (new tab). Bar settings moved here from Overview. Each one is enforced by the server:
+- **ID check:** the bartender per guest, or at the door/wristbands. Door mode removes the ID box from claim, handoff, tab drinks and pours, and the event records `eligibilityConfirmed: 'door'`. The guest's in-app 21+ confirmation always stays.
+- **Rounds:** order-ahead rounds on or off (a tabs-only bar); rounds or requests waiting per guest (1–5, was a fixed 3); scan-to-claim; whether bartenders can hand off rounds (managers always can).
+- **Tabs:** on/off, phone ordering, saved cards, the walk-out 25% close (off: the tab waits for last call), hold, last call, grace.
+- **Seats and tables:** 0–60 of each. On the hosted app, a printable QR for each (`GET /api/venue-qr?spot=`).
+- **POS and tax:** unchanged.
+
+**New in the code.**
+- Routes `POST /api/tabs/:id/order` (the guest) and `/pour` (staff), also in the demo.
+- Columns:
+  - `tabs.spot`;
+  - `tab_lines.requested_at`, `poured_at`, `poured_by`, guarded by the trigger `poured_once`;
+  - ten `venue_config` columns.
+- The shell cache is v33.
+
+**Tests.**
+- `test/self-service-tabs.test.mjs` (20 tests):
+  - S1–S7;
+  - each preference;
+  - seat validation;
+  - guest and venue boundaries;
+  - the auto-close;
+  - a fast-check property: the capture equals the poured drinks and fits the hold.
+- `test/browser/self-service.spec.mjs`: scan → open → order → pour / turn down → close; Preferences at 390 px.
+- Tenant-isolation routes include the two new actions.
+- Rule changes in existing tests: none. The browser specs that saved settings from Overview now open Preferences first.
+
+**Not verified.** Printing seat codes from the hosted app (a manager signed in on the live site); push notices for requests on a real phone.
+
 ## The user's calls on the round's policy questions (2026-12-11)
 
 1. **Claiming without the pickup code stays an honor system.** No change.

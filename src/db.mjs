@@ -464,6 +464,28 @@ export function openRoundsDb(path) {
   addColumn('tabs', 'room_requested_at', 'INTEGER');
   // The bartender asked a guest who seems to have left to pick a tip. The 25% walk-out close unlocks 15 minutes later.
   addColumn('tabs', 'left_asked_at', 'INTEGER');
+  // Self-service tabs (docs/superpowers/specs/2026-12-11-self-service-tabs-and-preferences-design.md). A guest's own request is a
+  // line with requested_at set; it is charged only once a bartender pours it (poured_at, poured_by). Bartender lines leave
+  // requested_at NULL and count as poured. The seat or table the tab was opened from.
+  addColumn('tabs', 'spot', 'TEXT');
+  addColumn('tab_lines', 'requested_at', 'INTEGER');
+  addColumn('tab_lines', 'poured_at', 'INTEGER');
+  addColumn('tab_lines', 'poured_by', 'TEXT');
+  db.exec(`CREATE TRIGGER IF NOT EXISTS poured_once BEFORE UPDATE OF requested_at, poured_at, poured_by ON tab_lines
+    WHEN NEW.requested_at IS NOT OLD.requested_at OR OLD.requested_at IS NULL OR OLD.poured_at IS NOT NULL OR OLD.removed_at IS NOT NULL
+      OR (SELECT state FROM tabs WHERE id = NEW.tab_id) IS NOT 'open'
+    BEGIN SELECT RAISE(ABORT, 'a requested drink is poured once, on an open tab'); END;`);
+  // Bar preferences (manager → Preferences). Every one is enforced by the server.
+  addColumn('venue_config', 'id_check', "TEXT NOT NULL DEFAULT 'bartender' CHECK(id_check IN ('bartender','door'))");
+  addColumn('venue_config', 'rounds_enabled', 'INTEGER NOT NULL DEFAULT 1 CHECK(rounds_enabled IN (0, 1))');
+  addColumn('venue_config', 'tab_self_order', 'INTEGER NOT NULL DEFAULT 1 CHECK(tab_self_order IN (0, 1))');
+  addColumn('venue_config', 'tab_saved_cards', 'INTEGER NOT NULL DEFAULT 1 CHECK(tab_saved_cards IN (0, 1))');
+  addColumn('venue_config', 'walkout_close', 'INTEGER NOT NULL DEFAULT 1 CHECK(walkout_close IN (0, 1))');
+  addColumn('venue_config', 'pickup_scan', 'INTEGER NOT NULL DEFAULT 0 CHECK(pickup_scan IN (0, 1))');
+  addColumn('venue_config', 'allow_transfers', 'INTEGER NOT NULL DEFAULT 1 CHECK(allow_transfers IN (0, 1))');
+  addColumn('venue_config', 'max_open_rounds', 'INTEGER NOT NULL DEFAULT 3 CHECK(max_open_rounds BETWEEN 1 AND 5)');
+  addColumn('venue_config', 'bar_seats', 'INTEGER NOT NULL DEFAULT 0 CHECK(bar_seats BETWEEN 0 AND 60)');
+  addColumn('venue_config', 'table_count', 'INTEGER NOT NULL DEFAULT 0 CHECK(table_count BETWEEN 0 AND 60)');
   // Monitoring (src/alerts.mjs). A manager's phone can subscribe to alerts; guests' subscriptions stay 'customer'.
   addColumn('push_subscriptions', 'role', "TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','manager'))");
   // One row per alert condition, so a restart neither re-sends open alerts nor forgets to say when they clear.
