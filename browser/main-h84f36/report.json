@@ -1,16 +1,13 @@
 {
   "url": "local",
-  "at": "2026-12-11T16:54:46.372Z",
-  "commit": "5d1ac8471eb4c84398b5035886ec369c292e9411",
+  "at": "2026-12-11T16:58:25.012Z",
+  "commit": "992a12cbfa1b3704bd81b6960ea1d5c612960ca0",
   "results": [
     {
       "target": "webkit-iphone",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [
-        "logo: beer is not full after 4.5 s (beer/glass height 0.71)",
-        "logo: neon glow missing (0.31 of the sign lit, Chromium 0.9)"
-      ],
+      "problems": [],
       "notes": [],
       "screenshots": [
         "webkit-iphone-logo-400ms.png",
@@ -22,28 +19,24 @@
       ],
       "reports": [],
       "logo": {
-        "beerFill": 0.71,
+        "beerFill": 1,
         "animations": [
           "logo-trace:finished",
           "logo-drop:finished",
-          "logo-pour:finished",
           "logo-strike:finished",
           "logo-write:finished"
         ],
-        "ringFilter": "drop-shadow(rgb(255, 90, 165) 0px 0px 1.5px) drop-shadow(rgb(255, 61, 146) 0px 0px 5px) drop-shadow(rgb(255, 61, 146) 0px 0px 14px) drop-shadow(rgba(255, 61, 146, 0.75) 0px 0px 30px)",
+        "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.31
+        "litShare": 0.808
       }
     },
     {
       "target": "webkit-desktop",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [
-        "logo: beer is not full after 4.5 s (beer/glass height 0.71)",
-        "logo: neon glow missing (0.319 of the sign lit, Chromium 0.9)"
-      ],
+      "problems": [],
       "notes": [],
       "screenshots": [
         "webkit-desktop-logo-400ms.png",
@@ -55,18 +48,17 @@
       ],
       "reports": [],
       "logo": {
-        "beerFill": 0.71,
+        "beerFill": 1,
         "animations": [
           "logo-trace:finished",
           "logo-drop:finished",
-          "logo-pour:finished",
           "logo-strike:finished",
           "logo-write:finished"
         ],
-        "ringFilter": "drop-shadow(rgb(255, 90, 165) 0px 0px 1.5px) drop-shadow(rgb(255, 61, 146) 0px 0px 5px) drop-shadow(rgb(255, 61, 146) 0px 0px 14px) drop-shadow(rgba(255, 61, 146, 0.75) 0px 0px 30px)",
+        "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.319
+        "litShare": 0.812
       }
     },
     {
@@ -85,18 +77,17 @@
       ],
       "reports": [],
       "logo": {
-        "beerFill": 0.85,
+        "beerFill": 1,
         "animations": [
           "logo-trace:finished",
           "logo-drop:finished",
-          "logo-pour:finished",
           "logo-strike:finished",
           "logo-write:finished"
         ],
-        "ringFilter": "drop-shadow(rgb(255, 90, 165) 0px 0px 1.5px) drop-shadow(rgb(255, 61, 146) 0px 0px 5px) drop-shadow(rgb(255, 61, 146) 0px 0px 14px) drop-shadow(rgba(255, 61, 146, 0.75) 0px 0px 30px)",
+        "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.9
+        "litShare": 0.802
       }
     }
   ]
