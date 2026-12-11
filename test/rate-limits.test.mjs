@@ -376,6 +376,12 @@ test('hosted: the account cookie is __Host-rounds_account; an old rounds_account
   const out = [].concat((await call('/api/logout', { cookie: `__Host-rounds_account=${value}`, body: {} })).headers['set-cookie']);
   assert.ok(out.some((line) => /^__Host-rounds_account=; .*Max-Age=0/.test(line)) && out.some((line) => /^rounds_account=; .*Max-Age=0/.test(line)), out.join('\n'));
   assert.equal((await call('/api/account', { cookie: `rounds_account=${value}` })).status, 401);
+  // A browser holding both names signs out of both sign-ins, not just the prefixed one (break round 2).
+  const first = (await signUp('cy@example.com')).split('=')[1];
+  const second = cookieOf(await call('/api/login', { body: { username: 'cy@example.com', password: guestPassword } })).split('=')[1];
+  await call('/api/logout', { cookie: `rounds_account=${first}; __Host-rounds_account=${second}`, body: {} });
+  assert.equal((await call('/api/account', { cookie: `__Host-rounds_account=${first}` })).status, 401);
+  assert.equal((await call('/api/account', { cookie: `__Host-rounds_account=${second}` })).status, 401);
 
   // The local app runs on plain http, where __Host- cookies cannot be set: it keeps the old name.
   const local = await start(t);

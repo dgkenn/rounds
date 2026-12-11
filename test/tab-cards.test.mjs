@@ -157,8 +157,12 @@ test('top-ups stop at the largest hold a tab can have; past it the drink is refu
   for (let i = 0; i < 40 && !refused; i += 1) {
     try { await service.pourTabLine(bartender, tab.id, drink()); } catch (error) { refused = error; }
   }
-  assert.equal(refused?.code, 'tab_limit');
+  // Rule change (break round 1): past the largest hold, the bartender is told to start a new tab, and the guest is not asked
+  // to approve room that no hold could give (this was tab_limit plus a push to the guest).
+  assert.equal(refused?.code, 'tab_at_max');
+  assert.throws(() => service.addTabLine(bartender, tab.id, drink()), code('tab_at_max'));
   const view = service.getTab(guest, tab.id);
+  assert.equal(view.roomRequested ?? false, false, 'the guest is not asked for room');
   assert.ok(view.hold.amount <= 50000);
   // The cap (T1) still holds: the whole tab at 25% fits the confirmed hold.
   const atCap = view.money.subtotal + Math.round(view.money.subtotal * 0.0625) + Math.round(view.money.subtotal * 0.25) + 99;
@@ -248,4 +252,27 @@ test('review: removing a card that never finished saving finds it instead of mak
   for (let i = 0; i < 3; i += 1) service.simulator.armFault('disable_card', 'unavailable');
   await service.forgetTabCard({ venueId, id: 'guest-c', role: 'customer' }, third.id, {});
   assert.ok(service.dashboard(manager).reconciliation.some((finding) => finding.code === 'saved_card_not_removed' && finding.severity === 'error'));
+});
+
+test('break round 1: deleting the account removes the saved card, so no bigger hold is ever placed on it', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, saving());
+  fill(service, tab);
+  service.forgetPerson(guest.id);
+  await service.tick({ force: true });
+  assert.equal(service.simulator.cards(venueId)[0].state, 'disabled');
+  const before = service.getTab(bartender, tab.id).hold.amount;
+  await assert.rejects(async () => service.pourTabLine(bartender, tab.id, drink()), code('tab_limit'));
+  assert.equal(service.getTab(bartender, tab.id).hold.amount, before, 'no top-up on a deleted guest’s card');
+});
+
+test('break round 1: a tab that closes while its top-up is out says so, not "asked the guest"', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, saving());
+  fill(service, tab);
+  const [pour] = await Promise.allSettled([
+    service.pourTabLine(bartender, tab.id, drink()),
+    service.closeTab(manager, tab.id, { version: service.getTab(manager, tab.id).version, defaultTip: true })]);
+  assert.equal(pour.status, 'rejected');
+  assert.equal(pour.reason.code, 'tab_not_open', pour.reason.message);
 });

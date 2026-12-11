@@ -1215,6 +1215,8 @@ export class RoundsService {
         if (outcome === 'raised') continue;
         requireCondition(outcome !== 'closed', 409, 'tab_not_open', 'This tab is not open. Nothing was added.');
         requireCondition(outcome !== 'pending', 409, 'room_pending', 'Adding room on the guest’s saved card. Try again in a moment.');
+        // The tab may have closed while the top-up was out.
+        requireCondition(this.#tab(id).state === 'open', 409, 'tab_not_open', 'This tab is not open. Nothing was added.');
         this.#askGuestForRoom(id);
         throw new DomainError(409, 'tab_limit', 'This drink doesn’t fit in the hold on the guest’s card. We’ve asked the guest to approve more room on their phone.');
       }
@@ -1384,6 +1386,9 @@ export class RoundsService {
       const { taxBps } = JSON.parse(tab.open_request);
       // The cap (T1): the whole tab after this drink, at the highest tip a tab allows, must fit in the confirmed hold.
       const projected = this.#tabMoney([...lines, { unit_price: item.price, removed_at: null }], tabTipBps, taxBps);
+      // Past the largest hold any tab can have, no top-up or guest approval could fit it: start a new tab instead.
+      requireCondition(projected.total <= maxTabHold || projected.total <= tab.hold_amount, 409, 'tab_at_max',
+        `This tab has reached the $${maxTabHold / 100} limit. Close it and open a new one. Nothing was added.`);
       if (projected.total > tab.hold_amount) {
         // With a saved card and room still possible, the caller adds room first (pourTabLine); otherwise the guest is asked.
         const topUp = this.#autoRoom(tab) && projected.total <= maxTabHold;
@@ -1649,6 +1654,15 @@ export class RoundsService {
   forgetPerson(userId) {
     requireCondition(typeof userId === 'string' && userId.length > 0, 422, 'invalid_person', 'Which account to forget is missing.');
     const { pushSubscriptions, appDevices } = this.forgetAppDevices(userId);
+    // A saved card on an open tab is removed with the account, so no bigger hold is ever placed on it. The tab itself stays
+    // open within the hold the guest approved; the bartender closes it as usual.
+    const released = transaction(this.#db, () => this.#db.prepare('SELECT id, venue_id, version FROM tabs WHERE customer_id = ?').all(userId)
+      .filter((tab) => {
+        if (!this.#releaseTabCard(tab.id)) return false;
+        this.#event(tab.venue_id, null, 'tab.card_removal_requested', 'account-deletion', tab.version, { tabId: tab.id });
+        return true;
+      }));
+    for (const tab of released) this.#settleTabCard(tab.id).catch(() => { /* The worker keeps trying (saved_card_not_removed). */ });
     return { pushSubscriptions, appDevices };
   }
 

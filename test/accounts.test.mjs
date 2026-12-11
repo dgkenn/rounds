@@ -484,3 +484,34 @@ test('iPhone notices: "sign out other devices" and removal from staff forget the
   const again = (await session(laptop, 'customer')).body.data;
   assert.deepEqual((await call('/api/push/app/remove', { cookie: laptop, token: again.token, body: { token: phone(2) } })).body.data, { removed: 0 });
 });
+
+test('break round 2: junk staff ids, a used invite after removal, lookalike emails and blank-looking names', async (t) => {
+  const { call, session, signUp, invite, ownerCookie, ownerManager } = await setup(t);
+  // Wrong types are refused, never a server error.
+  for (const userId of [{}, [], 42, null]) {
+    assert.equal((await call('/api/staff/remove', { cookie: ownerCookie, token: ownerManager.token, body: { userId } })).status, 404);
+    assert.equal((await call('/api/staff/invites/revoke', { cookie: ownerCookie, token: ownerManager.token, body: { id: userId } })).status, 404);
+  }
+  // Removed staff replaying their own used invite are told it is used, not "joined".
+  const sam = await signUp('sam@example.com', 'Sam Reyes');
+  const link = await invite('bartender', 'Sam');
+  assert.equal((await call('/api/invites/accept', { cookie: sam, body: { token: link.token } })).status, 200);
+  assert.equal((await call('/api/invites/accept', { cookie: sam, body: { token: link.token } })).status, 200, 'accepting twice while still staff is harmless');
+  const bar = (await session(sam, 'bartender')).body.data;
+  assert.equal((await call('/api/staff/remove', { cookie: ownerCookie, token: ownerManager.token, body: { userId: bar.actor.id } })).status, 200);
+  const replay = await call('/api/invites/accept', { cookie: sam, body: { token: link.token } });
+  assert.equal(replay.body.error?.code, 'INVITE_USED');
+  // One address, two Unicode spellings: one account.
+  const composed = 'jos\u00e9@example.com';
+  const decomposed = 'jose\u0301@example.com';
+  assert.equal((await call('/api/signup', { body: { email: composed, password: guestPassword, name: 'José', adult: true } })).status, 200);
+  assert.equal((await call('/api/signup', { body: { email: decomposed, password: guestPassword, name: 'José', adult: true } })).body.error?.code, 'EMAIL_TAKEN');
+  assert.equal((await call('/api/login', { body: { username: decomposed, password: guestPassword } })).status, 200);
+  // Names that draw nothing, or only reorder text, are refused; direction marks inside a real name are dropped.
+  for (const name of ['\u200b\u200b', '\u202e', '\u3164', ' \u2066\u2069 ']) {
+    assert.equal((await call('/api/signup', { body: { email: `n${name.codePointAt(0)}@example.com`, password: guestPassword, name, adult: true } })).body.error?.code, 'NAME_REQUIRED', JSON.stringify(name));
+  }
+  const signed = await call('/api/signup', { body: { email: 'kim@example.com', password: guestPassword, name: 'Kim \u202eLee', adult: true } });
+  assert.equal(signed.status, 200);
+  assert.equal(signed.body.data.name, 'Kim Lee');
+});

@@ -29,13 +29,20 @@ function checkPassword(value) {
 }
 
 export function normalEmail(value) {
-  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  // One address, one spelling: "é" typed as one character or as "e" plus an accent is the same email.
+  const email = typeof value === 'string' && value.isWellFormed() ? value.trim().normalize('NFC').toLowerCase() : '';
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
 }
 
+// Characters that draw nothing on their own (as in the close-out text check, src/domain.mjs).
+const blankLooking = /[\s\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
+// Staff and guests see these names: no control or direction-override characters (which reorder what follows), no private-use
+// glyphs, no broken surrogates, and at least one character that draws something.
 function cleanName(value, fallback = '') {
-  const name = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim() : '';
-  return (name || fallback).slice(0, 60);
+  let name = typeof value === 'string' ? value.toWellFormed().normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\p{Co}]/gu, '').replace(/\s+/g, ' ').trim() : '';
+  if (!name.replace(blankLooking, '')) name = '';
+  return [...(name || fallback)].slice(0, 60).join('');
 }
 
 export class Identity {
@@ -418,7 +425,9 @@ export class Identity {
       const invite = this.#db.prepare('SELECT * FROM invites WHERE token_hash = ?').get(digest(value));
       if (!invite || invite.revoked_at) throw fail(404, 'INVITE_INVALID', 'This invite link is not valid. Ask the owner for a new one.');
       if (invite.used_at) {
-        if (invite.used_by === userId) return { venueId: invite.venue_id, role: invite.role };
+        // Opening the link again is harmless while the person is still on the staff; once removed, the link stays used.
+        const still = this.#db.prepare('SELECT 1 FROM staff WHERE venue_id = ? AND user_id = ? AND role = ?').get(invite.venue_id, userId, invite.role);
+        if (invite.used_by === userId && still) return { venueId: invite.venue_id, role: invite.role };
         throw fail(409, 'INVITE_USED', 'This invite link was already used. Ask the owner for a new one.');
       }
       if (invite.expires_at < Date.now()) throw fail(410, 'INVITE_EXPIRED', 'This invite link has expired. Ask the owner for a new one.');
@@ -457,12 +466,14 @@ export class Identity {
   }
 
   revokeInvite(venueId, id) {
+    if (typeof id !== 'string') throw fail(404, 'INVITE_NOT_FOUND', 'That invite is no longer pending.');
     const result = this.#db.prepare('UPDATE invites SET revoked_at = ? WHERE id = ? AND venue_id = ? AND used_at IS NULL AND revoked_at IS NULL').run(Date.now(), id, venueId);
     if (!result.changes) throw fail(404, 'INVITE_NOT_FOUND', 'That invite is no longer pending.');
   }
 
   // Removal takes effect on the person's next request: every staff request re-checks membership.
   removeStaff(venueId, userId) {
+    if (typeof userId !== 'string') throw fail(404, 'STAFF_NOT_FOUND', 'That person is not on this venue’s staff.');
     const result = this.#db.prepare('DELETE FROM staff WHERE venue_id = ? AND user_id = ?').run(venueId, userId);
     if (!result.changes) throw fail(404, 'STAFF_NOT_FOUND', 'That person is not on this venue’s staff.');
   }

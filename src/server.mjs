@@ -507,6 +507,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/logout') {
           await bodyOf(req);
           identity?.endSession(accountToken);
+          // A browser that still holds a sign-in under the old cookie name signs out of that one too.
+          const older = publicHost ? readCookie(req.headers.cookie, 'rounds_account') : null;
+          if (older && older !== accountToken) identity?.endSession(older);
           res.setHeader('Set-Cookie', accountCookie('', null));
           return json(200, { data: { username: null, required: Boolean(identity) } });
         }
