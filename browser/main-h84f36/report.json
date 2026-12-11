@@ -1,64 +1,86 @@
 {
   "url": "local",
-  "at": "2026-12-11T17:17:05.315Z",
-  "commit": "6aa439b0724740249b7e5b14b4ce7d673d31ff37",
+  "at": "2026-12-11T18:52:55.102Z",
+  "commit": "a7fe38804207f4ccf582bc7aecbbe42aa9ccd8c8",
   "results": [
     {
       "target": "webkit-iphone",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [],
+      "problems": [
+        "logo: not fully lit after 5 s (10/12 parts lit)"
+      ],
       "notes": [],
       "screenshots": [
         "webkit-iphone-logo-400ms.png",
         "webkit-iphone-logo-1600ms.png",
-        "webkit-iphone-logo-4500ms.png",
+        "webkit-iphone-logo-5000ms.png",
         "webkit-iphone-home.png",
         "webkit-iphone-bartender.png",
         "webkit-iphone-manager.png"
       ],
       "reports": [],
       "logo": {
-        "beerFill": 1,
+        "litParts": "10/12",
+        "allLit": false,
         "animations": [
-          "logo-trace:finished",
-          "logo-drop:finished",
-          "logo-strike:finished",
-          "logo-write:finished"
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "rays-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished"
         ],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.808
+        "litShare": 0.702
       }
     },
     {
       "target": "webkit-desktop",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [],
+      "problems": [
+        "logo: not fully lit after 5 s (10/12 parts lit)"
+      ],
       "notes": [],
       "screenshots": [
         "webkit-desktop-logo-400ms.png",
         "webkit-desktop-logo-1600ms.png",
-        "webkit-desktop-logo-4500ms.png",
+        "webkit-desktop-logo-5000ms.png",
         "webkit-desktop-home.png",
         "webkit-desktop-bartender.png",
         "webkit-desktop-manager.png"
       ],
       "reports": [],
       "logo": {
-        "beerFill": 1,
+        "litParts": "10/12",
+        "allLit": false,
         "animations": [
-          "logo-trace:finished",
-          "logo-drop:finished",
-          "logo-strike:finished",
-          "logo-write:finished"
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "rays-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished"
         ],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.812
+        "litShare": 0.704
       }
     },
     {
@@ -70,24 +92,33 @@
       "screenshots": [
         "chromium-phone-logo-400ms.png",
         "chromium-phone-logo-1600ms.png",
-        "chromium-phone-logo-4500ms.png",
+        "chromium-phone-logo-5000ms.png",
         "chromium-phone-home.png",
         "chromium-phone-bartender.png",
         "chromium-phone-manager.png"
       ],
       "reports": [],
       "logo": {
-        "beerFill": 1,
+        "litParts": "12/12",
+        "allLit": true,
         "animations": [
-          "logo-trace:finished",
-          "logo-drop:finished",
-          "logo-strike:finished",
-          "logo-write:finished"
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "tube-on:finished",
+          "rays-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished",
+          "letter-on:finished"
         ],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.802
+        "litShare": 0.728
       }
     }
   ]
