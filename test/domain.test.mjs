@@ -664,6 +664,19 @@ test('a declined refund is reported to the manager on the first call and on ever
   assert.equal(service.dashboard(manager).metrics.refunded, 0);
 });
 
+// Found by mutation testing (npm run mutation): an unknown drink, a made-up option and a round of exactly the limit were untested.
+test('an unknown drink or option is refused, and a round of exactly the limit is accepted', async (t) => {
+  const { service, paths } = setup(t);
+  await assert.rejects(async () => service.checkout(customer, input({ items: [{ itemId: 'no-such-drink', quantity: 1 }] })), code('item_unavailable'));
+  await assert.rejects(async () => service.checkout(customer, input({ items: [{ itemId: 'm0', quantity: 1, modifier: 'Not on the menu' }] })), code('invalid_modifier'));
+  assert.equal(service.simulator.effects(venueId).length, 0);
+  const control = new DatabaseSync(paths.dbPath);
+  control.prepare(`UPDATE catalog_items SET price = 25000 WHERE venue_id = ? AND item_id = 'm0'`).run(venueId);
+  control.close();
+  const limit = await service.checkout(customer, input({ items: [{ itemId: 'm0', quantity: 20 }] }));
+  assert.equal(limit.money.subtotal, 500_000);
+});
+
 test('free-only and oversized rounds are refused before anything is authorized; guests see only the issue reason', async (t) => {
   const { service, paths } = setup(t);
   const control = new DatabaseSync(paths.dbPath);

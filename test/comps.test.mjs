@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import fc from 'fast-check';
-import { RoundsService, compFor, minimumCharge } from '../src/domain.mjs';
+import { RoundsService, compFor, compShares, minimumCharge } from '../src/domain.mjs';
 import { centsAtRate } from '../src/money.mjs';
 
 // Comps: a manager's one-time credit for a guest's next round at this bar (owner decision 2026-12-11; spec
@@ -172,4 +172,29 @@ test('review fix: a comp stays held while its round\'s capture outcome is unknow
   assert.equal(uncertain.payment.state, 'capture_outcome_unknown');
   assert.equal(service.guestRecord(manager, customer.id).compHeld, true);
   assert.throws(() => service.grantComp(manager, { customerId: customer.id, amount: 300, reason: 'Again' }), code('comp_exists'));
+});
+
+// Found by mutation testing (npm run mutation): no test split a comp with cents left over, so the largest-remainder step
+// could be deleted without a red test.
+test('a comp splits across drinks in whole cents that add up exactly, leftover cents to the largest remainders', () => {
+  assert.deepEqual(compShares([1000, 1000, 1000], 100), [34, 33, 33]);
+  assert.deepEqual(compShares([700, 1100, 1200], 250), [58, 92, 100]);
+  assert.deepEqual(compShares([0, 0], 50), [0, 0]);
+  assert.deepEqual(compShares([900, 1100], 0), [0, 0]);
+  fc.assert(fc.property(fc.array(fc.integer({ min: 0, max: 30_000 }), { minLength: 1, maxLength: 12 }), fc.integer({ min: 0, max: 1_000_000 }),
+    (prices, wanted) => {
+      const subtotal = prices.reduce((sum, price) => sum + price, 0);
+      const comp = Math.min(wanted, subtotal);
+      const shares = compShares(prices, comp);
+      assert.equal(shares.length, prices.length);
+      if (!subtotal || !comp) return assert.ok(shares.every((share) => share === 0));
+      assert.equal(shares.reduce((sum, share) => sum + share, 0), comp);
+      const floor = prices.map((price) => Math.floor(comp * price / subtotal));
+      const rest = prices.map((price) => (comp * price) % subtotal);
+      shares.forEach((share, i) => assert.ok(share === floor[i] || share === floor[i] + 1));
+      // A drink got the extra cent only if it had a larger remainder than every drink that didn't (ties to the earlier one).
+      shares.forEach((share, i) => shares.forEach((other, j) => {
+        if (share === floor[i] + 1 && other === floor[j]) assert.ok(rest[i] > rest[j] || (rest[i] === rest[j] && i < j));
+      }));
+    }), { numRuns: 500 });
 });
