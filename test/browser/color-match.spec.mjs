@@ -27,7 +27,9 @@ test('for every order colour, the colour named on screen is the colour shown, fo
     await guest.goto(address);
     await guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
     await guest.getByRole('button', { name: 'Check out your round' }).click();
-    await guest.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+    await guest.getByLabel('First name', { exact: true }).fill('Sam');
+    await guest.getByLabel('Last name', { exact: true }).fill('Okafor');
+    await guest.getByRole('button', { name: /^Place demo order · / }).click();
     await expect(guest.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
     // Guest pickup card while waiting.
     const [word, fill] = await guest.locator('.pickup-hero').evaluate(node => [node.querySelector('.pickup-name').textContent.trim().split(/\s+/)[0].toLowerCase(), getComputedStyle(node).backgroundColor]);

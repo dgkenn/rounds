@@ -223,13 +223,16 @@ test('a guest edits settings: the default tip starts the next round, the bar is 
 
   await page.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
-  await expect(page.getByRole('button', { name: '25%' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Check out your round' }).click();
+  await expect(page.getByRole('button', { name: '25%' })).toHaveAttribute('aria-pressed', 'true');
+  // The pickup name comes from the account's name, split at the first space.
+  await expect(page.getByLabel('First name', { exact: true })).toHaveValue('Lee');
+  await expect(page.getByLabel('Last name', { exact: true })).toHaveValue('C.');
   await expect(page.getByRole('group', { name: 'Pay with' })).toBeVisible();
   await expect(page.locator('input[name="method"][value="simulated"]')).toBeChecked();
   for (const method of ['card', 'apple_pay', 'google_pay', 'venmo']) await expect(page.locator(`input[name="method"][value="${method}"]`)).toBeDisabled();
   await page.screenshot({ path: 'test-results/pay-with.png' });
-  await page.getByRole('button', { name: 'Authorize demo order' }).click();
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByText(/authoriz/i).first()).toBeVisible();
 
   // The remembered bar opens first after signing out and back in, without the picker.

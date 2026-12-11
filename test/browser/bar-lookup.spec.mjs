@@ -15,10 +15,10 @@ test.afterEach(async () => { await app?.close(); if (directory) await rm(directo
 async function placeOrder(page) {
   await page.goto(address);
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   await page.getByLabel('First name', { exact: true }).fill('Ada');
   await page.getByLabel('Last name', { exact: true }).fill('Okafor');
-  await page.getByRole('button', { name: 'Check out your round' }).click();
-  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   return { code: (await page.locator('.pickup-name').innerText()).trim(), word: (await page.locator('.pickup-word').innerText()).trim() };
 }

@@ -2,6 +2,52 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Clearer checkout: one page, numbered steps, name required (2026-12-11, user request)
+
+The user found checkout confusing. Name and tip used to sit in the bag, and the review page repeated them.
+
+**What changed**
+- The bag only lists drinks and the estimate, then "Check out your round" and "Next: your name, tip and payment."
+- On a phone, the floating bar reads "Check out · 2 drinks · $X ›" and goes straight to checkout.
+- Checkout is one page with four numbered steps: 1 Your round (Edit), 2 Your name, 3 Tip your bartender, 4 Pay with.
+  The total and one big pay button come last.
+- The demo pay button reads "Place demo order · $X". The Square labels are unchanged.
+- A signed-in guest's pickup name is filled in from their account name: the first word, then the rest. This applies on
+  a hosted server and not for the owner.
+- Names typed at checkout are kept when the guest goes back to the menu.
+
+**Rule change**
+- The first and last name are now required at checkout. A missing field turns red, the box around the step turns red,
+  an alert says why, the cursor moves to the field, and nothing is sent.
+- Before this, a round could be placed with no name. The server still accepts a round without names, for API clients and
+  older app versions.
+
+**Tests**
+- New `test/browser/checkout.spec.mjs`:
+  - a missing last name turns red, blocks the order and sends nothing; typing clears the red, and the order carries both names;
+  - a typed name survives going back to the menu.
+- `accounts.spec` and `ios-app.spec` now check that the account name (email account and Apple account) is filled in.
+- Specs that typed names or picked a tip in the bag now do it on the checkout page. Specs that placed nameless rounds now
+  type a name. These follow the flow change; no expected result changed, except `simple-screens`, which checked "No name
+  added" and now checks that the name field is empty and required.
+- Mutation checks:
+  - name check always passing: the new checkout test fails;
+  - account prefill off: the `accounts` and `ios-app` tests fail.
+- `npm test`: 424 tests, 423 pass, 1 skip, 0 fail. Browser suite: 95/95.
+- Service worker cache v41.
+
+**Not verified:** the Square card form inside the new layout on a real phone (covered here by the Square test double).
+
+## The user's account is stored durably (2026-12-11, user request)
+
+The user asked to confirm that their Google account on the live site is stored properly.
+- Their account is in the R2 replica of `sessions.sqlite`: Google sign-in, email verified, one active sign-in. It was
+  checked by restoring the replica into the container, reading it, and deleting the copy. The email is not recorded here.
+- Render was restarted. Litestream's logs show the restore at start and replication resuming.
+- A labelled test account (`rounds-durability-check-<time>@example.com`) was created, the service restarted, the test
+  account signed in again (200), and was then deleted.
+- The user's account was still present, unchanged, after both restarts.
+
 ## WebKit: two ring arcs stayed dim after the sign lit (2026-12-11)
 
 The WebKit lane (iPhone and desktop Safari engines) found the header sign 10/12 lit after 5 s, with every animation

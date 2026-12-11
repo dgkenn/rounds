@@ -72,11 +72,12 @@ test('guest and bartender in the app: buzzes, tones, notifications, a bright pic
   guest.on('pageerror', (error) => errors.push(error.message));
   await guest.goto(address);
   await guest.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
-  await guest.getByLabel('Last name', { exact: true }).fill('Okafor');
   await guest.getByRole('button', { name: 'Check out your round' }).click();
+  await guest.getByLabel('First name', { exact: true }).fill('Sam');
+  await guest.getByLabel('Last name', { exact: true }).fill('Okafor');
   // Not asked for notifications before checkout.
   expect(await calls(guest, 'PushNotifications', 'requestPermissions')).toHaveLength(0);
-  await guest.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await guest.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(guest.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   await expect.poll(async () => (await calls(guest, 'PushNotifications', 'register')).length).toBe(1);
   // The QR on screen: full brightness and no sleep.

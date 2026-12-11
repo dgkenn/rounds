@@ -73,10 +73,13 @@ test('in the iPhone app, sign-in offers the native Apple sheet and email, not Go
   await page.getByRole('button', { name: 'Check out your round' }).click();
   // Apple accounts confirm 21+ once, at their first checkout.
   await page.getByRole('button', { name: 'I’m 21 or older' }).click();
+  // The pickup name comes from the Apple account.
+  await expect(page.getByLabel('First name', { exact: true })).toHaveValue('Ada');
+  await expect(page.getByLabel('Last name', { exact: true })).toHaveValue('Okafor');
   await expect(page.getByRole('group', { name: 'Pay with' })).toBeVisible();
   await expect(page.locator('input[name="method"][value="card"]')).toHaveCount(1);
   for (const method of ['apple_pay', 'google_pay']) await expect(page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Authorize demo order' }).click();
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByText(/authoriz/i).first()).toBeVisible();
   // Toasts tap the phone: a success buzz through the app's Haptics plugin.
   await expect.poll(() => page.evaluate(() => window.nativeCalls.some(call => call.plugin === 'Haptics'))).toBe(true);

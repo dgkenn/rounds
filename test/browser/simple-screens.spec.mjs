@@ -27,7 +27,9 @@ test('the guest menu folds long categories and the review lists the drinks', asy
   await page.getByRole('button', { name: 'Check out your round' }).click();
   const review = page.getByRole('region', { name: 'Checkout' });
   await expect(review.locator('.checkout-items li')).toHaveText(/^1×\s*THE Espresso Marini/);
-  await expect(review.getByText(/No name added/)).toBeVisible();
+  // The pickup name is its own step now, required and empty for a guest without an account (rule change 2026-12-11).
+  await expect(review.getByLabel('Last name', { exact: true })).toHaveValue('');
+  await expect(review.getByLabel('Last name', { exact: true })).toHaveAttribute('required', '');
   // Checkout is its own page. "Keep ordering" (and the browser's back) return to the menu with the round kept.
   await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toHaveCount(0);
   await review.getByRole('button', { name: 'Keep ordering' }).click();

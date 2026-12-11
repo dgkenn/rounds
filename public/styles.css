@@ -700,8 +700,25 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #1E3460; 
 .checkout-top p { margin: 4px 0 0; font-size: .88rem; }
 .back-button { flex: none; align-self: flex-start; gap: 6px; padding-inline: 12px 16px; color: var(--text); border-color: var(--edge); }
 .back-button span { font-size: 1.4rem; line-height: 0; margin-top: -2px; }
-.checkout-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.checkout-grid > form { position: sticky; top: calc(84px + var(--safe-top)); }
+/* Checkout: one column of numbered steps (round, name, tip, pay), then the total and one button. */
+.checkout-page { max-width: 600px; }
+.checkout-flow { display: grid; gap: 12px; }
+.checkout-step { margin: 0; padding: 16px; border: 1px solid var(--edge); border-radius: var(--r-sheet); background: var(--bartop); min-width: 0; }
+.checkout-step h2, .checkout-step legend { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 0; font-size: 1.1rem; font-weight: 700; }
+.checkout-step .checkout-section-head h2 { margin: 0; }
+.checkout-step .checkout-section-head { margin-bottom: 10px; }
+.checkout-step fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.step-number { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--amber); color: var(--amber-ink); font-size: .85rem; font-weight: 800; }
+#checkout-name .name-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+#checkout-name .fine-print { margin: 8px 0 0; }
+/* A missing name: the field and its step turn red and say why. */
+#checkout-name.is-invalid { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
+input.is-invalid { border-color: var(--danger) !important; background: var(--danger-wash); box-shadow: 0 0 0 2px rgba(255, 138, 115, .35); }
+.field-error { margin: 10px 0 0; color: var(--danger); font-weight: 600; }
+.checkout-pay { display: grid; gap: 12px; }
+.checkout-pay .price-lines { margin: 0; }
+.pay-submit { min-height: 60px; font-size: 1.15rem; }
+.bag-next { margin: 0; text-align: center; }
 .checkout-section { border: 0; padding: 0; margin: 0; min-width: 0; }
 .checkout-section h2, .checkout-section legend { margin: 0 0 8px; padding: 0; font-size: 1rem; font-weight: 600; }
 .checkout-section p { margin: 0; }
@@ -710,7 +727,6 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #1E3460; 
 .checkout-items li { display: grid; grid-template-columns: 2.2em 1fr auto; gap: 8px; align-items: baseline; padding-bottom: 8px; border-bottom: 1px solid var(--grain); }
 .checkout-items .qty { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
 .checkout-items small { display: block; color: var(--muted); }
-@media (max-width: 760px) { .checkout-grid { grid-template-columns: 1fr; } .checkout-grid > form { position: static; } }
 
 /* Demo mode */
 .demo-offer { display: grid; gap: 6px; margin: 4px 0 14px; }

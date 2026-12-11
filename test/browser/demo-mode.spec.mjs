@@ -41,7 +41,9 @@ test('demo mode skips sign-in, switches between guest, bartender and manager, an
   // A pretend order needs no card.
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByRole('button', { name: 'Check out your round' }).click();
-  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await page.getByLabel('First name', { exact: true }).fill('Sam');
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
 
   await tabs.getByRole('button', { name: 'Bartender', exact: true }).click();

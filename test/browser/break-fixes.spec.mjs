@@ -42,6 +42,7 @@ test('an invalid Other tip says so and keeps the tip that is applied visible', a
   await start();
   await page.goto(address);
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   await page.getByLabel('Other').fill('10');
   await page.getByLabel('Other').blur();
   await expect(page.getByLabel('Other')).toHaveValue('10');
@@ -66,12 +67,12 @@ test('a long unbroken name stays inside the review dialog on a phone', async ({ 
   await page.setViewportSize({ width: 320, height: 700 });
   await page.goto(address);
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  // On a phone the floating bar goes straight to checkout.
+  await page.locator('.mobile-bag .btn').click();
   await page.getByLabel('First name', { exact: true }).fill('W'.repeat(40));
   await page.getByLabel('Last name', { exact: true }).fill('X'.repeat(40));
-  await page.locator('.mobile-bag .btn').click();
-  await page.getByRole('button', { name: 'Check out your round' }).click();
   const dialog = page.getByRole('region', { name: 'Checkout' });
-  const button = dialog.getByRole('button', { name: 'Authorize demo order', exact: true });
+  const button = dialog.getByRole('button', { name: /^Place demo order · / });
   const [box, inner] = [await dialog.boundingBox(), await button.boundingBox()];
   expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width + 1);
   await button.click();
@@ -147,14 +148,17 @@ test('round 2: quick removals on different rows both count, a typed tip is the t
   await page.locator('.basket .bag-row').nth(0).locator('.stepper button').first().click();
   await expect(bagRows(page)).toHaveCount(1);
   await expect(bagRows(page)).toContainText('Paloma');
-  await page.getByLabel('Other').fill('35');
-  await page.getByRole('button', { name: /^Check out your round$|^Review demo order$/ }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
   const dialog = page.getByRole('region', { name: 'Checkout' });
+  await page.getByLabel('First name', { exact: true }).fill('Sam');
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
+  await page.getByLabel('Other').fill('35');
+  await page.getByLabel('Other').blur();
   const tip = dialog.locator('.price-lines div', { hasText: 'Tip' }).locator('dd');
   const subtotal = await dialog.locator('.price-lines div', { hasText: 'Subtotal' }).locator('dd').innerText();
   const cents = Math.round(Number(subtotal.replace(/[^0-9.]/g, '')) * 100);
   await expect(tip).toHaveText(`$${(Math.floor((cents * 3500 + 5000) / 10000) / 100).toFixed(2)}`);
-  await dialog.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await dialog.getByRole('button', { name: /^Place demo order · / }).click();
   const qr = page.getByRole('img', { name: 'Pickup QR for the bartender' });
   await expect(qr).toBeVisible();
   await context.setOffline(true);

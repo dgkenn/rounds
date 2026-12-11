@@ -16,10 +16,11 @@ test('customer checkout, persisted QR, staff claim, preparation, handoff and rec
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(address);
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
-  await page.getByLabel('First name', { exact: true }).fill('Jamie');
-  await page.getByRole('button', { name: '20%', exact: true }).click();
   await page.getByRole('button', { name: 'Check out your round' }).click();
-  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await page.getByRole('button', { name: '20%', exact: true }).click();
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
+  await page.getByLabel('First name', { exact: true }).fill('Jamie');
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByText('Authorization confirmed', { exact: true }).first()).toBeVisible();
   await expect(page.locator('img[src^="blob:"]')).toBeVisible();
   await page.reload();

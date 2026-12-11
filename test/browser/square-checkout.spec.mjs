@@ -66,6 +66,8 @@ test('with Square on, the guest types a card into Square’s field, the round is
   await expect(page.locator('.footer')).toContainText('Square sandbox: test cards only');
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByRole('button', { name: 'Check out your round' }).click();
+  await page.getByLabel('First name', { exact: true }).fill('Sam');
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
   const dialog = page.getByRole('region', { name: 'Checkout' });
   await expect(dialog.getByRole('group', { name: 'Pay with' })).toBeVisible();
   await expect(dialog.getByRole('radio', { name: /Card/ })).toBeChecked();
@@ -97,6 +99,8 @@ test('with Square on, Google Pay uses its own button and sends a Google Pay toke
   await page.goto(address);
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
   await page.getByRole('button', { name: 'Check out your round' }).click();
+  await page.getByLabel('First name', { exact: true }).fill('Sam');
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
   const dialog = page.getByRole('region', { name: 'Checkout' });
   await expect(dialog.getByLabel('Card number')).toBeVisible();
   await dialog.getByRole('radio', { name: /Google Pay/ }).check();

@@ -15,9 +15,10 @@ test.afterEach(async () => { await app?.close(); if (directory) await rm(directo
 async function order(page, tip) {
   await page.goto(address);
   await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  await page.getByLabel('First name', { exact: true }).fill('Sam');
   await page.getByLabel('Last name', { exact: true }).fill('Okafor');
   await page.getByRole('button', { name: tip, exact: true }).click();
-  await page.getByRole('button', { name: 'Check out your round' }).click();
 }
 
 test('a qualifying tip shows the moving Rounds Black pickup screen, still with a scannable QR', async ({ page }) => {
@@ -25,7 +26,7 @@ test('a qualifying tip shows the moving Rounds Black pickup screen, still with a
   await page.setViewportSize({ width: 390, height: 844 });
   await order(page, '20%');
   await expect(page.getByRole('region', { name: 'Checkout' })).toContainText('Your pickup screen will show Rounds Black.');
-  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   const hero = page.locator('.pickup-hero');
   await expect(hero.getByText('Rounds Black', { exact: true })).toBeVisible();
   expect(await hero.evaluate(node => getComputedStyle(node, '::before').animationName)).not.toBe('none');
@@ -38,7 +39,7 @@ test('the Black screen holds still for guests who ask for reduced motion', async
   await start({ black: { minTipBps: 2000 } });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await order(page, '20%');
-  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   const hero = page.locator('.pickup-hero');
   await expect(hero.getByText('Rounds Black', { exact: true })).toBeVisible();
   expect(await hero.evaluate(node => getComputedStyle(node, '::before').animationName)).toBe('none');
@@ -48,7 +49,7 @@ test('a tip under the bar says once that the standard screen will show, and show
   await start({ black: { minTipBps: 2000 } });
   await order(page, '18%');
   await expect(page.getByRole('region', { name: 'Checkout' })).toContainText('Tips of 20% or more show the Rounds Black pickup screen. This order will show the standard one.');
-  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   await expect(page.getByText('Rounds Black', { exact: true })).toHaveCount(0);
 });
@@ -57,7 +58,7 @@ test('with Black switched off, nothing mentions it', async ({ page }) => {
   await start();
   await order(page, '20%');
   await expect(page.getByRole('region', { name: 'Checkout' })).not.toContainText('Rounds Black');
-  await page.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(page.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   await expect(page.getByText('Rounds Black', { exact: true })).toHaveCount(0);
 });
@@ -72,7 +73,7 @@ test('a scan sounds and buzzes for the bartender, and the guest hears and feels 
   });
   const guest = await context.newPage();
   await order(guest, 'No tip');
-  await guest.getByRole('button', { name: 'Authorize demo order', exact: true }).click();
+  await guest.getByRole('button', { name: /^Place demo order · / }).click();
   await expect(guest.getByRole('img', { name: 'Pickup QR for the bartender' })).toBeVisible();
   const before = await guest.evaluate(() => ({ ...window.__feedback, vibrate: window.__feedback.vibrate.length }));
 

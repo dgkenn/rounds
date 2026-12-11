@@ -1446,7 +1446,7 @@ function tipChoices(tipBps, canEdit) {
 }
 
 function basketPanel() {
-  const { items, pending, tipBps, firstName, lastName } = state.basket;
+  const { items, pending } = state.basket;
   const quantity = items.reduce((sum, row) => sum + row.quantity, 0);
   const canEdit = !prohibited() && !pending;
   const header = panelHeading('Your round', chip(count(quantity, 'drink')));
@@ -1456,16 +1456,16 @@ function basketPanel() {
     const name = item?.name ?? row.name ?? 'Item no longer on the menu';
     return `<div class="bag-row"><div><strong>${escape(name)}</strong><p>${row.modifier ? `${escape(row.modifier)}, ` : ''}${item ? money(item.price * row.quantity) : 'Price unavailable'}</p></div><div class="stepper">${option('−', 'decrease', index, { disabled: !canEdit, ariaLabel: `Remove one ${name}` })}<span>${row.quantity}</span>${option('+', 'increase', index, { disabled: !canEdit, ariaLabel: `Add one ${name}` })}</div></div>`;
   }).join('');
-  const tips = tipChoices(tipBps, canEdit);
   const needsReview = items.some(row => !state.menu.find(item => item.id === row.itemId)?.available);
   const note = pending ? '<p class="inline-warning">Authorization outcome needs confirmation. Retry sends the original request.</p>' : needsReview ? '<p class="inline-warning">Remove unavailable items to continue.</p>' : '';
   const button = pending ? option('Retry authorization', 'retry-checkout', '', { className: 'btn btn-primary wide', disabled: prohibited() || !state.durable })
     : state.config?.roundsEnabled === false ? `<p class="inline-warning">This bar runs tabs only. Open a tab and order on it.</p>${option('Open a tab', 'customer-view', 'tab', { className: 'btn btn-primary wide' })}`
     : option('Check out your round', 'checkout', '', { className: 'btn btn-primary wide', disabled: !canEdit || Boolean(state.config?.paused) || needsReview || !state.durable });
-  return `<aside class="panel basket" id="bag" aria-label="Your round">${header}<div class="panel-body stack">${rows}<fieldset><legend>Add a tip</legend>${tips}</fieldset>
-    <fieldset class="name-fields"><legend>Name for pickup</legend><div class="name-grid"><div class="field"><label for="guest-first">First name</label><input type="text" id="guest-first" maxlength="40" autocomplete="given-name" value="${escape(firstName)}"${!canEdit ? ' disabled' : ''}></div><div class="field"><label for="guest-last">Last name</label><input type="text" id="guest-last" maxlength="40" autocomplete="family-name" value="${escape(lastName)}" placeholder="As on your ID"${!canEdit ? ' disabled' : ''}></div></div><p class="fine-print">The bartender may ask for your last name.</p></fieldset>
-    ${priceLines(cartEstimate(), true)}${note}${!state.durable ? '<p class="inline-warning">Enable browser storage to authorize an order.</p>' : ''}${button}</div></aside>
-    <div class="mobile-bag">${option(`Your round <span>${count(quantity, 'drink')}, ${money(cartEstimate().total)}</span>`, 'jump-bag', '', { className: 'btn btn-primary wide' })}</div>`;
+  const ready = !pending && canEdit && !state.config?.paused && !needsReview && state.durable && state.config?.roundsEnabled !== false;
+  return `<aside class="panel basket" id="bag" aria-label="Your round">${header}<div class="panel-body stack">${rows}
+    ${priceLines(cartEstimate(), true)}${note}${!state.durable ? '<p class="inline-warning">Enable browser storage to authorize an order.</p>' : ''}${button}
+    ${pending ? '' : '<p class="fine-print bag-next">Next: your name, tip and payment.</p>'}</div></aside>
+    <div class="mobile-bag">${option(`Check out <span>${count(quantity, 'drink')} · ${money(cartEstimate().total)} ›</span>`, ready ? 'checkout' : 'jump-bag', '', { className: 'btn btn-primary wide' })}</div>`;
 }
 
 const paymentLabels = {
@@ -2317,12 +2317,6 @@ async function checkoutReview() {
   if (hosted() && state.account && !state.account.owner && state.account.adultConfirmed === false) return confirmAge();
   if (prohibited() || !state.durable || state.config?.paused || state.basket.pending || !state.basket.items.length) return;
   if (state.basket.items.some(row => !state.menu.find(item => item.id === row.itemId)?.available)) return;
-  // Names typed but not yet saved (no change event) are kept before leaving the menu.
-  const firstName = $('#guest-first')?.value.trim();
-  const lastName = $('#guest-last')?.value.trim();
-  if (firstName !== undefined && (firstName !== state.basket.firstName || lastName !== state.basket.lastName)) {
-    await mutateBasket(basket => ({ ...basket, firstName, lastName }), { redraw: false });
-  }
   state.customerView = 'checkout';
   if (history.state?.checkout !== true) history.pushState({ checkout: true }, '', '#checkout');
   render();
@@ -2333,6 +2327,7 @@ async function checkoutReview() {
 
 function leaveCheckout({ fromHistory = false } = {}) {
   if (state.customerView !== 'checkout') return;
+  keepTypedNames();
   if (!fromHistory && history.state?.checkout === true) { history.back(); return; }
   state.customerView = 'menu';
   render();
@@ -2340,52 +2335,107 @@ function leaveCheckout({ fromHistory = false } = {}) {
 }
 window.addEventListener('popstate', () => { if (state.customerView === 'checkout') leaveCheckout({ fromHistory: true }); });
 
-function checkoutSummary() {
-  const basket = state.basket;
-  const items = basket.items;
+// A signed-in guest's name, split for the pickup fields: the first word is the first name, the rest the last name.
+function accountNames() {
+  const name = hosted() && state.account?.username && !state.account.owner ? String(state.account.name ?? '').trim() : '';
+  const [first = '', ...rest] = name.split(/\s+/).filter(Boolean);
+  return { first, last: rest.join(' ') };
+}
+const pickupNames = () => ({ first: state.basket.firstName || accountNames().first, last: state.basket.lastName || accountNames().last });
+const stepTitle = (number, title) => `<span class="step-number" aria-hidden="true">${number}</span>${title}`;
+
+function checkoutRound() {
+  const items = state.basket.items;
   if (!items.length) return `<p class="empty">Your round is empty. ${option('Back to the menu', 'leave-checkout', '', { className: 'link-button' })}</p>`;
   const lines = items.map(row => {
     const item = state.menu.find(entry => entry.id === row.itemId);
     return `<li><span class="qty">${row.quantity}×</span><span>${escape(item?.name ?? row.itemId)}${row.modifier ? `<small>${escape(row.modifier)}</small>` : ''}</span><span>${item ? money(item.price * row.quantity) : ''}</span></li>`;
   }).join('');
-  const name = [basket.firstName, basket.lastName].filter(Boolean).join(' ');
+  return `<div class="checkout-section-head"><h2>${stepTitle(1, 'Your round')}</h2>${option('Edit', 'leave-checkout', '', { className: 'link-button', ariaLabel: 'Edit your round' })}</div><ul class="checkout-items">${lines}</ul>`;
+}
+
+function checkoutTip() {
+  const basket = state.basket;
   const black = state.config?.black;
   const blackNote = !black ? '' : basket.tipBps >= black.minTipBps
     ? '<p class="inline-success">Your pickup screen will show Rounds Black.</p>'
     : `<p class="fine-print">Tips of ${black.minTipBps / 100}% or more show the Rounds Black pickup screen. This order will show the standard one.</p>`;
-  return `<div class="checkout-section"><div class="checkout-section-head"><h2>Your round</h2>${option('Edit', 'leave-checkout', '', { className: 'link-button' })}</div><ul class="checkout-items">${lines}</ul></div>
-    <div class="checkout-section"><h2>Pickup name</h2>${name ? `<p><strong>${escape(name)}</strong></p>` : '<p class="fine-print">No name added. The bartender will find you by your QR code, or your color, number and word.</p>'}</div>
-    <fieldset class="checkout-section"><legend>Tip your bartender</legend>${tipChoices(basket.tipBps, !prohibited())}</fieldset>
-    ${blackNote}${priceLines(cartEstimate(), true)}`;
+  return `<fieldset class="checkout-section"><legend>${stepTitle(3, 'Tip your bartender')}</legend>${tipChoices(basket.tipBps, !prohibited())}</fieldset>${blackNote}`;
+}
+
+const checkoutTotal = () => priceLines(cartEstimate(), true);
+
+// The pickup name is required: the bartender finds the guest by last name and matches it to their ID. Missing fields turn
+// red, say why, and take the focus; nothing is sent.
+function checkoutNamesReady() {
+  const fields = ['#guest-first', '#guest-last'].map(selector => $(selector)).filter(Boolean);
+  if (!fields.length) return true;
+  const missing = fields.filter(field => !field.value.trim());
+  for (const field of fields) {
+    field.classList.toggle('is-invalid', missing.includes(field));
+    field.setAttribute('aria-invalid', String(missing.includes(field)));
+  }
+  $('#checkout-name')?.classList.toggle('is-invalid', missing.length > 0);
+  const error = $('#name-error');
+  if (error) error.hidden = !missing.length;
+  if (!missing.length) return true;
+  missing[0].focus();
+  missing[0].scrollIntoView?.({ block: 'center' });
+  return false;
+}
+
+// Names typed but not yet saved (no change event) are kept before leaving the page or paying.
+async function keepTypedNames() {
+  const firstName = $('#guest-first')?.value.trim();
+  const lastName = $('#guest-last')?.value.trim();
+  if (firstName !== undefined && (firstName !== state.basket.firstName || lastName !== state.basket.lastName)) {
+    await mutateBasket(basket => ({ ...basket, firstName, lastName }), { redraw: false });
+  }
 }
 
 function checkoutPage() {
   const total = cartEstimate().total;
   const bar = state.bars.find(entry => entry.id === state.venueId);
+  const names = pickupNames();
+  const off = prohibited() ? ' disabled' : '';
+  const hold = squareOn() ? `Your card is held, not charged, until a bartender checks your ID and claims the round. ${payNote()}`
+    : 'Demo: nothing is really charged. A simulated hold is placed now and charged when a bartender checks your ID and claims the round.';
   return `<section class="checkout-page" role="region" aria-labelledby="checkout-title">
-    <div class="checkout-top">${option(`<span aria-hidden="true">‹</span> Keep ordering`, 'leave-checkout', '', { className: 'btn btn-quiet back-button' })}<div><h1 id="checkout-title" tabindex="-1">Checkout</h1><p class="muted">${escape(bar?.name ?? barName())}. Your round stays saved if you go back.</p></div></div>
-    <div class="checkout-grid">
-      <div class="account-card stack" id="checkout-summary">${checkoutSummary()}</div>
-      <form id="checkout-form" class="account-card stack" novalidate>${payPicker()}
-        <p class="fine-print">${squareOn() ? `Your card is held, not charged, until a bartender checks your ID and claims the round. ${payNote()}` : 'Placing the order records a simulated hold. The simulated charge happens only when a bartender checks your ID and claims the round.'} Final prices are set when the order is placed.</p>
+    <div class="checkout-top">${option(`<span aria-hidden="true">‹</span> Keep ordering`, 'leave-checkout', '', { className: 'btn btn-quiet back-button' })}<div><h1 id="checkout-title" tabindex="-1">Checkout</h1><p class="muted">${escape(bar?.name ?? barName())}</p></div></div>
+    <form id="checkout-form" class="checkout-flow" novalidate>
+      <section class="checkout-step" id="checkout-round">${checkoutRound()}</section>
+      <section class="checkout-step" id="checkout-name" aria-labelledby="name-title">
+        <h2 id="name-title">${stepTitle(2, 'Your name')}</h2>
+        <div class="name-grid"><div class="field"><label for="guest-first">First name</label><input type="text" id="guest-first" maxlength="40" autocomplete="given-name" required aria-describedby="name-hint" value="${escape(names.first)}"${off}></div>
+        <div class="field"><label for="guest-last">Last name</label><input type="text" id="guest-last" maxlength="40" autocomplete="family-name" required aria-describedby="name-hint" placeholder="As on your ID" value="${escape(names.last)}"${off}></div></div>
+        <p class="field-error" id="name-error" role="alert" hidden>Add your first and last name so the bartender can find you and check your ID.</p>
+        <p class="fine-print" id="name-hint">The bartender calls your last name and checks it against your ID.</p>
+      </section>
+      <section class="checkout-step" id="checkout-tip">${checkoutTip()}</section>
+      <section class="checkout-step">${payPicker(4)}</section>
+      <div class="checkout-step checkout-pay">
+        <div id="checkout-total">${checkoutTotal()}</div>
         <p class="form-error" id="pay-error" role="alert" hidden></p>
-        <button class="btn btn-primary wide" id="pay-submit"${checkoutBlocked() ? ' disabled' : ''}>${submitLabel(total)}</button><div id="google-pay-button" hidden></div>
-      </form>
-    </div>
+        <button class="btn btn-primary wide pay-submit" id="pay-submit"${checkoutBlocked() ? ' disabled' : ''}>${submitLabel(total)}</button><div id="google-pay-button" hidden></div>
+        <p class="fine-print">${hold} Final prices are set when the order is placed.</p>
+      </div>
+    </form>
   </section>`;
 }
 
 const checkoutBlocked = () => prohibited() || !state.durable || Boolean(state.config?.paused) || Boolean(state.basket.pending) || !state.basket.items.length;
 function submitLabel(total, method = $('#checkout-form input[name="method"]:checked')?.value) {
-  if (!squareOn()) return 'Authorize demo order';
+  if (!squareOn()) return `Place demo order · ${money(total)}`;
   return method === 'apple_pay' ? `Hold ${money(total)} with Apple Pay` : `Hold ${money(total)} and place round`;
 }
 
 // Re-renders only the summary, so Square's card field (an iframe) is not rebuilt while the guest types.
 function refreshCheckout() {
-  const summary = $('#checkout-summary');
-  if (!summary) return false;
-  summary.innerHTML = checkoutSummary();
+  if (!$('#checkout-form') || !$('#checkout-round')) return false;
+  // Only these parts are redrawn, so the name fields and Square's card field (an iframe) keep what the guest typed.
+  $('#checkout-round').innerHTML = checkoutRound();
+  $('#checkout-tip').innerHTML = checkoutTip();
+  $('#checkout-total').innerHTML = checkoutTotal();
   const total = cartEstimate().total;
   const submit = $('#pay-submit');
   if (submit) { submit.textContent = submitLabel(total); submit.disabled = checkoutBlocked(); }
@@ -2417,7 +2467,7 @@ const payIcons = {
 };
 function appleMarkSmall() { return appleMark.replace('class="provider-mark"', ''); }
 
-function payPicker() {
+function payPicker(step = 0) {
   const offered = (state.payOptions?.methods ?? ['simulated']).filter(method => !(nativeApp && (method === 'apple_pay' || method === 'google_pay')));
   const preferred = state.account?.settings?.payMethod;
   const first = offered.includes(preferred) ? preferred : offered[0];
@@ -2428,7 +2478,7 @@ function payPicker() {
     const note = method === 'venmo' ? 'Coming soon' : on ? '' : 'Needs Square';
     return `<label class="pay-tile${on ? '' : ' is-off'}" data-method="${method}"><input type="radio" name="method" value="${method}"${method === first ? ' checked' : ''}${on ? '' : ' disabled'}><span class="pay-icon">${payIcons[method]}</span><span class="pay-name">${payLabels[method]}</span>${note ? `<span class="pay-note">${note}</span>` : ''}</label>`;
   }).join('');
-  return `<fieldset class="pay-methods"><legend>Pay with</legend><div class="pay-grid">${tiles}</div>
+  return `<fieldset class="pay-methods"><legend>${step ? stepTitle(step, 'Pay with') : 'Pay with'}</legend><div class="pay-grid">${tiles}</div>
     ${squareOn() ? '<div id="card-container" class="card-field" aria-label="Card details"><p class="fine-print">Loading Square’s secure card field…</p></div>' : ''}</fieldset>`;
 }
 
@@ -2491,7 +2541,8 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
       await googlePay.attach('#google-pay-button', { buttonColor: 'white', buttonSizeMode: 'fill', buttonType: 'order' });
       squareMethods.google_pay = googlePay;
       $('#google-pay-button').addEventListener('click', async () => {
-        if (blocked()) return;
+        if (blocked() || !checkoutNamesReady()) return;
+        await keepTypedNames();
         const payment = await paymentToken(amount(), 'google_pay');
         if (payment) sendWithToken(payment);
       });
@@ -3896,6 +3947,14 @@ document.addEventListener('toggle', event => {
   if (event.target.classList?.contains('rehearsal')) state.rehearsalOpen = event.target.open;
 }, true);
 
+// A name typed into a red field turns it back to normal straight away.
+document.addEventListener('input', event => {
+  if (!['guest-first', 'guest-last'].includes(event.target.id) || !event.target.value.trim()) return;
+  event.target.classList.remove('is-invalid');
+  event.target.setAttribute('aria-invalid', 'false');
+  if (!document.querySelector('#checkout-name .is-invalid')) { $('#checkout-name')?.classList.remove('is-invalid'); const error = $('#name-error'); if (error) error.hidden = true; }
+});
+
 document.addEventListener('change', event => {
   if (event.target.id === 'guest-first') mutateBasket(basket => ({ ...basket, firstName: event.target.value }), { redraw: false });
   if (event.target.id === 'tip-other') {
@@ -3939,8 +3998,10 @@ document.addEventListener('submit', event => {
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
   if (event.target.id === 'checkout-form') {
     event.preventDefault();
-    if (checkoutBlocked()) return;
-    paymentToken(cartEstimate().total).then(payment => payment && placeRound(payment));
+    // Enter in the custom tip box sets the tip; it doesn't pay.
+    if (document.activeElement?.id === 'tip-other') { document.activeElement.blur(); return; }
+    if (checkoutBlocked() || !checkoutNamesReady()) return;
+    keepTypedNames().then(() => paymentToken(cartEstimate().total)).then(payment => payment && placeRound(payment));
     return;
   }
   if (event.target.id === 'account-form') {

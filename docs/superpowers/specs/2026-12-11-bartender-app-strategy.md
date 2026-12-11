@@ -713,3 +713,14 @@ Seed the demo so about 80% of rounds are the ten usual drinks from `src/house-me
 can, vodka soda, rum & Coke and the like). With four bartender-side rounds claimed, By drink should show three or four
 big tiles with counts of 3–6, which is the moment that sells batching. The demo world stays separate (its own
 databases, simulated payments and Toast), as `AGENTS.md` requires.
+
+## Owner decisions (2026-12-11)
+
+Answers to §11 (these override the proposals above):
+1. **Batch claim.** Bartenders may claim several waiting rounds in a row, but there is **no "Claim next 3" button**.
+   Each round is still claimed (and captured) on its own.
+2. **Undo hand-off window: 2 minutes.** Every undo is in an **audit trail the manager can review**, to stop misuse:
+   who undid what, when, how long after the hand-off, and how often per bartender per shift.
+3. **Bartender refunds.** Yes, **if the manager grants it**, with the limits the manager sets (no fixed default limits).
+4. **86 an item.** **Set by the manager** per staff member (a grant).
+5. **Default Make view: By drink** at every bar.

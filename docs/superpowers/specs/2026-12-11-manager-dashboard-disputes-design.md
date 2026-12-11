@@ -102,3 +102,11 @@ together. Over a limit, the "Ask a manager" approval in the strategy doc applies
    counter.
 3. How long can guests open a dispute: 24 hours after the round, or only until close-out?
 4. Are refund limits for Leads (proposed $15 per order, $50 per shift) right?
+
+## Owner decisions (2026-12-11)
+
+1. **Comp the next round** and **block a guest at this bar** are wanted, in the manager's part (grants as in §2).
+2. **No time limit on disputes.** A guest can raise a problem with any of their rounds for as long as they want, and managers
+   review it. The dispute view shows the round's age so a manager can weigh old claims.
+3. Undo, refunds and 86 permissions are per staff member, set by the manager; every undo and refund appears in a manager
+   audit view (bartender strategy, Owner decisions).
