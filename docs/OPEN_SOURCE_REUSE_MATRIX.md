@@ -61,3 +61,14 @@ Research date: 2026-12-08. Versions, licenses and activity were taken from npm r
 ### Gap found in existing code
 
 `#processPayment` and `#processPos` record an attempt inside a transaction, then call the provider after it closes, without claiming the row. On one host this is safe. With several workers, two could pick up the same operation, and only provider idempotency would prevent a double effect. Production needs a lease (`locked_until` + `SELECT … FOR UPDATE SKIP LOCKED`) before going multi-instance.
+
+## Added 2026-12-11: the five secondary must-haves
+
+| Candidate | License | Status | Notes |
+| --- | --- | --- | --- |
+| @simplewebauthn/server 13.3.3 | MIT | **In** | Passkeys / Face ID sign-in (server checks; the browser side uses the WebAuthn API directly) |
+| zxing-wasm 3.1.8 | MIT (ZXing-C++ Apache-2.0) | **In** | QR decoder where there is no BarcodeDetector; jsQR is the fallback. Benchmark in PROJECT_STATUS |
+| @stryker-mutator/core + tap-runner 10.1.1 | Apache-2.0 | **In** (dev only) | `npm run mutation` on the money code; 92.7% |
+| @capacitor-mlkit/barcode-scanning 8.2.2 | Apache-2.0 | Not added | iOS is CocoaPods-only (GoogleMLKit), and the app uses SPM; Vision already decodes natively |
+| GlitchTip / Sentry, Workbox, k6 | various | Later | Error tracking before a pilot; Workbox with verified offline handoff; k6 with Postgres, never against the live site |
+

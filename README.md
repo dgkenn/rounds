@@ -65,7 +65,7 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-`npm test` runs domain, simulation, HTTP, Square-contract, Rounds Bridge and Toast close-out tests with `node:test`. `npm run test:browser` drives the UI in headless Chromium. The current results are in [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
+`npm test` runs domain, simulation, HTTP, Square-contract, Rounds Bridge and Toast close-out tests with `node:test`. `npm run test:browser` drives the UI in headless Chromium. `npm run mutation` (about 4 minutes, run by hand) mutation-tests the money code with StrykerJS. `npm run vendor:zxing` copies the ZXing QR decoder into `public/vendor`. The current results are in [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 
 ## Layout
 

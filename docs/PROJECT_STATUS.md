@@ -2,6 +2,76 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## ZXing reads the pickup QR (2026-12-11, user-approved "clear win")
+
+- Where there is no built-in BarcodeDetector (Safari on iPhone and iPad, Firefox), the scanner now decodes with **ZXing-C++ compiled to WebAssembly** (`zxing-wasm` 3.1.8, MIT; ZXing-C++ is Apache-2.0). jsQR stays as the fallback.
+  - jsQR reads from the first frame. ZXing loads alongside and takes over once ready.
+  - If ZXing can't load (offline, no WebAssembly) or fails on a frame, jsQR carries on for the rest of the scan. Offline it isn't tried at all.
+  - In the iPhone app, Apple's Vision still reads first; its fallback is now ZXing, then jsQR.
+  - The demo pages keep jsQR only.
+- Why: a benchmark in Chromium on 12 synthetic frames per condition (`scratchpad/qr-bench.mjs`, not in the repo). Same frames for both decoders:
+
+  | Condition | jsQR | ZXing | ms/frame jsQR → ZXing |
+  | --- | --- | --- | --- |
+  | clean, rotated 45°, skewed, blur 2 px, low contrast, dim, inverted | 12/12 each | 12/12 each | 15–32 → 2–3 |
+  | small QR (2.2 px modules) | 8/12 | 12/12 | 15 → 2 |
+  | tiny QR (1.7 px modules) | 6/12 | 7/12 | 15 → 2 |
+  | glare spot | 10/12 | 12/12 | 21 → 3 |
+  | sensor noise | **0/12** | **12/12** | **514 → 4** |
+  | heavy blur 3 px | 0/12 | 1/12 | 29 → 4 |
+  | everything at once | 0/12 | 0/12 | 523 → 5 |
+  | **Total** | **106/156** | **136/156** | |
+
+  These are synthetic frames, not real phone cameras.
+- Served by this server only, never a CDN: `/vendor/zxing-reader-3.1.8.js` (39 KB) and `/vendor/zxing_reader-3.1.8.wasm` (946 KB). The version is in the name, so they are sent with `Cache-Control: public, max-age=604800, immutable`; app pages stay `no-store`. Copied by `npm run vendor:zxing` (`scripts/vendor-zxing.mjs`, which refuses a different installed version).
+- **Rule change, recorded:** the CSP's `script-src` gains `'wasm-unsafe-eval'`, which lets a page compile WebAssembly. JavaScript `eval` stays blocked. `accounts.test` and `square-provider.test` now expect it, and `accounts.test` also asserts no plain `'unsafe-eval'`.
+- Tests:
+  - `camera-scan.spec`: three runs of a fake camera with no BarcodeDetector. ZXing reads with jsQR blinded, plain and dark-mode. jsQR reads with ZXing's WebAssembly blocked. The context blocks the service worker, which would otherwise fetch jsQR past the test's routes.
+  - `http.test`: the WebAssembly is served as `application/wasm` with the week-long cache header.
+  - `scanner.spec` "Keep scanning": the fake camera now shows 2 s of empty bar first. ZXing read the first frame before the test could switch Keep scanning on: a race in the test, not the app. The assertions are unchanged.
+- Mutation checks (both caught, then restored):
+  - never switching to ZXing fails both ZXing runs;
+  - removing the jsQR fallback fails the blocked-ZXing run.
+- **Not verified:** real iPhone Safari and real camera frames; Safari's handling of `'wasm-unsafe-eval'` (supported since Safari 16 per MDN, not tested here).
+
+## Mutation testing on the money code (StrykerJS) (2026-12-11, user-approved "clear win")
+
+- `npm run mutation` (dev only, about 4 minutes) runs StrykerJS 10.1.1 with its tap runner. It breaks the money code one small change at a time, then reruns the domain, comps, payments-break, tabs, square-connect and close-out tests.
+  - It covers `src/money.mjs`, `roundsShare`, `compShares`, `compFor`, `priceCheckout` and `paymentPostings` (`stryker.config.mjs`).
+  - The report goes to `test-results/mutation/mutation.json`. It is not part of `npm test`.
+- First run: **76.4%** (93 of 123 mutants killed, 26 survived, 3 never reached). The real gaps it found:
+  - **no test split a comp with cents left over**, so the largest-remainder step in `compShares` could be deleted unnoticed;
+  - an unknown drink id;
+  - an option that isn't on the drink;
+  - a round of exactly the $5,000 limit.
+- Tests added:
+  - `comps.test`: worked examples plus a fast-check property. Shares add up to the comp exactly, each is the floor or floor+1, and the extra cents go to the largest remainders, ties to the earlier drink.
+  - `domain.test`: unknown drink → `item_unavailable`; made-up option → `invalid_modifier`; a $5,000.00 round accepted.
+- Second run: **92.7%** (114 of 123). The 9 survivors don't change any result today:
+  - 4 only change error-message text;
+  - 2 are the under-$5 fee cap, which can't bind while the Rounds fee is 99¢ (it binds only under $1.57);
+  - 2 flip the merchant-fee sign in the ledger postings, and the merchant fee is always 0 (user decision 2026-12-10);
+  - 1 is a sort tie-break that V8's sort happens to order the same way.
+
+  If the merchant fee ever becomes non-zero, add a postings test with it first.
+- `npm audit --omit=dev`: 0 vulnerabilities. With dev dependencies: 6 moderate advisories (glob, minimatch, qs), all brought in by Stryker. They are dev-only, never in the Docker image (`npm ci --omit=dev`), and only see patterns we write.
+
+## Third-party adds: what's in and what waits (2026-12-11, user request)
+
+The five "must-have" secondary repos from the open-source review, and where each stands (also in `docs/OPEN_SOURCE_REUSE_MATRIX.md`):
+
+1. **SimpleWebAuthn**: in. Face ID / passkeys, above.
+2. **zxing-wasm**: in. The scanner decoder, above.
+3. **StrykerJS**: in. Mutation testing, above.
+4. **Capacitor ML Kit barcode scanner**: **not added.**
+   - The plugin's iOS side is a CocoaPods podspec that pulls `GoogleMLKit/BarcodeScanning ~> 8.0`. The Rounds app is a Capacitor 9 project built with Swift Package Manager, and the plugin ships no `Package.swift`.
+   - The app already decodes with Apple's Vision, the same kind of on-device detector.
+   - Revisit if Vision misses real scans at a bar, or the plugin ships SPM support.
+5. **Later, by plan:**
+   - **GlitchTip or Sentry** error tracking, when the in-house reports and the ops endpoint aren't enough, or before a pilot bar. The app sends nothing to a third party today.
+   - **Workbox** for the service worker, when offline handoff is verified (it stays off by AGENTS.md).
+   - **k6** load tests, with the Postgres migration. Never against the live site.
+
 ## Tonight, set up by each manager (2026-12-11, user request)
 
 - **Customize** on the Tonight page opens an editor above the live page, which shows the draft as it changes:
