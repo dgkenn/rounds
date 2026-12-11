@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApplication } from '../../src/server.mjs';
 
-// History and undo (owner decisions 2026-12-11): a hand-off can be undone for 2 minutes, in History only (rule change,
-// user, 2026-12-11: no undo button beside the busy buttons); the manager sees every undo and sets each bartender's permissions.
+// History and undo (owner decisions 2026-12-11): undo is in History only (no undo button beside the busy buttons). Rule
+// change, user, 2026-12-11 (later): no 2-minute clock; every undo asks "are you sure" first, and the manager's undo log shows
+// each one by bartender with specifics. The manager also sets each bartender's permissions.
 const venueId = 'oconnors';
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 let app, address, directory;
@@ -31,7 +32,7 @@ async function handOff(page) {
   await page.getByRole('button', { name: 'Mark handed off', exact: true }).click();
 }
 
-test('the wrong guest got it: Undo in History for 2 minutes puts the round back in Ready', async ({ browser }) => {
+test('the wrong guest got it: Undo in History asks first, then puts the round back in Ready', async ({ browser }) => {
   const first = await readyRound('Okafor');
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -41,15 +42,25 @@ test('the wrong guest got it: Undo in History for 2 minutes puts the round back 
   await handOff(page);
   await expect.poll(() => fulfillment(first.id)).toBe('served');
   // No undo on the busy screen: the toast says where it is.
-  await expect(page.getByText('Handed off. Wrong guest? Undo it in History for 2 minutes.')).toBeVisible();
+  await expect(page.getByText('Handed off. Wrong guest? Undo it in History.')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0);
   await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
   const row = page.locator('.history-row', { hasText: 'Okafor' });
   await expect(row).toContainText('Handed off');
   const fromHistory = row.getByRole('button', { name: `Undo hand-off of order ${first.word} ${first.number}` });
-  await expect(fromHistory).toContainText(/Undo hand-off · 1:[0-5]\d left/);
+  // No clock on it.
+  await expect(fromHistory).toHaveText('Undo hand-off…');
   await page.screenshot({ path: 'test-results/bar-history.png' });
+  // Keep it changes nothing.
   await fromHistory.click();
+  const ask = page.getByRole('dialog');
+  await expect(ask).toContainText('can’t be reversed');
+  await expect(ask).toContainText('logged under your name');
+  await ask.getByRole('button', { name: 'Keep it' }).click();
+  await expect(ask).toBeHidden();
+  expect(fulfillment(first.id)).toBe('served');
+  await fromHistory.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Yes, undo the hand-off' }).click();
   await expect.poll(() => fulfillment(first.id)).toBe('ready');
   await expect(row).toContainText('Ready');
   await expect(page.getByText('Hand-off undone. The round is back in Ready.')).toBeVisible();
@@ -64,7 +75,7 @@ test('the wrong guest got it: Undo in History for 2 minutes puts the round back 
   expect(errors).toEqual([]);
 });
 
-test('the manager sets a bartender’s refund permission and limits, and sees every undone hand-off', async ({ browser }) => {
+test('the manager sets a bartender’s refund permission and limits, and sees every undo by bartender', async ({ browser }) => {
   const order = await readyRound('Lindqvist');
   const served = await app.service.serve(bartender, order.id, { version: order.version, eligible: true });
   await app.service.unserve(bartender, served.id, { version: served.version });
@@ -72,9 +83,15 @@ test('the manager sets a bartender’s refund permission and limits, and sees ev
   const manager = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
   await manager.goto(address);
   await manager.getByRole('button', { name: 'Manager', exact: true }).click();
-  const audit = manager.locator('.panel', { has: manager.getByRole('heading', { name: 'Undone hand-offs' }) });
-  await expect(audit).toContainText(`Bartender A undid #${order.number}`);
-  await expect(audit).toContainText('Bartender A: 1');
+  // The Tonight tile jumps to the undo log, which groups undos by bartender with what, for whom and how long after.
+  await expect(manager.getByRole('button', { name: 'Undo in 24 h: 1. Open' })).toBeVisible();
+  const audit = manager.getByRole('region', { name: 'Undo log' });
+  const person = audit.locator('.undo-person', { hasText: 'Bartender A' });
+  await expect(person).toContainText('1 undo');
+  await expect(person).toContainText('Undid a hand-off');
+  await expect(person).toContainText(`#${order.number}`);
+  await expect(person).toContainText('Lindqvist');
+  await expect(person).toContainText(/after they handed it off/);
 
   await manager.getByRole('button', { name: 'Preferences' }).click();
   const form = manager.locator('.grant-form', { hasText: 'Bartender A' });
@@ -113,5 +130,6 @@ test('a made drink is not un-made by a second tap on the Making screen; History 
   await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
   await page.getByRole('button', { name: `Mark drinks not made for order ${order.word} ${order.number}` }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Mark THE Espresso Marini not made' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Yes, mark it not made' }).click();
   await expect.poll(prepared).toEqual([false, false]);
 });

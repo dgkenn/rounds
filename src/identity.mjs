@@ -26,7 +26,7 @@ export const payChoices = ['card', 'apple_pay', 'google_pay'];
 // tiles are hidden, when a wait counts as slow, and how roomy the tiles are. "Payments to check" is not in the list: money
 // whose outcome is unknown always shows (AGENTS.md).
 export const tonightSections = ['needs', 'rush', 'money', 'people', 'trend'];
-export const tonightTiles = ['disputes', 'held', 'tabRequests', 'posNotSynced', 'waiting', 'making', 'readyNotPicked', 'average',
+export const tonightTiles = ['disputes', 'held', 'tabRequests', 'posNotSynced', 'undos', 'waiting', 'making', 'readyNotPicked', 'average',
   'sales', 'tips', 'refunds', 'tabsHeld', 'bartenders', 'vips', 'lastWeek'];
 function cleanTonight(value) {
   if (value === null) return null;

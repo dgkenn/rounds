@@ -1086,3 +1086,10 @@ dialog.scanner-screen::backdrop { background: #000; }
 .custom-move .btn { min-width: 44px; min-height: 44px; font-size: 1.1rem; }
 .custom-tile { min-height: 40px; padding: 6px 12px; border: 1px solid var(--edge); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: .88rem; }
 .custom-tile.selected { border-color: var(--amber); color: var(--text); background: var(--bartop-raised); }
+/* The manager's undo log: one fold per bartender, their undos inside. The confirm before any undo. */
+.undo-person { border: 1px solid var(--edge); border-radius: var(--r-control); padding: 10px 12px; }
+.undo-person > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 44px; cursor: pointer; }
+.undo-person .undo-row { padding-top: 10px; }
+.undo-person .undo-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.undo-confirm .button-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+.undo-confirm .button-row .btn { min-height: 48px; }

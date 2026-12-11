@@ -68,12 +68,13 @@ test('By drink groups my paid drinks into counted tiles, oldest first, and Made 
   await expect(espresso.locator('.tile-count')).toHaveText('1');
 
   // Undo lives in History (rule change, user, 2026-12-11) and puts exactly those two back.
-  await expect(page.getByText('2 THE Espresso Marini made. Wrong? Undo it in History for 2 minutes.')).toBeVisible();
+  await expect(page.getByText('2 THE Espresso Marini made. Wrong? Undo it in History.')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0);
   await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
   const undo = page.getByRole('button', { name: 'Undo: 2 THE Espresso Marini made' });
   await expect(undo).toBeVisible();
   await undo.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Yes, mark them not made' }).click();
   await expect.poll(() => madeCount('m0')).toBe(0);
   await expect(page.getByText('Undone. Those drinks are back on the list.')).toBeVisible();
   await expect(undo).toHaveCount(0);

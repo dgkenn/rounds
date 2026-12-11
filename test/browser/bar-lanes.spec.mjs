@@ -89,7 +89,7 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
   await page.getByRole('button', { name: 'Hand off', exact: true }).click();
   await page.locator('dialog[open]').getByRole('checkbox').check();
   await page.locator('dialog[open]').getByRole('button', { name: 'Mark handed off', exact: true }).click();
-  await expect(page.getByText('Handed off. Wrong guest? Undo it in History for 2 minutes.')).toBeVisible();
+  await expect(page.getByText('Handed off. Wrong guest? Undo it in History.')).toBeVisible();
   // Nothing left to make: back to New.
   await expect(lanes.getByRole('button', { name: /^New/ })).toHaveAttribute('aria-pressed', 'true');
   const served = app.service.listOrders({ venueId, role: 'bartender', id: 'bartender-a' }).find(entry => entry.lastName === 'Okafor');

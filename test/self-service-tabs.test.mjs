@@ -363,3 +363,23 @@ test('review: no phone requests while the bar is paused', async (t) => {
   service.updateConfig(manager, { paused: true });
   await assert.rejects(service.orderTabLine(guest, tab.id, want()), code('venue_paused'));
 });
+
+test('a drink taken off an open tab is in the manager\'s undo log: who, which drink, whose tab, who poured it', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  service.addTabLine(bartenderB, tab.id, drink());
+  const line = service.getTab(bartender, tab.id).lines.at(-1);
+  service.removeTabLine(bartender, tab.id, { lineId: line.id });
+  const entry = service.dashboard(manager).undos.entries.find((item) => item.kind === 'tab');
+  assert.equal(entry.actorId, 'bartender-a');
+  assert.equal(entry.originalBy, 'bartender-b');
+  assert.equal(entry.guest, 'Maya Chen');
+  assert.deepEqual(entry.drinks, [line.name]);
+  assert.equal(entry.cents, line.unitPrice);
+  assert.equal(entry.tabId, tab.id);
+  // A guest withdrawing their own request, or a bartender declining one, is not an undo.
+  await service.orderTabLine(guest, tab.id, want());
+  const [request] = waiting(service.getTab(guest, tab.id));
+  service.removeTabLine(guest, tab.id, { lineId: request.id });
+  assert.equal(service.dashboard(manager).undos.entries.filter((item) => item.kind === 'tab').length, 1);
+});

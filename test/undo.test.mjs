@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { RoundsService } from '../src/domain.mjs';
 
-// Undo a hand-off (owner decision 2026-12-11: a 2-minute window, every undo in an audit trail the manager reviews).
+// Undo a hand-off. Owner decision 2026-12-11 was a 2-minute window; the user then removed the clock (2026-12-11, later):
+// a hand-off can be undone until its night ends, when "served" goes to the POS. Every undo is in the manager's log.
 // docs/superpowers/specs/2026-12-11-bartender-app-strategy.md §8, invariants U1–U4.
 const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
@@ -14,7 +15,9 @@ const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const otherBartender = { ...bartender, id: 'bartender-b' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };
 const code = (expected) => (error) => error.code === expected;
-const window = 2 * 60_000;
+// Far enough ahead that the bar's business date (close-out hour) has moved on.
+const nextNight = 30 * 3600_000;
+const hours = 3 * 3600_000;
 
 function setup(t) {
   const folder = mkdtempSync(join(tmpdir(), 'rounds-undo-'));
@@ -61,16 +64,18 @@ test('U1/U4: undo puts a served round back to ready, changes no money, and write
   assert.equal(again.fulfillment, 'served');
 });
 
-test('U2: only inside 2 minutes, only by its bartender (or a manager), before the guest confirms, fenced by version', async (t) => {
+test('U2: any time that night (no clock), only by its bartender (or a manager), before the guest confirms, fenced by version', async (t) => {
   const service = setup(t);
   const order = await served(service);
   await assert.rejects(service.unserve(otherBartender, order.id, { version: order.version }), code('not_your_round'));
   await assert.rejects(service.unserve(customer, order.id, { version: order.version }), (error) => error.status === 403);
   await assert.rejects(service.unserve(bartender, order.id, { version: order.version - 1 }), code('stale_version'));
-  await assert.rejects(later(window + 1000, () => service.unserve(bartender, order.id, { version: order.version })), code('undo_window_closed'));
-  // A manager may undo anyone's hand-off, still inside the window.
-  const byManager = await service.unserve(manager, order.id, { version: order.version });
+  // Three hours later is still the same night: no clock. A manager may undo anyone's hand-off.
+  const byManager = await later(hours, () => service.unserve(manager, order.id, { version: order.version }));
   assert.equal(byManager.fulfillment, 'ready');
+  // The next night, the hand-off stands.
+  const old = await served(service);
+  await assert.rejects(later(nextNight, () => service.unserve(manager, old.id, { version: old.version })), code('undo_window_closed'));
 
   const confirmed = await served(service);
   await service.confirm(customer, confirmed.id);
@@ -97,28 +102,30 @@ test('U2: two devices undoing at once produce one winner', async (t) => {
   assert.equal(results.find((result) => result.status === 'rejected').reason.status, 409);
 });
 
-test('U3: the POS hand-off waits out the undo window, an undone round sends none, and a sent one is never undone', async (t) => {
+test('U3: the POS hand-off waits for the night to end, an undone round sends none, and a sent one is never undone', async (t) => {
   const service = setup(t);
   const order = await served(service);
   await service.tick({ force: true });
   assert.equal(posEffects(service, 'pos_serve').length, 0, 'held while it can still be undone');
+  await later(hours, () => service.tick({ force: true }));
+  assert.equal(posEffects(service, 'pos_serve').length, 0, 'held all night, while it can still be undone');
   const undone = await service.unserve(bartender, order.id, { version: order.version });
-  await later(window + 1000, () => service.tick({ force: true }));
+  await later(nextNight, () => service.tick({ force: true }));
   assert.equal(posEffects(service, 'pos_serve').length, 0, 'an undone hand-off never reaches the POS');
 
   const again = await service.serve(bartender, order.id, { version: undone.version, eligible: true });
-  await later(window + 1000, () => service.tick({ force: true }));
-  assert.equal(posEffects(service, 'pos_serve').length, 1, 'sent once the window ends');
+  await later(nextNight, () => service.tick({ force: true }));
+  assert.equal(posEffects(service, 'pos_serve').length, 1, 'sent once the night is over');
   await assert.rejects(service.unserve(manager, order.id, { version: again.version }), code('undo_window_closed'));
 
-  // The guest confirming ends the window early, so the POS isn't kept waiting.
+  // The guest confirming pickup ends it early, so the POS isn't kept waiting.
   const confirmed = await served(service);
   await service.confirm(customer, confirmed.id);
   await service.tick({ force: true });
   assert.equal(posEffects(service, 'pos_serve').length, 2);
 });
 
-test('U3: a refund inside the window sends the hand-off before the refund, in order', async (t) => {
+test('U3: a refund the same night sends the hand-off before the refund, in order', async (t) => {
   const service = setup(t);
   const order = await served(service);
   await service.refund(manager, order.id, { version: order.version, amount: 100, idempotencyKey: randomUUID() });
@@ -143,7 +150,27 @@ test('the manager sees every undo: who, which round, how long after the hand-off
   assert.ok(late.secondsAfter >= 30 && late.secondsAfter < 60);
   assert.equal(late.orderNumber, second.number);
   assert.deepEqual(undos.byActor, { 'bartender-a': 1, 'manager-a': 1 });
+  assert.equal(late.kind, 'handoff');
+  assert.equal(late.guest, 'Sam Okafor');
+  assert.ok(late.drinks.length >= 1);
   assert.throws(() => service.dashboard(bartender), (error) => error.status === 403);
+});
+
+test('the log also has drinks marked not made after they were made: which drink, who made it, how long before', async (t) => {
+  const service = setup(t);
+  const placed = await service.checkout(customer, { items: [{ itemId: 'm0', quantity: 2 }], tipBps: 2000, firstName: 'Sam', lastName: 'Okafor', idempotencyKey: randomUUID() });
+  let order = await service.claim(bartender, placed.id, { version: placed.version, eligible: true, claimToken: placed.claimToken });
+  order = await service.prepare(bartender, order.id, { version: order.version, itemId: order.items[0].id, prepared: true });
+  await later(45_000, () => service.prepare(bartender, order.id, { version: order.version, itemId: order.items[0].id, prepared: false }));
+  const [entry] = service.dashboard(manager).undos.entries;
+  assert.equal(entry.kind, 'made');
+  assert.equal(entry.actorId, 'bartender-a');
+  assert.equal(entry.originalBy, 'bartender-a');
+  assert.deepEqual(entry.drinks, [order.items[0].name]);
+  assert.equal(entry.orderNumber, order.number);
+  assert.ok(entry.secondsAfter >= 45 && entry.secondsAfter < 60);
+  // Marking a drink made is not an undo.
+  assert.equal(service.dashboard(manager).undos.entries.length, 1);
 });
 
 test('a bartender reads the timeline of their own rounds; another bartender\'s needs the grant', async (t) => {

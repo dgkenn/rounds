@@ -142,8 +142,8 @@ import { centsAtRate } from './money.mjs';
 const activePayments = new Set(['capture_requested', 'capture_outcome_unknown', 'capture_confirmed']);
 const auditInterval = 10 * 60_000;
 const centsText = (cents) => `$${(cents / 100).toFixed(2)}`;
-// A hand-off can be undone for 2 minutes (owner decision, 2026-12-11). The per-order POS hand-off waits out the window.
-const undoWindow = 2 * 60_000;
+// A hand-off can be undone until its night ends, with no clock (user, 2026-12-11; it was 2 minutes). See #nightOver.
+
 // Permissions a manager can give a bartender (staff_grants). Limits apply to refunds only.
 const grantNames = Object.freeze(['refund', 'eighty_six', 'undo_others', 'history_all']);
 const neverCharged = "'authorization_failed','authorization_expired','voided','capture_failed','void_failed'";
@@ -740,7 +740,7 @@ export class RoundsService {
 
   // A manager marks a guest who has ordered or opened a tab at this bar as a VIP here (head start in "Rounds to claim").
   // Undo a hand-off (the wrong guest got the round). Only the round's bartender (or a manager, or the undo_others grant),
-  // within the window, before the guest confirms, with the capture confirmed and no refund, and before a close-out covers
+  // the same night, before the guest confirms, with the capture confirmed and no refund, and before a close-out covers
   // it. Money is untouched: the round goes back to ready and a new event says who undid it and how long after.
   async unserve(actor, id, request) {
     requireActor(actor, this.#staff, 'bartender', 'manager');
@@ -756,9 +756,10 @@ export class RoundsService {
       requireCondition(!this.#db.prepare('SELECT 1 FROM remakes WHERE order_id = ?').get(id), 409, 'remake_open',
         'A manager asked for this round to be remade, so the hand-off stands.');
       requireCondition(order.payment_state === 'capture_confirmed', 409, 'undo_blocked', 'A refund is on this round, so the hand-off stands.');
+      // No clock (user, 2026-12-11): a hand-off can be undone until its night ends, when "served" goes to the bar's POS.
       const sent = this.#db.prepare("SELECT 1 FROM outbox WHERE order_id = ? AND type = 'pos_serve'").get(id);
-      requireCondition(Date.now() - order.closed_at <= undoWindow && !sent, 409, 'undo_window_closed',
-        'A hand-off can be undone for 2 minutes. Ask a manager to sort it out.');
+      requireCondition(!sent && !this.#nightOver(order), 409, 'undo_window_closed',
+        'That night is over and the bar’s POS has this round as served, so the hand-off stands. Ask a manager to sort it out.');
       // On an issued sheet (not yet entered) or already rung in.
       const counted = this.#db.prepare(`SELECT 1 FROM closeouts, json_each(closeouts.sheet, '$.orders') AS member
         WHERE closeouts.venue_id = ? AND closeouts.state != 'draft' AND member.value = ?`).get(order.venue_id, id)
@@ -769,6 +770,12 @@ export class RoundsService {
         { servedBy: served?.actor_id ?? order.owner_id, servedAt: order.closed_at, secondsAfter: Math.round((Date.now() - order.closed_at) / 1000) });
     });
     return this.getOrder(actor, id);
+  }
+
+  // A hand-off's night is over once the bar's business date has moved past the one it was handed off on (the close-out hour).
+  #nightOver(order) {
+    const config = this.config(order.venue_id);
+    return businessDate(order.closed_at, config) < businessDate(Date.now(), config);
   }
 
   // A served round's POS hand-off, once it can no longer be undone. Idempotent: one pos_serve per order.
@@ -835,18 +842,50 @@ export class RoundsService {
     this.#db.prepare('DELETE FROM staff_grants WHERE venue_id = ? AND user_id = ?').run(venueId, userId);
   }
 
-  // Every undone hand-off in the last day, for the manager to spot misuse: who, which round, how long after, how often.
+  // Every undo in the last 7 days, for the manager to spot misuse (user, 2026-12-11: no clock on undo, so every one is logged
+  // by bartender with specifics): an undone hand-off, a drink marked not made after it was made, and a drink taken off an
+  // open tab. Each says who did it, to which round or tab, which drinks, who did the original action and how long before.
   #undos(venueId) {
-    const entries = this.#db.prepare(`SELECT events.*, orders.number FROM events JOIN orders ON orders.id = events.order_id
-      WHERE events.venue_id = ? AND events.type = 'round_unserved' AND events.created_at >= ? ORDER BY events.id DESC`).all(venueId, Date.now() - 24 * 3600_000)
+    const since = Date.now() - 7 * 24 * 3600_000;
+    const handoffs = this.#db.prepare(`SELECT events.*, orders.number, orders.word, orders.customer_name FROM events JOIN orders ON orders.id = events.order_id
+      WHERE events.venue_id = ? AND events.type = 'round_unserved' AND events.created_at >= ? ORDER BY events.id DESC LIMIT 500`).all(venueId, since)
       .map((row) => {
         const detail = JSON.parse(row.detail);
-        return { orderId: row.order_id, orderNumber: row.number, actorId: row.actor_id, servedBy: detail.servedBy ?? null,
+        const drinks = this.#lines(row.order_id).map((line) => line.name);
+        return { kind: 'handoff', orderId: row.order_id, orderNumber: row.number, word: row.word, guest: row.customer_name, drinks,
+          actorId: row.actor_id, servedBy: detail.servedBy ?? null, originalBy: detail.servedBy ?? null, originalAt: detail.servedAt ?? null,
           secondsAfter: detail.secondsAfter ?? null, at: row.created_at };
       });
+    const made = this.#db.prepare(`SELECT events.id, events.order_id, events.actor_id, events.created_at, orders.number, orders.word, orders.customer_name,
+        order_lines.name AS drink,
+        (SELECT json_object('by', before.actor_id, 'at', before.created_at) FROM events AS before WHERE before.order_id = events.order_id
+          AND before.type = 'preparation_updated' AND before.id < events.id AND json_extract(before.detail, '$.prepared') = 1
+          AND json_extract(before.detail, '$.itemId') = json_extract(events.detail, '$.itemId') ORDER BY before.id DESC LIMIT 1) AS original
+      FROM events JOIN orders ON orders.id = events.order_id
+      LEFT JOIN order_lines ON order_lines.id = json_extract(events.detail, '$.itemId')
+      WHERE events.venue_id = ? AND events.type = 'preparation_updated' AND json_extract(events.detail, '$.prepared') = 0
+        AND events.created_at >= ? ORDER BY events.id DESC LIMIT 500`).all(venueId, since)
+      .map((row) => {
+        const original = row.original ? JSON.parse(row.original) : null;
+        return { kind: 'made', orderId: row.order_id, orderNumber: row.number, word: row.word, guest: row.customer_name, drinks: [row.drink ?? 'A drink'],
+          actorId: row.actor_id, originalBy: original?.by ?? null, originalAt: original?.at ?? null,
+          secondsAfter: original ? Math.round((row.created_at - original.at) / 1000) : null, at: row.created_at };
+      });
+    const tabs = this.#db.prepare(`SELECT events.actor_id, events.created_at, tabs.id AS tab_id, tabs.word, tabs.customer_name,
+        tab_lines.name AS drink, tab_lines.unit_price, tab_lines.added_by, tab_lines.added_at, tab_lines.poured_by, tab_lines.poured_at
+      FROM events JOIN tabs ON tabs.id = json_extract(events.detail, '$.tabId')
+      LEFT JOIN tab_lines ON tab_lines.id = json_extract(events.detail, '$.lineId')
+      WHERE events.venue_id = ? AND events.type = 'tab.drink_removed' AND events.created_at >= ? ORDER BY events.id DESC LIMIT 500`).all(venueId, since)
+      .map((row) => {
+        const originalAt = row.poured_at ?? row.added_at ?? null;
+        return { kind: 'tab', tabId: row.tab_id, word: row.word, guest: row.customer_name, drinks: [row.drink ?? 'A drink'], cents: row.unit_price ?? null,
+          actorId: row.actor_id, originalBy: row.poured_by ?? row.added_by ?? null, originalAt,
+          secondsAfter: originalAt ? Math.round((row.created_at - originalAt) / 1000) : null, at: row.created_at };
+      });
+    const entries = [...handoffs, ...made, ...tabs].sort((a, b) => b.at - a.at);
     const byActor = {};
     for (const entry of entries) byActor[entry.actorId] = (byActor[entry.actorId] ?? 0) + 1;
-    return { entries, byActor };
+    return { entries, byActor, since };
   }
 
   markVip(actor, request) {
@@ -3312,11 +3351,12 @@ export class RoundsService {
       const expired = this.#db.prepare(`SELECT * FROM orders WHERE payment_state = 'authorization_confirmed' AND expires_at <= ?
         AND (? IS NULL OR venue_id = ?)`).all(Date.now(), venueId, venueId);
       expired.forEach((order) => this.#startVoid(order, 'payment-worker', true));
-      // Hand-offs past their undo window go to the POS (force doesn't shorten the window).
+      // Hand-offs go to the POS as served once their night is over (or at once when the guest confirms pickup), so a hand-off
+      // can be undone all night with no clock (user, 2026-12-11). The money reached the POS at capture; this only marks it served.
       this.#db.prepare(`SELECT * FROM orders WHERE fulfillment = 'served' AND tab_id IS NULL AND (pos_route IS NULL OR pos_route != 'toast_closeout')
-        AND closed_at <= ? AND closed_at >= ? AND (? IS NULL OR venue_id = ?)
+        AND closed_at >= ? AND (? IS NULL OR venue_id = ?)
         AND NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.order_id = orders.id AND outbox.type = 'pos_serve')`)
-        .all(Date.now() - undoWindow, Date.now() - 7 * 24 * 3600_000, venueId, venueId).forEach((order) => this.#sendServedToPos(order));
+        .all(Date.now() - 7 * 24 * 3600_000, venueId, venueId).filter((order) => this.#nightOver(order)).forEach((order) => this.#sendServedToPos(order));
     });
     const payments = this.#db.prepare(`SELECT op.key FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
       WHERE op.state IN ('pending','unknown') AND (? OR op.next_attempt_at <= ?) AND (? IS NULL OR orders.venue_id = ?)
@@ -3535,8 +3575,8 @@ export class RoundsService {
       if (sync && (!pos || pos.id !== sync.external_id || pos.revision < sync.paid_revision)) {
         finding('error', 'pos_record_mismatch', 'The POS order differs from its last acknowledged revision.', order.id);
       }
-      // A hand-off still inside its undo window has not been sent to the POS yet (#sendServedToPos), so the POS is not
-      // expected to show it served until its pos_serve is queued.
+      // A hand-off that can still be undone (its night isn't over) has not been sent to the POS yet (#sendServedToPos), so the
+      // POS is not expected to show it served until its pos_serve is queued.
       if (order.pos_state === 'synced' && pos && (pos.refunded !== order.refunded ||
         Boolean(pos.served) !== (order.fulfillment === 'served' && posHandoffs.has(order.id)) || pos.revision !== sync?.paid_revision)) {
         finding('error', 'pos_state_mismatch', 'The synced POS record does not match the order’s refunds or handoff.', order.id);

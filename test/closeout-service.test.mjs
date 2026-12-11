@@ -504,7 +504,7 @@ test('an open tab blocks issuing its night’s close-out until it is closed', as
   assert.equal(service.issueCloseout(manager, tab.businessDate).sheet.blockers.length, 0);
 });
 
-test('a hand-off in an issued close-out cannot be undone (undo is for the 2 minutes before anything is counted)', async (t) => {
+test('a hand-off in an issued close-out cannot be undone (undo lasts the night, until anything is counted)', async (t) => {
   const { service } = setup(t);
   const [espresso] = await toastVenue(service);
   let order = await sell(service, [espresso]);

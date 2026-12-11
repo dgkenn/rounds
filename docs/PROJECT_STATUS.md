@@ -2,6 +2,36 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Undo: no clock, "Are you sure?", and a log by bartender (2026-12-11, user request)
+
+- **Rule change, recorded:** a hand-off can be undone all night with no countdown (it was 2 minutes). The user's choice: hold the POS until the night ends.
+  - The undo stays possible until any of these: the guest confirms pickup, a refund or remake is on the round, a close-out covers it, or the bar's business date moves past the night it was handed off (the close-out hour, `#nightOver` in `src/domain.mjs`).
+  - "Served" goes to the bar's POS when the night ends, or at once when the guest confirms pickup. The money reached the POS at capture as before; this only marks the round served. Reconciliation expects exactly that.
+  - Marking a made drink "not made" has no clock either.
+- **Every undo asks first.** Undo hand-off, Undo for a made batch, Not made for one drink and Remove on a tab line open one dialog: what changes, then "Are you sure? Once you confirm, this can't be reversed. It's logged under your name for the manager." **Keep it** changes nothing. The buttons now end in "…".
+- **The manager sees them all.** Manager > Tonight has an **Undo log**: one fold-out per bartender with a count (amber at 3 or more) and the kinds, and per undo:
+  - what was undone: a hand-off, a drink marked not made, or a drink taken off a tab;
+  - the round number or tab, the guest and the drinks (with the price for a tab drink);
+  - when, and how long after the original, and by whom ("4 min after Bartender B poured it", or "after they handed it off" when it was the same person).
+
+  It covers the last 24 hours or 7 days (a toggle). A "Needs you" tile, **Undos in 24 h**, jumps to it; the manager can hide it under Customize like any tile.
+- **Undo outside History, justified:** only **Remove** on an open tab line. Anything else is in History.
+  - It corrects an open bill while the guest is still there, before anything is charged.
+  - History lists rounds, not tab lines, so moving it would mean hunting for the tab in a second place to fix one line.
+  - It now asks first and is logged by bartender like the rest. A bartender can still remove a poured drink only within 10 minutes of the pour; managers at any time (unchanged).
+- Tests (rule changes are noted in each test's comment):
+  - `undo.test`: an undo 3 hours later works and the next night's is refused; the POS gets "served" only once the night is over. New: the log has the hand-off's guest and drinks, and a "made" entry with who made it.
+  - `self-service-tabs.test`: a drink taken off an open tab is in the undo log with the tab, guest, price and who poured it.
+  - `bar-history.spec`: Undo asks first, Keep it changes nothing, Yes puts the round back in Ready; the manager's tile and the log show it by bartender.
+  - `bar-batch.spec`, `bar-lanes.spec`: the new toasts and the confirm.
+  - New `tab-remove.spec`: Remove asks first, Keep it leaves the drink, Yes removes it and the manager's log has it.
+- Mutation checks (each caught by a failing test, then restored):
+  - dropping the night check from `unserve`;
+  - sending "served" to the POS before the night is over;
+  - breaking the tab part of the log query.
+- **Not verified:** a real night across the close-out hour on a real bar's POS (the simulator's clock and business date are used).
+- **Re-run** (2026-12-11, Linux cloud container, Node 24): `npm test` 470 tests, 469 pass, 1 skipped, 0 fail; browser suite 116/116.
+
 ## ZXing reads the pickup QR (2026-12-11, user-approved "clear win")
 
 - Where there is no built-in BarcodeDetector (Safari on iPhone and iPad, Firefox), the scanner now decodes with **ZXing-C++ compiled to WebAssembly** (`zxing-wasm` 3.1.8, MIT; ZXing-C++ is Apache-2.0). jsQR stays as the fallback.
@@ -88,6 +118,8 @@ The five "must-have" secondary repos from the open-source review, and where each
 - Mutation check: dropping the always-shown rule fails `tonight-custom.spec`.
 
 ## Every undo lives in History (2026-12-11, user request)
+
+_Superseded in part: the 2-minute limit below is gone; see "Undo: no clock" above._
 
 - No undo button on the Making screen any more, so a stray tap during a rush can't undo work.
   - After a hand-off the toast says "Handed off. Wrong guest? Undo it in History for 2 minutes."
