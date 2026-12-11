@@ -1,6 +1,8 @@
 # The Rounds iPhone app (ios-app/), built on a GitHub-hosted Mac.
-# Every run compiles the app. With the App Store Connect key in the repository's Actions secrets (ASC_KEY_ID,
-# ASC_ISSUER_ID, ASC_KEY_P8), it also signs the app and uploads it to TestFlight. Build errors are reported as
+# Job "build" compiles the app on every run and never sees a secret. Job "testflight" runs only for main, in the GitHub
+# Environment "testflight": with the App Store Connect key in its secrets (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8) it signs
+# the app and uploads it to TestFlight. Give that environment required reviewers and limit it to the main branch
+# (Settings, Environments), so a workflow edited on another branch cannot reach the key. Build errors are reported as
 # annotations on the commit, so they can be read without the logs.
 name: iPhone app
 
@@ -23,11 +25,11 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     env:
-      BUNDLE_ID: com.roundsdrinks.app
       PROJECT: ios-app/ios/App/App.xcodeproj
-      HAS_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -48,6 +50,40 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/compile.log" | grep -E '(error|warning):|BUILD (SUCCEEDED|FAILED)' || true
           grep -q 'BUILD SUCCEEDED' "$RUNNER_TEMP/compile.log"
 
+      - name: Report errors on the commit
+        if: failure()
+        run: |
+          file="$RUNNER_TEMP/compile.log"
+          [ -f "$file" ] || exit 0
+          grep -E 'error:|error -|Error Domain|\*\* .* FAILED \*\*' "$file" | grep -v 'warning:' | awk '!seen[$0]++' | tail -n 9 \
+            | while IFS= read -r line; do echo "::error title=compile::$(printf '%s' "$line" | cut -c1-900)"; done
+
+  testflight:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: testflight
+    env:
+      BUNDLE_ID: com.roundsdrinks.app
+      PROJECT: ios-app/ios/App/App.xcodeproj
+      HAS_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Install Capacitor and copy the app's settings into the Xcode project
+        working-directory: ios-app
+        run: |
+          # No install scripts: nothing from npm runs on the machine that later holds the App Store Connect key.
+          npm ci --no-audit --no-fund --ignore-scripts
+          npx cap sync ios
+
       - name: Put the App Store Connect key on disk
         if: env.HAS_KEY == 'true'
         env:
@@ -57,7 +93,6 @@ jobs:
           umask 077
           mkdir -p "$RUNNER_TEMP/keys"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
-          echo "ASC_KEY_PATH=$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
 
       - name: Check the App Store Connect setup
         if: env.HAS_KEY == 'true'
@@ -65,6 +100,7 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
         run: |
           echo "TEAM_ID=$(node scripts/asc.mjs team "$BUNDLE_ID")" >> "$GITHUB_ENV"
           node scripts/asc.mjs app "$BUNDLE_ID"
@@ -75,6 +111,7 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
         run: |
           set -o pipefail
           AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
@@ -103,7 +140,7 @@ jobs:
       - name: Report errors on the commit
         if: failure()
         run: |
-          for log in compile archive export; do
+          for log in archive export; do
             file="$RUNNER_TEMP/$log.log"
             [ -f "$file" ] || continue
             grep -E 'error:|error -|Error Domain|\*\* .* FAILED \*\*|No profiles|No Account|requires a provisioning profile|Code Signing' "$file" \

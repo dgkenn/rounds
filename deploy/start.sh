@@ -8,7 +8,8 @@ if [ -n "${LITESTREAM_BUCKET:-}" ]; then
   for name in rounds provider sessions toast-sim square-journal; do
     litestream restore -config "$CONFIG" -if-db-not-exists -if-replica-exists "/app/data/$name.sqlite"
   done
-  exec litestream replicate -config "$CONFIG" -exec "node src/server.mjs"
+  # Only this process counts as replicated (src/server.mjs replicatedStorage); live payments need it.
+  exec litestream replicate -config "$CONFIG" -exec "env ROUNDS_REPLICATING=1 node src/server.mjs"
 fi
 echo "WARNING: LITESTREAM_BUCKET is not set. Orders and sign-ins live only on this instance and are lost on every deploy, restart or sleep." >&2
 exec node src/server.mjs

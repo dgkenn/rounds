@@ -74,7 +74,9 @@ test('a saved card adds room by itself: the drink goes on after a bigger hold is
   await service.flushNotices();
   assert.equal(sent.length, 1, 'the guest is told room was added');
 
-  const closed = await service.closeTab(bartender, tab.id, { version: poured.version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first: test 'walk-out' in tabs.test.mjs).
+  service.requestTabClose(guest, tab.id, { tipBps: 2500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   assert.equal(closed.order.paymentState, 'capture_confirmed');
   assert.equal(simPayment(service, topUp.provider_id).state, 'captured');
   assert.ok(!('savedCard' in closed));
@@ -207,7 +209,8 @@ test('a tab that ends any way removes its saved card: released empty, or auto-cl
   const second = await service.openTab(otherGuest, saving());
   assert.equal(second.savedCard.state, 'saving');
   service.addTabLine(bartender, second.id, drink());
-  await service.closeTab(bartender, second.id, { version: service.getTab(bartender, second.id).version, defaultTip: true });
+  service.requestTabClose(otherGuest, second.id, { tipBps: 2500 });
+  await service.closeTab(bartender, second.id, { version: service.getTab(bartender, second.id).version });
   await service.tick({ force: true });
   assert.equal(service.getTab(otherGuest, second.id).savedCard.state, 'removed');
   assert.ok(service.simulator.cards(venueId).every((card) => card.state === 'disabled'));
@@ -270,9 +273,10 @@ test('break round 1: a tab that closes while its top-up is out says so, not "ask
   const { service } = setup(t);
   const tab = await service.openTab(guest, saving());
   fill(service, tab);
+  service.requestTabClose(guest, tab.id, { tipBps: 2500 });
   const [pour] = await Promise.allSettled([
     service.pourTabLine(bartender, tab.id, drink()),
-    service.closeTab(manager, tab.id, { version: service.getTab(manager, tab.id).version, defaultTip: true })]);
+    service.closeTab(manager, tab.id, { version: service.getTab(manager, tab.id).version })]);
   assert.equal(pour.status, 'rejected');
   assert.equal(pour.reason.code, 'tab_not_open', pour.reason.message);
 });

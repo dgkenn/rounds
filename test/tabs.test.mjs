@@ -261,7 +261,9 @@ test('T3: racing workers adding drinks and closing never leave a drink outside t
     // An add landed first and moved the version: the close was refused, nothing was charged, and the tab is still open.
     assert.equal(closer.error, 'stale_version');
     assert.equal(final.state, 'open');
-    await service.closeTab(bartender, tab.id, { version: final.version });
+    // The drink landed after the guest's tip, so the guest picks again (game-the-system round), then the tab closes.
+    service.requestTabClose(guest, tab.id, { tipBps: 2000 });
+    await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   }
   for (const outcome of outcomes.slice(1)) assert.ok(outcome.ok || outcome.error === 'tab_not_open', JSON.stringify(outcome));
   const settled = service.getTab(bartender, tab.id);
@@ -277,7 +279,9 @@ test('T7: a tab with no drinks releases its hold and charges nothing', async (t)
   const tab = await service.openTab(guest, open());
   const line = service.addTabLine(bartender, tab.id, drink()).lines[0];
   service.removeTabLine(bartender, tab.id, { lineId: line.id });
-  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first: test 'walk-out' in tabs.test.mjs).
+  service.requestTabClose(guest, tab.id, { tipBps: 2500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   assert.equal(closed.state, 'released');
   assert.equal(closed.order, null);
   assert.equal(simPayment(service, holdOf(paths, tab.id)[0].provider_id).state, 'voided');
@@ -301,7 +305,9 @@ test('T8: an unknown hold stays visible and blocked, then settles with the same 
   // A lost capture response is retried with the same key, captured once.
   service.addTabLine(bartender, tab.id, drink());
   service.simulator.armFault('capture', 'lose_response');
-  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first: test 'walk-out' in tabs.test.mjs).
+  service.requestTabClose(guest, tab.id, { tipBps: 2500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   assert.equal(closed.order.paymentState, 'capture_outcome_unknown');
   assert.ok(!errors(service).some((finding) => finding.code === 'tab_capture_failed'));
   await service.tick({ force: true });
@@ -318,7 +324,8 @@ test('T9: a raise confirmed after the tab closed is released, never captured', a
   const pending = await service.raiseTabHold(guest, tab.id, { amount: 9000, idempotencyKey: randomUUID() });
   assert.equal(pending.raise.state, 'unknown');
   await assert.rejects(service.raiseTabHold(guest, tab.id, { amount: 9500, idempotencyKey: randomUUID() }), code('raise_pending'));
-  await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  service.requestTabClose(guest, tab.id, { tipBps: 2500 });
+  await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   await service.tick({ force: true });
   const [first, raise] = holdOf(paths, tab.id);
   assert.equal(raise.state, 'succeeded');
@@ -332,7 +339,9 @@ test('a declined tab capture is reported: drinks were served against a hold that
   const tab = await service.openTab(guest, open());
   service.addTabLine(bartender, tab.id, drink());
   await service.updateConfig(manager, { captureFailure: true });
-  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first: test 'walk-out' in tabs.test.mjs).
+  service.requestTabClose(guest, tab.id, { tipBps: 2500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   assert.equal(closed.order.paymentState, 'capture_failed');
   assert.deepEqual(errors(service).map((finding) => finding.code), ['tab_capture_failed']);
 });
@@ -402,7 +411,8 @@ test('fast-check: whatever drinks, removals and tips happen, the captured total 
           const live = current.lines.filter((line) => !line.removed).reduce((sum, line) => sum + line.unitPrice, 0);
           const fits = capped(live + price) <= current.hold.amount;
           try { service.addTabLine(bartender, tab.id, drink(step.add)); assert.ok(fits, 'an add past the cap was accepted'); } catch (error) {
-            assert.equal(error.code, 'tab_limit');
+            // Past the largest hold any tab can have ($500) the refusal says so (tab_at_max, break round 1); below it, tab_limit.
+            assert.equal(error.code, capped(live + price) > 50000 && current.hold.amount < capped(live + price) ? 'tab_at_max' : 'tab_limit');
             assert.ok(!fits, 'an add within the cap was refused');
           }
         } else {
@@ -519,4 +529,127 @@ test('a push service that never answers does not hold up the tab worker', async 
   await service.tick();
   assert.ok(now() - started < 6000, `tick took ${now() - started} ms`);
   assert.equal(service.getTab(guest, tab.id).closingNotice, true);
+});
+
+// Fix-all (2026-12-11): the 25% walk-out close needs the guest asked on their phone and 15 minutes to pick a tip.
+const backdateAsk = (paths, tabId, minutes) => {
+  const db = new DatabaseSync(paths.dbPath);
+  try { db.prepare('UPDATE tabs SET left_asked_at = left_asked_at - ? WHERE id = ?').run(minutes * 60_000, tabId); } finally { db.close(); }
+};
+
+test('walk-out: a bartender closes at 25% only after asking the guest and waiting 15 minutes', async (t) => {
+  const { service, paths } = setup(t);
+  const tab = await service.openTab(guest, open());
+  service.addTabLine(bartender, tab.id, drink());
+  const version = () => service.getTab(bartender, tab.id).version;
+  await assert.rejects(service.closeTab(bartender, tab.id, { version: version(), defaultTip: true }), code('ask_guest_first'));
+  assert.throws(() => service.askGuestToClose(guest, tab.id, {}), (error) => error.status === 403);
+  const asked = service.askGuestToClose(bartender, tab.id, {});
+  assert.equal(asked.asked, true);
+  assert.ok(asked.walkoutCloseAt - asked.leftAskedAt === 15 * 60_000);
+  // Asking again keeps the first time, so the wait can't be restarted or skipped.
+  assert.equal(service.askGuestToClose(manager, tab.id, {}).asked, false);
+  assert.equal(service.getTab(guest, tab.id).leftAskedAt, asked.leftAskedAt);
+  await assert.rejects(service.closeTab(bartender, tab.id, { version: version(), defaultTip: true }), code('walkout_wait'));
+  backdateAsk(paths, tab.id, 14);
+  await assert.rejects(service.closeTab(manager, tab.id, { version: version(), defaultTip: true }), code('walkout_wait'));
+  assert.equal(service.getTab(guest, tab.id).state, 'open');
+  backdateAsk(paths, tab.id, 1);
+  const closed = await service.closeTab(bartender, tab.id, { version: version(), defaultTip: true });
+  assert.equal(closed.state, 'closed');
+  assert.equal(closed.tipBps, 2500);
+  const order = service.getOrder(guest, closed.order.id);
+  assert.equal(order.money.tip, centsAtRate(1100, 2500));
+  assert.deepEqual(errors(service), []);
+});
+
+test('walk-out: a guest who picks a tip after being asked closes at their tip, with no wait', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  service.addTabLine(bartender, tab.id, drink());
+  service.askGuestToClose(bartender, tab.id, {});
+  service.requestTabClose(guest, tab.id, { tipBps: 1000 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  assert.equal(service.getOrder(guest, closed.order.id).money.tip, centsAtRate(1100, 1000));
+  // A closed tab can't be asked.
+  assert.throws(() => service.askGuestToClose(bartender, tab.id, {}), code('tab_not_open'));
+});
+
+test('walk-out: the guest is told on their phone when asked', async (t) => {
+  const sent = [];
+  const fetchImpl = async (url, init) => { sent.push({ url, init }); return { status: 201 }; };
+  const { service } = setup(t, { push: { fetchImpl, subject: 'https://rounds.example' } });
+  const tab = await service.openTab(guest, open());
+  const keys = createVapidKeys();
+  service.subscribePush(guest, { endpoint: 'https://fcm.googleapis.com/fcm/send/walkout', keys: { p256dh: keys.publicKey, auth: 'AAAAAAAAAAAAAAAAAAAAAA' } });
+  service.addTabLine(bartender, tab.id, drink());
+  service.askGuestToClose(bartender, tab.id, {});
+  await service.flushNotices();
+  for (let i = 0; i < 20 && !sent.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, 'https://fcm.googleapis.com/fcm/send/walkout');
+});
+
+// Game-the-system round (2026-12-11).
+// Drink lines are immutable, so the clock moves forward instead.
+const later = (t, minutes) => {
+  const realNow = Date.now;
+  Date.now = () => realNow() + minutes * 60_000;
+  t.after(() => { Date.now = realNow; });
+  return () => { Date.now = realNow; };
+};
+
+test('game round: a tip picked before the last drink is asked again, so 0% before drinking does not dodge the walk-out rule', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  service.requestTabClose(guest, tab.id, { tipBps: 0 });
+  const poured = service.addTabLine(bartender, tab.id, drink());
+  assert.equal(poured.tipChosen, false);
+  assert.equal(poured.closeRequested, false);
+  await assert.rejects(service.closeTab(bartender, tab.id, { version: poured.version, defaultTip: true }), code('ask_guest_first'));
+  // A drink slipped on after the guest asked to close: the guest picks again for the new total.
+  service.requestTabClose(guest, tab.id, { tipBps: 1500 });
+  const after = service.addTabLine(bartender, tab.id, drink());
+  assert.equal(after.tipChosen, false);
+  await assert.rejects(service.closeTab(bartender, tab.id, { version: after.version }), code('tip_required'));
+  service.requestTabClose(guest, tab.id, { tipBps: 1500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
+  assert.equal(service.getOrder(guest, closed.order.id).money.tip, centsAtRate(2200, 1500));
+});
+
+test('game round: a drink added after a walk-out ask restarts the ask, so the guest gets their 15 minutes for it', async (t) => {
+  const { service, paths } = setup(t);
+  const tab = await service.openTab(guest, open());
+  service.addTabLine(bartender, tab.id, drink());
+  service.askGuestToClose(bartender, tab.id, {});
+  backdateAsk(paths, tab.id, 20);
+  const again = service.addTabLine(bartender, tab.id, drink());
+  assert.equal(again.leftAskedAt, null);
+  await assert.rejects(service.closeTab(bartender, tab.id, { version: again.version, defaultTip: true }), code('ask_guest_first'));
+});
+
+test('game round: after 10 minutes only a manager takes a drink off a tab', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  const [line] = service.addTabLine(bartender, tab.id, drink()).lines;
+  const back = later(t, 11);
+  assert.throws(() => service.removeTabLine(bartender, tab.id, { lineId: line.id }), code('manager_required'));
+  assert.equal(service.getTab(guest, tab.id).drinks, 1);
+  assert.equal(service.removeTabLine(manager, tab.id, { lineId: line.id }).drinks, 0);
+  back();
+  // A fresh mistake is still the bartender's to fix.
+  const [fresh] = service.addTabLine(bartender, tab.id, drink()).lines.filter((entry) => !entry.removed);
+  assert.equal(service.removeTabLine(bartender, tab.id, { lineId: fresh.id }).drinks, 0);
+});
+
+test('game round: a tab’s tip goes to the bartender who poured most of it, not whoever closed it', async (t) => {
+  const { service } = setup(t);
+  const other = { venueId, id: 'bartender-b', role: 'bartender' };
+  const tab = await service.openTab(guest, open());
+  service.addTabLine(bartender, tab.id, drink());
+  service.addTabLine(bartender, tab.id, drink());
+  service.addTabLine(other, tab.id, drink());
+  service.requestTabClose(guest, tab.id, { tipBps: 2000 });
+  const closed = await service.closeTab(other, tab.id, { version: service.getTab(other, tab.id).version });
+  assert.equal(service.getOrder(manager, closed.order.id).ownerId, 'bartender-a');
 });

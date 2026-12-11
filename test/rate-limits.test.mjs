@@ -113,6 +113,22 @@ test('account-page password checks share the sign-in lockout', async (t) => {
   assert.equal((await call('/api/account/password', { cookie, body: { current: guestPassword, next: 'new password 1' } })).status, 429);
 });
 
+// Fix-all (2026-12-11): sign-in and the account pages count wrong passwords in one bucket per account, so a stolen
+// cookie adds no guesses beyond the ten the sign-in page allows from one address.
+test('wrong passwords at sign-in and on the account page share one count per account', async (t) => {
+  const { call, signUp, login } = await start(t, { publicHost });
+  const cookie = await signUp('shared@example.com', '198.51.100.7');
+  for (let attempt = 0; attempt < 6; attempt += 1) assert.equal((await login('Shared@Example.com ', 'wrong guess', '203.0.113.9')).status, 401);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    assert.equal((await call('/api/account/password', { cookie, from: '203.0.113.9', body: { current: 'wrong guess', next: 'new password 1' } })).status, 403);
+  }
+  // Ten in all from that address: both doors are shut there, even with the right password.
+  assert.equal((await login('shared@example.com', guestPassword, '203.0.113.9')).status, 429);
+  assert.equal((await call('/api/account/password', { cookie, from: '203.0.113.9', body: { current: guestPassword, next: 'new password 1' } })).status, 429);
+  // The owner, from their own address, still signs in.
+  assert.equal((await login('shared@example.com', guestPassword, '198.51.100.7')).status, 200);
+});
+
 // Finding 4: a successful sign-in clears the address count, so an attacker who owns one account can reset it at will and
 // spray guesses across every account from one address, held back only by the per-account limit.
 test('signing in to an account you own does not reset the lock on your address', async (t) => {
@@ -349,7 +365,7 @@ test('hosted: only the public host name is answered; loopback names get a health
 });
 
 // Finding 13: the hosted account cookie carries the __Host- prefix, so no other host (or plain http) can set or shadow it.
-test('hosted: the account cookie is __Host-rounds_account; an old rounds_account cookie still works once and is moved over', async (t) => {
+test('hosted: the account cookie is __Host-rounds_account; an old rounds_account cookie is never a sign-in, only cleared', async (t) => {
   const { call, cookieOf, signUp } = await start(t, { publicHost });
   const signedUp = await call('/api/signup', { body: { email: 'ada@example.com', password: guestPassword, name: 'Ada', adult: true } });
   const cookies = [].concat(signedUp.headers['set-cookie']);
@@ -362,13 +378,16 @@ test('hosted: the account cookie is __Host-rounds_account; an old rounds_account
   const value = cookieOf(signedUp).split('=')[1];
   assert.equal((await call('/api/account', { cookie: `__Host-rounds_account=${value}` })).body.data.email, 'ada@example.com');
 
-  // A browser signed in before the rename sends only rounds_account: still signed in, and moved to the new name.
+  // Rule change (fix-all, 2026-12-11): a cookie under the old name could be planted by someone else (session fixation), so
+  // the hosted site no longer signs anyone in with it. It is cleared and never moved to the new name.
   const legacy = await call('/api/account', { cookie: `rounds_account=${value}` });
-  assert.equal(legacy.status, 200);
-  assert.equal(legacy.body.data.email, 'ada@example.com');
+  assert.equal(legacy.status, 401);
   const moved = [].concat(legacy.headers['set-cookie'] ?? []);
-  assert.ok(moved.some((line) => line.startsWith(`__Host-rounds_account=${value}; Path=/; HttpOnly; SameSite=Strict; Secure`)), moved.join('\n'));
+  assert.ok(!moved.some((line) => line.startsWith('__Host-rounds_account=')), moved.join('\n'));
   assert.ok(moved.some((line) => /^rounds_account=; .*Max-Age=0/.test(line)), moved.join('\n'));
+  // A planted old cookie doesn't turn into a sign-in on a page that sets cookies either.
+  const planted = await call('/api/session', { cookie: `rounds_account=${value}`, body: { role: 'customer' } });
+  assert.equal(planted.status, 401);
   // The prefixed cookie wins over an old one (which another site on a shared parent domain could have planted).
   const bo = (await signUp('bo@example.com')).split('=')[1];
   assert.equal((await call('/api/account', { cookie: `rounds_account=${bo}; __Host-rounds_account=${value}` })).body.data.email, 'ada@example.com');

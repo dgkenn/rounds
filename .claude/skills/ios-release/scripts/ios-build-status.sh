@@ -12,8 +12,8 @@ deadline=$(( $(date +%s) + WAIT ))
 while :; do
   runs="$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
     --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.id)\t\(.name)\t\(.status)\t\(.conclusion // "-")\t\(.html_url)"')"
-  # The workflow's only job is "build"; other workflows may add their own check runs.
-  ios="$(printf '%s\n' "$runs" | awk -F'\t' '$2 == "build"' || true)"
+  # The workflow's jobs are "build" (every run) and "testflight" (main only); other workflows may add their own check runs.
+  ios="$(printf '%s\n' "$runs" | awk -F'\t' '$2 == "build" || $2 == "testflight"' || true)"
   if [ -z "$ios" ]; then
     if [ "$(date +%s)" -ge "$deadline" ]; then echo "no iPhone build for ${SHA:0:7} (did the push touch ios-app/ or the workflow?)"; exit 3; fi
   elif ! printf '%s\n' "$ios" | awk -F'\t' '$3 != "completed"' | grep -q . || [ "$(date +%s)" -ge "$deadline" ]; then

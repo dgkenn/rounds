@@ -41,7 +41,7 @@ const ROUTES = [
   // (test/app-notifications.test.mjs: venue and person scoping, rebinding, mutation-checked).
   ['POST', '/api/push/app'], ['POST', '/api/push/app/remove'],
   ['GET', '/api/tabs'], ['POST', '/api/tabs'], ['GET', '/api/tabs/:id'], ['GET', '/api/tabs/:id/qr'],
-  ...['drinks', 'remove', 'tip', 'raise', 'close', 'card'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
+  ...['drinks', 'remove', 'tip', 'raise', 'close', 'ask', 'card'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
   // A bar's own Square account: managers of that venue only; the callback is spent by its single-use state (test/square-connect.test.mjs).
   ['GET', '/api/square/connection'], ['POST', '/api/square/connect'], ['POST', '/api/square/location'], ['POST', '/api/square/disconnect'],
   ['GET', '/api/square/oauth/callback'],
@@ -57,6 +57,9 @@ test('every API route in src/server.mjs is listed here', async () => {
   const actionsOf = (name) => [...new RegExp(`${name} = Object\\.freeze\\(\\{([^}]+)\\}`).exec(source)[1].matchAll(/(\w+):/g)].map((m) => m[1]);
   for (const action of actionsOf('orderActions')) assert.ok(listed.has(`/api/orders/:id/${action}`), `order action ${action}`);
   for (const action of actionsOf('tabActions')) assert.ok(listed.has(`/api/tabs/:id/${action}`), `tab action ${action}`);
+  // And the URL pattern that dispatches them accepts every one (an action missing there answers 404 even to its own venue).
+  const tabRoute = new RegExp(/const tabRoute = \/(.+)\/\.exec\(path\)/.exec(source)[1]);
+  for (const action of actionsOf('tabActions')) assert.ok(tabRoute.test(`/api/tabs/abc/${action}`), `tab route accepts ${action}`);
   for (const action of actionsOf('closeoutActions')) assert.ok(listed.has(`/api/closeouts/:id/${action}`), `close-out action ${action}`);
   for (const action of ['entered', 'verify', 'waive']) assert.ok(listed.has(`/api/closeouts/:id/${action}`));
   // Account actions are dispatched by name inside one route.
@@ -139,6 +142,7 @@ function recordRoutes(f) {
     ['POST', `/api/tabs/${tab.id}/tip`, { tipBps: 0 }],
     ['POST', `/api/tabs/${tab.id}/raise`, { amount: 20000, idempotencyKey: randomUUID() }],
     ['POST', `/api/tabs/${tab.id}/close`, { version: tab.version, defaultTip: true }],
+    ['POST', `/api/tabs/${tab.id}/ask`, {}],
     ['POST', `/api/closeouts/${closeout.id}/entered`, { revision: closeout.revision }],
     ['POST', `/api/closeouts/${closeout.id}/verify`, {}],
     ['POST', `/api/closeouts/${closeout.id}/waive`, { revision: closeout.revision, reason: 'Toast was down all night long' }],

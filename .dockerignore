@@ -5,3 +5,8 @@ test-results
 .env.*
 !.env.example
 demo/dist
+# Local agent worktrees and local databases never go into an image.
+.claude
+data
+*.sqlite
+*.sqlite-*

@@ -135,6 +135,17 @@ export class Identity {
     return matches && row?.password_hash ? row.id : null;
   }
 
+  // What wrong-password lockouts count against: the account a sign-in name belongs to, so guesses at sign-in and at the
+  // account pages (change password, delete account) share one count. A name with no account is counted by itself, the same
+  // way, so the lockout says nothing about which names have accounts.
+  lockKey(identifier) {
+    const name = typeof identifier === 'string' ? identifier.trim().toLowerCase() : '';
+    if (this.#owner && name === this.#owner.username.toLowerCase()) return `account:${ownerId}`;
+    const email = normalEmail(name);
+    const row = email ? this.#db.prepare('SELECT id FROM users WHERE email = ?').get(email) : null;
+    return row ? `account:${row.id}` : `name:${name}`;
+  }
+
   // ---- Google and Apple --------------------------------------------------------------------------------------------
 
   // claims: { provider: 'google'|'apple', sub, email, emailVerified, name } from a validated ID token.
@@ -279,6 +290,12 @@ export class Identity {
 
   #staffRow(venueId, userId) {
     return this.#db.prepare('SELECT role, name FROM staff WHERE venue_id = ? AND user_id = ?').get(venueId, userId);
+  }
+
+  // A guest buys drinks only once they have said they are 21 or older (Google and Apple sign-ups confirm it on first order).
+  isAdult(userId) {
+    if (userId === ownerId) return true;
+    return Boolean(this.#db.prepare('SELECT adult_confirmed_at FROM users WHERE id = ?').get(userId)?.adult_confirmed_at);
   }
 
   canAct(userId, role, venueId) {

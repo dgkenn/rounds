@@ -2838,12 +2838,13 @@ function customerTab() {
   const notify = 'Notification' in window && 'serviceWorker' in navigator && Notification.permission !== 'granted' && state.pushKey
     ? option('Remind me at last call', 'tab-notify', '', { className: 'btn btn-small btn-quiet' }) : '';
   const tips = tabTips.map(bps => option(bps ? `${bps / 100}%` : 'No tip', 'tab-tip', `${tab.id}/${bps}`, { className: `category${tab.tipBps === bps ? ' selected' : ''}`, disabled: prohibited(), pressed: tab.tipBps === bps })).join('');
+  const leaving = tab.leftAskedAt != null && !tab.tipChosen ? `<p class="inline-warning">Your bartender is closing your tab. Pick a tip below by ${escape(clock(tab.walkoutCloseAt))}, or it closes with a ${tabCapBps() / 100}% tip.</p>` : '';
   const closing = tab.closingNotice ? `<p class="inline-warning">Last call. Close your tab with your bartender. Open tabs close by themselves at ${escape(clock(tab.autoCloseAt))} with ${tab.tipChosen ? `your ${tab.tipBps / 100}%` : `a ${tabCapBps() / 100}%`} tip.</p>` : '';
   return `<div class="tracking-layout">
     <section class="pickup-hero c-${colorClass(tab)}${qr ? ' has-qr' : ''}" aria-labelledby="tab-title"><h2 id="tab-title" class="sr-only">Your tab</h2><p class="pickup-label">Your tab is open</p>${qr}<div role="img" aria-label="${escape(`${tab.color} ${tab.number}, ${tab.word}`)}"><p class="pickup-name">${escape(say(tab.color))} ${escape(tab.number)}</p><p class="pickup-word">${escape(say(tab.word))}</p></div><p class="pickup-fallback">Order out loud. The bartender finds your tab by this QR, or say <strong>${escape(spoken)}</strong>.</p>${closing}</section>
     <aside class="panel receipt">${panelHeading('Your tab', chip(count(tab.drinks, 'drink')))}<div class="panel-body stack">${tabReceipt(tab)}${roomNotice(tab)}${savedCardNote(tab)}
       ${notify ? `<div class="button-row">${notify}</div>` : ''}
-      <section class="tab-close"><h3>Done for the night?</h3><p class="fine-print">Pick a tip, then close out with your bartender. Picking a tip doesn’t charge you; your bartender closes the tab.</p><div class="tip-grid">${tips}</div>
+      <section class="tab-close"><h3>Done for the night?</h3>${leaving}<p class="fine-print">Pick a tip, then close out with your bartender. Picking a tip doesn’t charge you; your bartender closes the tab.</p><div class="tip-grid">${tips}</div>
       ${tab.tipChosen ? `<p class="inline-success">Ready to close with a ${tab.tipBps / 100}% tip: ${money(tab.money.total)}. Let your bartender know.</p>` : ''}</section>
       <p class="fine-print">${squareOn() ? `Held on your card${liveOn() ? '' : ' (Square sandbox)'}, charged when the tab closes.` : 'Simulated hold. No money moves.'}</p></div></aside></div>`;
 }
@@ -2969,12 +2970,17 @@ function tabDetail(tab) {
   const lines = tabLines(tab);
   const close = !open ? `<p class="inline-success">Tab ${tab.state === 'released' ? 'closed with nothing to charge' : `closed: ${money(tab.order?.total ?? 0)}, ${human(paymentLabels[tab.order?.paymentState] ?? tab.order?.paymentState ?? '')}`}.</p>`
     : tab.tipChosen ? option(`Close tab · ${money(tab.money.total)}`, 'tab-close', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })
-      : `<p class="fine-print">Waiting for the guest to pick a tip on their phone.</p>${option(`Guest left: close at ${tabCapBps() / 100}%`, 'tab-close-default', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}`;
+      // Nothing on the tab: closing releases the hold, nothing to tip on.
+      : !tabLines(tab).length ? option('Close tab', 'tab-close-default', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })
+      // A guest who left is asked on their phone first; the 25% close unlocks 15 minutes later (the server checks the time).
+      : tab.leftAskedAt == null ? `<p class="fine-print">Waiting for the guest to pick a tip on their phone.</p>${option('Guest left? Ask them to close', 'tab-ask', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}`
+      : Date.now() < tab.walkoutCloseAt ? `<p class="fine-print">We asked the guest to pick a tip. If they don’t by ${escape(clock(tab.walkoutCloseAt))}, you can close at ${tabCapBps() / 100}%.</p>`
+      : `<p class="fine-print">The guest didn’t pick a tip.</p>${option(`Guest left: close at ${tabCapBps() / 100}%`, 'tab-close-default', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}`;
   return `<div class="tab-detail stack">${option('<span aria-hidden="true">‹</span> All tabs', 'tab-back', '', { className: 'btn btn-quiet back-button' })}
     <div class="dialog-order">${identity(tab)}${guestCard(tab)}</div>${tab.closingNotice && open ? '<p class="inline-warning">Last call sent. This tab closes by itself soon.</p>' : ''}
     ${open ? `${tabMeter(tab)}${tab.autoRoom ? '<p class="fine-print">The guest saved their card: the tab adds room by itself.</p>' : ''}${tab.roomRequested ? `<p class="inline-warning">${tab.raise?.state === 'failed' ? 'The guest’s card didn’t approve more room. Ask for another card, or close the tab.' : 'The next drink didn’t fit. The guest has been asked to approve more room on their phone.'}</p>` : ''}<label class="check-field"><input type="checkbox" id="tab-id-check" data-tab="${escape(tab.id)}"${checked ? ' checked' : ''}><span>I checked this guest’s ID and can serve them.</span></label>
     <div class="search-field">${icon('search')}<input id="tab-drink-search" type="search" value="${escape(state.tabDrinkSearch)}" aria-label="Find a drink to add" placeholder="Add a drink" autocomplete="off"></div><div id="tab-drinks">${tabDrinkRows(tab)}</div>` : ''}
-    <section><h3>On the tab</h3>${lines.length ? lines.map(line => `<div class="prep-row"><div><strong>${escape(line.name)}</strong><p>${money(line.unitPrice)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</p></div>${open ? option('Remove', 'tab-remove', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Remove ${line.name}` }) : ''}</div>`).join('') : '<p class="muted">Nothing yet.</p>'}
+    <section><h3>On the tab</h3>${lines.length ? lines.map(line => `<div class="prep-row"><div><strong>${escape(line.name)}</strong><p>${money(line.unitPrice)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</p></div>${!open ? '' : state.role === 'manager' || Date.now() - line.addedAt <= 10 * 60_000 ? option('Remove', 'tab-remove', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Remove ${line.name}` }) : '<span class="fine-print">A manager can remove it</span>'}</div>`).join('') : '<p class="muted">Nothing yet.</p>'}
     ${lines.length ? priceLines(tab.money, open) : ''}</section>${close}</div>`;
 }
 
@@ -3130,6 +3136,7 @@ const actionHandlers = {
   'tab-remove': value => { const [id, lineId] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/remove`, { lineId }, 'Drink removed.'); },
   'tab-close': id => closeTabDialog(id, false),
   'tab-close-default': id => closeTabDialog(id, true),
+  'tab-ask': id => tabCall(`/${encodeURIComponent(id)}/ask`, {}, result => `Asked the guest to pick a tip. If they don’t by ${clock(result.walkoutCloseAt)}, you can close at ${tabCapBps() / 100}%.`),
   claim: id => orderDialog(findOrder(id), 'claim'),
   serve: id => orderDialog(findOrder(id), 'serve'),
   transfer: id => orderDialog(findOrder(id), 'transfer'),

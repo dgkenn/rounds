@@ -70,6 +70,10 @@ const maxSubtotal = 500_000;
 // unattended tab auto-closes with it (or with the tip the guest picked).
 const tabTipBps = 2500;
 const maxTabHold = 50_000;
+// A bartender can close a tab at the 25% tip without the guest only this long after asking the guest on their phone.
+const walkoutWait = 15 * 60_000;
+// A bartender can take a drink back off a tab only this soon after adding it; later, a manager.
+const lineFixWindow = 10 * 60_000;
 const maxTabLines = 80;
 // A tab hold outlives its auto-close by this much, so a late close or a worker restart still captures a live hold.
 const tabHoldBuffer = 6 * 3600 * 1000;
@@ -1076,6 +1080,7 @@ export class RoundsService {
       drinks: live.length, money, tipBps: tab.tip_bps, tipChosen: tab.tip_bps !== null, autoTipBps: tabTipBps,
       closeRequested: tab.close_requested_at !== null, roomRequested: tab.room_requested_at !== null, headroom: tab.state === 'open' ? Math.max(0, tab.hold_amount - atCap.total) : 0,
       noticeAt: tab.notice_at, autoCloseAt: tab.auto_close_at, closingNotice: tab.notified_at !== null,
+      leftAskedAt: tab.left_asked_at, walkoutCloseAt: tab.left_asked_at === null ? null : tab.left_asked_at + walkoutWait,
       ...(actor.role === 'customer' && tab.state === 'open' && { claimToken: tab.claim_token }),
       order: order && { id: order.id, paymentState: order.payment_state, total: JSON.parse(order.money).total },
       openedAt: tab.created_at, closedAt: tab.closed_at, closeReason: tab.close_reason,
@@ -1400,7 +1405,15 @@ export class RoundsService {
       this.#db.prepare(`INSERT INTO tab_lines(id, tab_id, position, client_key, item_id, name, unit_price, prep_seconds, modifier,
         external_item_id, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), tab.id, lines.length,
         idempotencyKey, item.id, item.name, item.price, item.prepSeconds, modifier, item.externalId ?? null, actor.id, Date.now());
-      this.#advanceTab(tab, {}, 'tab.drink_added', actor.id, { itemId: item.id, unitPrice: item.price, eligibilityConfirmed: true });
+      // A tip covers the drinks on the tab when the guest picked it. A drink added after that clears the pick (and any walk-out
+      // ask), so the guest picks again for the new total: neither a 0% picked before drinking nor a drink slipped in after the
+      // guest asked to close can stand (game-the-system round).
+      const repick = tab.tip_bps !== null || tab.left_asked_at !== null;
+      this.#advanceTab(tab, repick ? { tip_bps: null, close_requested_at: null, left_asked_at: null } : {}, 'tab.drink_added', actor.id,
+        { itemId: item.id, unitPrice: item.price, eligibilityConfirmed: true, ...(repick && { tipCleared: true }) });
+      if (tab.tip_bps !== null) this.#queueNotice(tab.venue_id, { role: 'customer', personId: tab.customer_id }, { kind: 'tab',
+        title: 'A drink was added to your tab', body: `${item.name} went on after you picked your tip. Pick your tip again to close.`,
+        url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab`, collapseId: `repick-${tab.id}` });
     });
     return this.getTab(actor, id);
   }
@@ -1415,6 +1428,10 @@ export class RoundsService {
       requireCondition(line, 404, 'line_not_found', 'That drink is not on this tab.');
       if (line.removed_at !== null) return;
       requireCondition(tab.state === 'open', 409, 'tab_not_open', 'This tab is closed. Ask a manager for a refund instead.');
+      // A bartender fixes a mistake within 10 minutes; after that a drink was likely poured, and only a manager takes it off
+      // (game-the-system round: removing served drinks closed a tab with nothing charged).
+      requireCondition(actor.role === 'manager' || Date.now() - line.added_at <= lineFixWindow, 403, 'manager_required',
+        'Only a manager can take off a drink added more than 10 minutes ago.');
       this.#db.prepare('UPDATE tab_lines SET removed_at = ?, removed_by = ? WHERE id = ?').run(Date.now(), actor.id, line.id);
       this.#advanceTab(tab, {}, 'tab.drink_removed', actor.id, { lineId: line.id, unitPrice: line.unit_price });
     });
@@ -1437,6 +1454,25 @@ export class RoundsService {
     return this.getTab(actor, id);
   }
 
+  // The guest seems to have left without picking a tip. Their phone is asked to pick one; if they don't within 15 minutes,
+  // the bartender may close at the 25% tip. Never charges, and asking twice keeps the first time.
+  askGuestToClose(actor, id, request) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    expectInput(request);
+    const asked = transaction(this.#db, () => {
+      const tab = this.#scopedTab(actor, id);
+      requireCondition(tab.state === 'open', 409, 'tab_not_open', 'This tab is not open.');
+      if (tab.left_asked_at !== null || tab.tip_bps !== null) return null;
+      this.#advanceTab(tab, { left_asked_at: Date.now() }, 'tab.close_asked', actor.id);
+      const notice = { kind: 'tab', title: 'Your bartender is closing your tab',
+        body: `Pick your tip in Rounds within 15 minutes, or it closes with a ${tabTipBps / 100}% tip.`,
+        url: `/?venue=${encodeURIComponent(tab.venue_id)}#tab`, collapseId: `left-${tab.id}` };
+      this.#queueNotice(tab.venue_id, { role: 'customer', personId: tab.customer_id }, notice);
+      return true;
+    });
+    return { ...this.getTab(actor, id), asked: Boolean(asked) };
+  }
+
   async closeTab(actor, id, request) {
     requireActor(actor, this.#staff, 'bartender', 'manager');
     expectInput(request);
@@ -1449,6 +1485,15 @@ export class RoundsService {
       const tipBps = tab.tip_bps ?? (request.defaultTip === true ? tabTipBps : null);
       requireCondition(tipBps !== null, 409, 'tip_required',
         `Ask the guest to pick a tip on their phone. If they left, close it at the ${tabTipBps / 100}% auto-close tip.`);
+      // The 25% close is for a guest who left: they were asked on their phone and had 15 minutes to pick. A tab with no
+      // drinks charges nothing, so it closes straight away.
+      if (tab.tip_bps === null && this.#tabLines(tab.id).some((line) => line.removed_at === null)) {
+        requireCondition(tab.left_asked_at !== null, 409, 'ask_guest_first',
+          `Ask the guest to close first. If they don't pick a tip within 15 minutes, you can close at ${tabTipBps / 100}%.`);
+        const wait = tab.left_asked_at + walkoutWait - Date.now();
+        requireCondition(wait <= 0, 409, 'walkout_wait',
+          `The guest has ${Math.ceil(wait / 60_000)} more minute${Math.ceil(wait / 60_000) === 1 ? '' : 's'} to pick a tip. Nothing was charged.`);
+      }
       return this.#closeTabNow(tab, tipBps, actor.id, actor.role);
     });
     if (work) await this.#runTabWork(work);
@@ -1481,13 +1526,18 @@ export class RoundsService {
     const hold = this.#db.prepare('SELECT * FROM tab_operations WHERE key = ?').get(tab.hold_key);
     const held = JSON.parse(hold.params);
     const orderId = held.orderId;
+    // The tab's tip goes to the bartender who poured the most of it (by price; the first to pour wins a tie), not to whoever
+    // happens to close it (game-the-system round: closing other bartenders' tabs swept up their tips).
+    const poured = new Map();
+    for (const line of lines) if (this.#staff.isBartender(tab.venue_id, line.added_by)) poured.set(line.added_by, (poured.get(line.added_by) ?? 0) + line.unit_price);
+    const pourer = [...poured].reduce((best, entry) => (best === null || entry[1] > best[1] ? entry : best), null)?.[0] ?? null;
     this.#db.prepare(`INSERT INTO orders(id, venue_id, customer_id, customer_name, customer_first_name, customer_last_name, checkout_key,
       checkout_request, money, currency, owner_id, payment_state, provider_id, fulfillment, word, claim_token, created_at, updated_at,
       expires_at, closed_at, business_date, pos_route, tab_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', ?, 'capture_requested', ?, 'served', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(orderId, tab.venue_id, tab.customer_id, tab.customer_name, tab.customer_first_name, tab.customer_last_name, `tab:${tab.id}`,
         JSON.stringify({ tabId: tab.id, tipBps, closeReason: reason, customerName: tab.customer_name }), JSON.stringify(money),
-        reason === 'bartender' ? actorId : null, hold.provider_id, tab.word, randomBytes(24).toString('base64url'), now, now, held.expiresAt, now,
+        pourer ?? (reason === 'bartender' ? actorId : null), hold.provider_id, tab.word, randomBytes(24).toString('base64url'), now, now, held.expiresAt, now,
         tab.business_date, config.posRoute, tab.id);
     const insertLine = this.#db.prepare(`INSERT INTO order_lines(id, order_id, position, item_id, name, unit_price, prep_seconds, modifier,
       external_item_id, prepared) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`);

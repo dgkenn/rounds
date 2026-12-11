@@ -462,6 +462,8 @@ export function openRoundsDb(path) {
   `);
   // A drink was refused for want of room: the guest has been asked to approve a bigger hold. Cleared when one is confirmed.
   addColumn('tabs', 'room_requested_at', 'INTEGER');
+  // The bartender asked a guest who seems to have left to pick a tip. The 25% walk-out close unlocks 15 minutes later.
+  addColumn('tabs', 'left_asked_at', 'INTEGER');
   // Monitoring (src/alerts.mjs). A manager's phone can subscribe to alerts; guests' subscriptions stay 'customer'.
   addColumn('push_subscriptions', 'role', "TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','manager'))");
   // One row per alert condition, so a restart neither re-sends open alerts nor forgets to say when they clear.

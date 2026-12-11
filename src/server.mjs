@@ -45,7 +45,7 @@ const files = new Map([
   ['/fonts/pacifico-latin-400-normal.woff2', ['fonts/pacifico-latin-400-normal.woff2', 'font/woff2']],
 ]);
 // URL action → service method. Only these names reach the order service.
-const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', card: 'forgetTabCard' });
+const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard' });
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
 // URL action → close-out service method.
@@ -63,6 +63,13 @@ function apnsClient(env = process.env) {
   if (!settings) return null;
   if (settings.problems) { console.error(`App notifications are off: ${settings.problems.join('; ')}.`); return null; }
   return new ApnsClient(settings);
+}
+
+// Replicated storage counts only when deploy/start.sh restored the databases and started the server under Litestream: it
+// sets ROUNDS_REPLICATING=1 for that process alone. A bucket name by itself (say, the start command overridden to run node
+// directly) is not replication (game-the-system round).
+export function replicatedStorage(env = process.env) {
+  return Boolean(env.LITESTREAM_BUCKET) && env.ROUNDS_REPLICATING === '1';
 }
 
 export function toastSettings(env = process.env) {
@@ -137,7 +144,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   // safety net in place: the owner sign-in on a public https host, replicated storage, and signed Square webhooks.
   const live = square?.environment === 'production';
   if (live && (!publicHost || !owner)) throw new Error('Live payments need the public host and the owner sign-in.');
-  if (live && !durableStorage) throw new Error('Live payments need replicated storage (LITESTREAM_BUCKET and its settings).');
+  if (live && !durableStorage) throw new Error('Live payments need replicated storage: LITESTREAM_BUCKET and its settings, started by deploy/start.sh.');
   if (live && !square.webhookSignatureKey) throw new Error('Live payments need SQUARE_WEBHOOK_SIGNATURE_KEY.');
   if (live && !square.platform) throw new Error('Live payments go to each bar’s own connected Square account (SQUARE_APPLICATION_SECRET).');
   if (owner && (typeof owner.username !== 'string' || !/^[A-Za-z0-9._-]{3,64}$/.test(owner.username) || !/^scrypt\$/.test(owner.passwordHash ?? ''))) {
@@ -411,7 +418,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const query = new URL(req.url, 'http://local').searchParams;
           const back = (result) => { res.writeHead(303, { Location: `/#square=${result}`, 'Cache-Control': 'no-store', 'Set-Cookie': squareCookie('') }); res.end(); };
           if (query.get('error')) return back(query.get('error') === 'access_denied' ? 'denied' : 'failed');
-          const cookieUser = identity ? identity.sessionUser(readCookie(req.headers.cookie, accountName) ?? readCookie(req.headers.cookie, 'rounds_account')) : null;
+          const cookieUser = identity ? identity.sessionUser(readCookie(req.headers.cookie, accountName)) : null;
           try {
             await connections.complete({ state: query.get('state'), code: query.get('code'), userId: cookieUser, browserKey: readCookie(req.headers.cookie, squareName),
               outstanding: (venueId) => service.moneyInFlight(venueId) });
@@ -421,14 +428,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             throw error;
           }
         }
-        const legacyToken = publicHost && !readCookie(req.headers.cookie, accountName) ? readCookie(req.headers.cookie, 'rounds_account') : null;
-        const accountToken = legacyToken ?? readCookie(req.headers.cookie, accountName);
+        const accountToken = readCookie(req.headers.cookie, accountName);
         const signedIn = identity ? identity.sessionUser(accountToken) : null;
-        // A browser signed in before the __Host- rename: move its sign-in to the new name for the time it has left.
-        if (legacyToken) {
-          const left = signedIn ? identity.sessionLasts(legacyToken) : null;
-          res.setHeader('Set-Cookie', left ? accountCookie(legacyToken, left.remember, left.seconds) : [clearLegacyCookie]);
-        }
+        // The hosted site reads only __Host-rounds_account. A cookie under the old name is never a sign-in there: anyone who
+        // could plant a plain cookie (another site on a shared parent domain, plain http) could sign a guest in to their own
+        // account with it (game-the-system round). It is cleared; a browser signed in before the rename signs in again.
+        if (publicHost && readCookie(req.headers.cookie, 'rounds_account') !== null) res.setHeader('Set-Cookie', [clearLegacyCookie]);
         const mailLimit = (email) => {
           if (mailFromAddress.locked(address) || mailToEmail.locked(email)) { res.setHeader('Retry-After', '3600'); throw fail(429, 'EMAIL_LIMIT', 'Too many email requests. Wait an hour, then try again.'); }
           mailFromAddress.fail(address); mailToEmail.fail(email);
@@ -452,13 +457,15 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (!identity) throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
           const body = await bodyOf(req);
           const name = typeof body.username === 'string' ? body.username.trim().toLowerCase().slice(0, 254) : '';
-          if (addressFailures.locked(address) || accountLocked(name, address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+          // One count per account, shared with the password checks on the account pages below.
+          const lockKey = identity.lockKey(name);
+          if (addressFailures.locked(address) || accountLocked(lockKey, address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
           // Count the attempt before the slow hash check, so a burst of parallel guesses cannot all slip in under the limit.
-          addressFailures.fail(address); accountFailed(name, address);
+          addressFailures.fail(address); accountFailed(lockKey, address);
           const userId = await identity.signIn(name, body.password);
           if (!userId) throw fail(401, 'SIGN_IN_FAILED', 'That email or username and password do not match.');
           // Only the account's own count: a sign-in to an account you own must not reset your address (security finding 4).
-          addressFailures.forgive(address); accountFailures.clear(`${name}\n${address}`); accountWide.clear(name);
+          addressFailures.forgive(address); accountFailures.clear(`${lockKey}\n${address}`); accountWide.clear(lockKey);
           return signedInAs(userId, body.remember === true);
         }
         if (req.method === 'POST' && path === '/api/signup') {
@@ -497,7 +504,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const body = await bodyOf(req);
           const done = await identity.resetPassword(body.token, body.password);
           // Every device was signed out, this browser too if it was signed in to that account.
-          accountFailures.clear(done.email);
+          // A reset proves the email, so the wrong-password count on that account starts over.
+          accountFailures.clear(`account:${done.userId}\n${address}`); accountWide.clear(`account:${done.userId}`);
           if (signedIn === done.userId) res.setHeader('Set-Cookie', accountCookie('', null));
           return json(200, { data: { reset: true, email: done.email } });
         }
@@ -544,9 +552,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const action = path.slice('/api/account/'.length);
           const profile = () => ({ ...identity.profile(signedIn), required: true });
           const checked = async (work) => {
-            if (addressFailures.locked(address) || accountLocked(signedIn, address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+            if (addressFailures.locked(address) || accountLocked(`account:${signedIn}`, address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
             try { return await work(); } catch (error) {
-              if (error.code === 'WRONG_PASSWORD') { addressFailures.fail(address); accountFailed(signedIn, address); }
+              if (error.code === 'WRONG_PASSWORD') { addressFailures.fail(address); accountFailed(`account:${signedIn}`, address); }
               throw error;
             }
           };
@@ -681,7 +689,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         const history = /^\/api\/order-history(?:\/(\d{1,15}))?$/.exec(path);
         if (req.method === 'GET' && history) return json(200, { data: svc.orderHistory(actor, { before: history[1] ? Number(history[1]) : null }) });
         if (req.method === 'GET' && path === '/api/dashboard') return json(200, { data: svc.dashboard(actor) });
-        if (req.method === 'POST' && path === '/api/orders') return json(201, { data: await svc.checkout(actor, await bodyOf(req)) });
+        // The age check is the server's, not only the page's (game-the-system round): no order or tab before it.
+        const adultOnly = () => {
+          if (identity && !demoWorking && actor.role === 'customer' && !identity.isAdult(signedIn)) throw fail(403, 'AGE_REQUIRED', 'Confirm that you are 21 or older to order.');
+        };
+        if (req.method === 'POST' && path === '/api/orders') { adultOnly(); return json(201, { data: await svc.checkout(actor, await bodyOf(req)) }); }
         if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: svc.setItemAvailability(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/config') return json(200, { data: svc.updateConfig(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/provider/check') { await bodyOf(req); return json(200, { data: await svc.checkProviderNow(actor) }); }
@@ -746,8 +758,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/push/app/remove') return json(200, { data: svc.unregisterAppDevice(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/push/subscribe') return json(200, { data: svc.subscribePush(actor, await bodyOf(req)) });
         if (req.method === 'GET' && path === '/api/tabs') return json(200, { data: svc.listTabs(actor) });
-        if (req.method === 'POST' && path === '/api/tabs') return json(201, { data: await svc.openTab(actor, await bodyOf(req)) });
-        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|card|qr))?$/.exec(path);
+        if (req.method === 'POST' && path === '/api/tabs') { adultOnly(); return json(201, { data: await svc.openTab(actor, await bodyOf(req)) }); }
+        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|ask|card|qr))?$/.exec(path);
         if (tabRoute) {
           const [, id, action] = tabRoute;
           if (req.method === 'GET' && !action) return json(200, { data: svc.getTab(actor, id) });
@@ -908,7 +920,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // ROUNDS_DEMO=on adds the "Try the demo" button: every view, no account, in a separate simulated world.
     demo: process.env.ROUNDS_DEMO === 'on',
     // Replicated storage (Litestream to R2, deploy/start.sh). Required before live payments can start.
-    durableStorage: Boolean(process.env.LITESTREAM_BUCKET),
+    durableStorage: replicatedStorage(),
     // Apple Pay: the domain verification file Square gives you for this domain (see README).
     applePayDomainAssociation: process.env.APPLE_PAY_DOMAIN_ASSOCIATION || null,
     // The iPhone app: APNS_KEY_ID + APNS_PRIVATE_KEY (+ APPLE_TEAM_ID) for its notifications; APPLE_TEAM_ID for its app links.

@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createApplication } from '../../src/server.mjs';
 
 // Bar tabs end to end: the guest opens a tab, the bartender rings drinks on face to face, the guest tips, the bartender closes.
@@ -79,7 +80,7 @@ test('a guest opens a tab, the bartender rings drinks on and closes it at the gu
   expect(errors).toEqual([]);
 });
 
-test('a guest who walks out is closed at 25%, and a manager sets the tab hold', async ({ browser }) => {
+test('a guest who walks out is asked first, then closed at 25% after 15 minutes; a manager sets the tab hold', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   await page.goto(address);
@@ -106,6 +107,21 @@ test('a guest who walks out is closed at 25%, and a manager sets the tab hold', 
   await bar.getByLabel('Find a drink to add').fill('vodka soda');
   await bar.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
   await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toBeVisible();
+  // The 25% close is not offered until the guest has been asked and had 15 minutes to pick a tip.
+  await expect(bar.getByRole('button', { name: 'Guest left: close at 25%' })).toHaveCount(0);
+  await bar.getByRole('button', { name: 'Guest left? Ask them to close' }).click();
+  await expect(bar.getByText(/^Asked the guest to pick a tip\. If they don’t by .+, you can close at 25%\.$/)).toBeVisible();
+  await expect(bar.getByText(/We asked the guest to pick a tip\. If they don’t by/)).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Guest left: close at 25%' })).toHaveCount(0);
+  await guest.reload();
+  await guest.getByRole('button', { name: 'Tab open' }).click();
+  await expect(guest.getByText(/^Your bartender is closing your tab\. Pick a tip below by .+, or it closes with a 25% tip\.$/)).toBeVisible();
+  // Fifteen minutes pass without a tip.
+  const db = new DatabaseSync(join(directory, 'rounds.sqlite'));
+  try { db.prepare('UPDATE tabs SET left_asked_at = left_asked_at - 900000').run(); } finally { db.close(); }
+  await bar.reload();
+  await bar.getByRole('button', { name: /^Tabs/ }).click();
+  await bar.getByRole('button', { name: /^Open tab/ }).click();
   await bar.getByRole('button', { name: 'Guest left: close at 25%' }).click();
   await expect(bar.getByText(/with the 25% auto-close tip because the guest left/)).toBeVisible();
   await bar.getByRole('button', { name: /^Close & charge/ }).click();

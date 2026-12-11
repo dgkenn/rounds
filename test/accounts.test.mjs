@@ -515,3 +515,26 @@ test('break round 2: junk staff ids, a used invite after removal, lookalike emai
   assert.equal(signed.status, 200);
   assert.equal(signed.body.data.name, 'Kim Lee');
 });
+
+// Game-the-system round (2026-12-11): the age check was only in the page. A Google or Apple account that has not said it is
+// 21 or older gets no order and no tab from the API either.
+test('game round: no order or tab before the guest confirms they are 21 or older, whatever the page does', async (t) => {
+  const fake = fakeProviders();
+  const google = { clientId: 'client-123.apps.googleusercontent.com', clientSecret: 'test-secret' };
+  const { call, cookieOf, session, placeOrder } = await setup(t, { oauth: { google, apple: null, fetchImpl: fake.fetchImpl } });
+  const flow = await startFlow(call, cookieOf, 'google');
+  fake.answer(() => ({ iss: 'https://accounts.google.com', aud: google.clientId, sub: 'g-age', email: 'young@gmail.com', email_verified: true,
+    name: 'Young Guest', exp: Math.floor(Date.now() / 1000) + 600, nonce: flow.nonce }));
+  const cookie = cookieOf(await call(`/auth/google/callback?state=${flow.state}&code=abc`, { cookie: flow.binder, headers: { 'Sec-Fetch-Site': 'cross-site' } }));
+  assert.equal((await call('/api/account', { cookie })).body.data.adultConfirmed, false);
+  const { token } = (await session(cookie, 'customer')).body.data;
+  const item = (await call('/api/menu', { cookie })).body.data.items.find((entry) => entry.available && !entry.requiredModifier);
+  const order = await call('/api/orders', { cookie, token, body: { items: [{ itemId: item.id, quantity: 1 }], tipBps: 2000, lastName: 'Guest', idempotencyKey: crypto.randomUUID() } });
+  assert.equal(order.status, 403);
+  assert.equal(order.body.error.code, 'AGE_REQUIRED');
+  const tab = await call('/api/tabs', { cookie, token, body: { firstName: 'Young', lastName: 'Guest', idempotencyKey: crypto.randomUUID() } });
+  assert.equal(tab.status, 403);
+  assert.equal(tab.body.error.code, 'AGE_REQUIRED');
+  assert.equal((await call('/api/account/confirm-age', { cookie, body: {} })).status, 200);
+  assert.ok((await placeOrder(cookie, token)).id);
+});

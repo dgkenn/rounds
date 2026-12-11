@@ -18,7 +18,7 @@ AGENTS.md and the rounds-dev skill still apply: the app is a shell around the ho
 | Native Sign in with Apple | `src/oauth.mjs` `finishNative`, `src/server.mjs` `/auth/apple/native/start` and `/finish` | client_id and token `aud` are the bundle ID (`APPLE_BUNDLE_ID`, default `com.roundsdrinks.app`); nonce and binder cookie checked |
 | Icons and splash | `ios-app/scripts/make-icons.mjs` | Draws the header's lit sign (styles copied from `public/styles.css` `.logo-*`): "Rounds" script top left on the icon, the whole sign on the splash. Icon must have no alpha; the splash sign stays inside the middle 46% because the launch screen crops the square to the phone |
 | App Store Connect checks | `ios-app/scripts/asc.mjs` | `team <bundleId>` prints the Team ID; `app <bundleId>` checks the app record. Errors become `::error` annotations |
-| Cloud Mac build | `.github/workflows/ios.yml` | `macos-26`. Always compiles for the simulator unsigned; with secrets it archives, signs automatically and uploads |
+| Cloud Mac build | `.github/workflows/ios.yml` | `macos-26`. Job `build` always compiles for the simulator unsigned and never sees a secret; job `testflight` (main only, GitHub Environment `testflight`) archives, signs automatically and uploads when the secrets are there |
 | Store pages | `public/privacy.html`, `public/support.html` | Required by App Review; `{{SUPPORT_CONTACT}}` filled from `ROUNDS_SUPPORT_EMAIL` |
 
 Signing is Xcode automatic signing with the App Store Connect API key (`-allowProvisioningUpdates -authenticationKey*` on both archive and `-exportArchive`, export `destination upload`). There are no .p12 files, provisioning profiles or fastlane match to manage. Build number = `run_number.run_attempt`.
@@ -69,7 +69,7 @@ If the annotations aren't enough, add a narrower `grep` to the "Report errors on
 2. Share the scheme: commit `ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme`. Without it `xcodebuild -scheme App` fails on a clean runner.
 3. Copy `.github/workflows/ios.yml` and `ios-app/scripts/asc.mjs`; change `BUNDLE_ID`, `PROJECT`, paths.
 4. The repo being public makes the macOS minutes free. A private repo uses paid macOS minutes (10× multiplier). There, consider Codemagic's free tier instead.
-5. The user, in a browser: register the App ID with its capabilities; create the App Store Connect app record; create a Team API key with App Manager access; add the three secrets. Optionally, put the secrets in a GitHub Environment with required reviewers.
+5. The user, in a browser: register the App ID with its capabilities; create the App Store Connect app record; create a Team API key with App Manager access; add the three secrets. Put the secrets in the GitHub Environment `testflight` (Settings, Environments) with required reviewers and deployment branches limited to `main`, so a workflow edited on another branch cannot read the key.
 
 ## 6. Record
 

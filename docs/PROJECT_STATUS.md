@@ -2,6 +2,86 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Fix-all and a game-the-system round (2026-12-11, user request)
+
+### The three open decisions, fixed
+
+Each item below is a **rule change**. The tests that described the old rule were updated to the new one, and each change says so in a comment.
+
+- **The 25% walk-out close now needs the guest asked first.**
+  - The bartender taps "Guest left? Ask them to close". The guest's phone gets a notice: "pick your tip in Rounds within 15 minutes, or it closes with a 25% tip". Their tab screen shows the same message.
+  - Only after 15 minutes does the bartender get "Guest left: close at 25%". Before that the server refuses: `ask_guest_first`, then `walkout_wait`.
+  - Asking again doesn't restart the clock. A tip the guest picks meanwhile wins, and the tab closes at it straight away. A tab with no drinks still closes at once and charges nothing.
+  - New: route `POST /api/tabs/:id/ask` (also in the demo) and column `tabs.left_asked_at`.
+  - Tests whose subject wasn't the walk-out now have the guest pick the same 25% tip, so their amounts are unchanged.
+- **One wrong-password count per account.**
+  - Sign-in and the account pages (change password, delete account) now count against the same account (`identity.lockKey`).
+  - A stolen cookie no longer adds 10 extra guesses.
+  - A name with no account is counted the same way, so the lock reveals nothing about which names exist.
+  - A password reset clears the count.
+- **The hosted site no longer accepts the old `rounds_account` cookie.**
+  - It clears it instead, and never moves it to `__Host-rounds_account`. This closes the session-fixation path.
+  - A browser signed in before the rename signs in once more.
+
+### Game-the-system round
+
+Three read-only testers ran locally, none against the live site:
+- **guests** (~90 attempts and 14 fuzz seeds), scripts in scratchpad `game-guest/`;
+- **staff and bars** (47 attempts), scripts in `game-staff/`;
+- **app and infrastructure** (~40 attempts), scripts in `game-infra/`.
+
+No critical or high finding. No card data was reached and nothing was captured that shouldn't have been.
+
+**Fixed.** Each has a test, and a mutation check where noted.
+
+- **A tip picked before drinking dodged the walk-out rule** (guest), and **a drink slipped on after the guest asked to close** (staff).
+  - A drink added after the guest picked a tip now clears the pick, so the guest picks again for the new total and gets a notice.
+  - It also clears a walk-out ask, so the guest gets their 15 minutes for the new drink.
+- **The age check ran only in the page.** `POST /api/orders` and `POST /api/tabs` now refuse a guest account that hasn't confirmed it is 21 or older (`AGE_REQUIRED`).
+- **Served drinks could be removed so the tab closed with nothing charged and no Rounds fee.**
+  - A bartender can now remove a drink only within 10 minutes of adding it (a mistake). After that only a manager can.
+  - The bartender's screen says "A manager can remove it".
+- **A tab's tip went to whoever closed it.** It now goes to the bartender who poured the most of it, by price; the first to pour wins a tie.
+- **"Live payments need replicated storage" only checked that `LITESTREAM_BUCKET` was set.**
+  - `deploy/start.sh` now sets `ROUNDS_REPLICATING=1` only for the server it starts under Litestream, after the restore.
+  - `replicatedStorage()` requires it.
+- **iPhone CI.**
+  - Split into job `build` (every branch, no secrets, checkout without a stored token) and job `testflight` (main only, GitHub Environment `testflight`).
+  - The key path is passed only to the two steps that use it.
+  - **The user should give that environment required reviewers and limit it to `main`.** Until then, an edited workflow on another branch could still read repository-level secrets.
+- **App and Docker hygiene.**
+  - The unused `@capacitor/browser` plugin was removed from the app.
+  - `.dockerignore` now leaves out `.claude/`, `data/` and SQLite files.
+
+**Mutation checks (all red, then restored):**
+- walk-out: no ask, no wait, re-ask restarts the clock, no notice;
+- password lock: account page on old key (check and count), login keyed by the typed name;
+- legacy cookie: fallback put back, clearing dropped;
+- tip repick off, ask surviving a drink;
+- removal window off;
+- tip to the closer;
+- age check off (orders), age check off (tabs);
+- bucket name alone.
+
+**Also fixed:**
+- **Route pattern.** The tab route pattern didn't list `ask`. The browser test caught it. The route-coverage test now checks that the URL pattern accepts every tab action.
+- **Flaky property test.** A fast-check tab property failed whenever it picked a menu item priced over the $500 maximum hold. Since break round 1 that refusal is `tab_at_max`, and the test now expects that code in that case.
+
+**Not changed: product decisions for the user.**
+- A bartender can claim an order without its pickup code (the guest says the word aloud). They can see tips before claiming, and can transfer an order to a colleague without the colleague's consent.
+- A full refund of a served order returns Rounds' whole fee.
+- A manager can waive a close-out that had a Toast discrepancy. It stays visible in close-out history and the event log, but not in reconciliation. Should only the owner be able to waive?
+- After a bar switches Square accounts, refunds of old orders go out under the new account's token and are declined.
+
+**Accepted or defense in depth.**
+- Per-address limit on starting Apple/Google sign-in. A tighter limit would make blocking a bar's Wi-Fi easier, not harder.
+- APNs device tokens can be re-registered by another account. Tokens are secret, so this needs a leak first.
+- A hold voided outside Rounds is caught by reconciliation (`tab_hold_state_mismatch`) and capped at the hold, not refused at the pour.
+- GitHub actions and the Docker base image are pinned by tag, not by digest.
+- The app uses the onrender.com host name, not a domain the user owns.
+
+**Re-run:** `npm test` 372 tests: 371 pass, 1 skipped, 0 fail. Browser suite: see the commit.
+
 ## Five break rounds (2026-12-11, user request)
 
 Five rounds, each on one area:

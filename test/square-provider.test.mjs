@@ -192,7 +192,9 @@ test('Square: a tab holds until auto-close, lowers the hold to the tab total, th
   const minutes = Number(/^PT(\d+)M$/.exec(hold.body.delay_duration)[1]);
   assert.ok(Math.abs(minutes * 60000 - (tab.autoCloseAt + 6 * 3600 * 1000 - Date.now())) < 5 * 60000);
   service.addTabLine(bartender, tab.id, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
-  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first: test 'walk-out' in tabs.test.mjs).
+  service.requestTabClose(customer, tab.id, { tipBps: 2500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   assert.equal(closed.order.paymentState, 'capture_confirmed');
   const payment = square.payments.get(service.getOrder(manager, closed.order.id).payment.providerId);
   assert.equal(payment.status, 'COMPLETED');
@@ -206,7 +208,9 @@ test('Square: a hold that cannot be lowered leaves the tab capture unknown and b
   service.updateConfig(manager, { tabCloseHour: farLastCall() });
   const tab = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID(), payment: card });
   service.addTabLine(bartender, tab.id, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
-  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first: test 'walk-out' in tabs.test.mjs).
+  service.requestTabClose(customer, tab.id, { tipBps: 2500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   assert.equal(closed.order.paymentState, 'capture_outcome_unknown');
   assert.equal([...square.payments.values()][0].status, 'APPROVED');
   assert.equal(square.requests.filter((request) => request.path.endsWith('/complete')).length, 0);
@@ -218,7 +222,9 @@ test('Square: if a tab hold that could not be lowered then expires, the capture 
   service.updateConfig(manager, { tabCloseHour: farLastCall() });
   const tab = await service.openTab(customer, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: randomUUID(), payment: card });
   service.addTabLine(bartender, tab.id, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
-  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first: test 'walk-out' in tabs.test.mjs).
+  service.requestTabClose(customer, tab.id, { tipBps: 2500 });
+  const closed = await service.closeTab(bartender, tab.id, { version: service.getTab(bartender, tab.id).version });
   assert.equal(closed.order.paymentState, 'capture_outcome_unknown');
   // Square lets the hold lapse: CANCELED, still at the hold amount, never lowered.
   [...square.payments.values()][0].status = 'CANCELED';
@@ -278,4 +284,20 @@ test('Square live mode talks only to the production host', async (t) => {
   assert.equal(payments.kind, 'square_live');
   await payments.lookup('k', { currency: 'USD', providerId: 'P1', amount: 100, orderId: 'o' }, 'capture').catch(() => {});
   assert.ok(urls.length && urls.every((url) => url.startsWith('https://connect.squareup.com/')));
+});
+
+// Game-the-system round (2026-12-11): a bucket name alone isn't replication. Only the server deploy/start.sh starts under
+// Litestream (after restoring) counts, so live payments can't run on a container started some other way.
+test('live payments count storage as replicated only when deploy/start.sh runs the server under Litestream', async () => {
+  const { replicatedStorage } = await import('../src/server.mjs');
+  assert.equal(replicatedStorage({}), false);
+  assert.equal(replicatedStorage({ LITESTREAM_BUCKET: 'rounds' }), false);
+  assert.equal(replicatedStorage({ LITESTREAM_BUCKET: 'rounds', ROUNDS_REPLICATING: 'yes' }), false);
+  assert.equal(replicatedStorage({ LITESTREAM_BUCKET: 'rounds', ROUNDS_REPLICATING: '1' }), true);
+  const { readFile } = await import('node:fs/promises');
+  const script = await readFile(new URL('../deploy/start.sh', import.meta.url), 'utf8');
+  const marked = script.split('\n').filter((line) => line.includes('ROUNDS_REPLICATING=1'));
+  assert.equal(marked.length, 1);
+  assert.match(marked[0], /^\s*exec litestream replicate .*-exec "env ROUNDS_REPLICATING=1 node src\/server\.mjs"$/);
+  assert.match(await readFile(new URL('../Dockerfile', import.meta.url), 'utf8'), /^(?![\s\S]*ROUNDS_REPLICATING)/);
 });

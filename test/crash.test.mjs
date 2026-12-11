@@ -294,8 +294,9 @@ test('SIGKILL after the provider placed a tab hold, before Rounds recorded it: n
   // Now a drink goes on, and the tab closes against that one hold.
   const poured = await server.call(`/api/tabs/${tab.id}/drinks`, bartender, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true });
   assert.equal(poured.status, 200);
-  tab = poured.body.data;
-  const closed = await server.call(`/api/tabs/${tab.id}/close`, bartender, { version: tab.version, defaultTip: true });
+  // The guest picks the tip (the 25% walk-out close needs the guest asked first).
+  tab = (await server.call(`/api/tabs/${tab.id}/tip`, guest, { tipBps: 2500 })).body.data;
+  const closed = await server.call(`/api/tabs/${tab.id}/close`, bartender, { version: tab.version });
   assert.equal(closed.status, 200);
   assert.equal(closed.body.data.state, 'closed');
   assert.ok(capturedStates.has(closed.body.data.order.paymentState), closed.body.data.order.paymentState);
