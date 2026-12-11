@@ -84,6 +84,7 @@ async function bodyOf(req) {
   // application/json, optionally with charset=utf-8; any other charset or parameter would be misread as UTF-8.
   const [type, ...params] = (req.headers['content-type'] ?? '').split(';').map((part) => part.trim().toLowerCase());
   if (type !== 'application/json' || params.some((param) => !/^charset\s*=\s*"?utf-8"?$/.test(param))) throw fail(415, 'JSON_REQUIRED', 'Send a JSON request in UTF-8.');
+  if (Number(req.headers['content-length']) > 32768) throw fail(413, 'BODY_TOO_LARGE', 'Request is too large.');
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
@@ -860,6 +861,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       res.end(content);
     } catch (error) {
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
+      // A body that was too large is left unread: close the connection after answering, or the client's next request on it
+      // would be read from the rest of that body (break round 5).
+      if (status === 413) res.setHeader('Connection', 'close');
+      // A client that hung up mid-request needs no answer and is not a server failure.
+      if (req.destroyed && ['ECONNRESET', 'ECONNABORTED'].includes(error.code)) return;
       if (status === 500) console.error('Request failed:', error.code ?? error.name);
       json(status, { error: { code: status === 500 ? 'INTERNAL_ERROR' : error.code, message: status === 500 ? 'Rounds could not complete that request. Existing records are preserved; refresh to check the outcome.' : error.message } });
     }

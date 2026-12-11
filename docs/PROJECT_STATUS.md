@@ -2,6 +2,51 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Five break rounds (2026-12-11, user request)
+
+Five rounds, each on one area:
+1. Tabs and saved cards
+2. Accounts and boundaries
+3. Notifications and the app
+4. Square
+5. Screens and HTTP
+
+Fresh read-only testers made the attempts: about 250 scripted ones, plus about 18,000 fuzz requests. Every run was local; none went to the live site. Round 3 was done in the root session. Each fix had a failing test first, then a mutation check (guard broken, test red, restored). No money was lost or double-charged in any attempt.
+
+- **Round 1, tabs (`tab-cards`):**
+  - Deleting an account now removes the saved card on its open tab. Before, a bartender could still place a bigger hold on it.
+  - Past the $500 hold cap the bartender gets `tab_at_max` ("close it and open a new one"), and the guest is no longer asked for room no hold could give. **Rule change:** one test asserted `tab_limit` there.
+  - A tab that closes while its top-up is out answers `tab_not_open`.
+- **Round 2, accounts (`accounts`, `rate-limits`):**
+  - Junk staff and invite ids get 404, not 500.
+  - A removed bartender replaying their used invite gets `INVITE_USED`.
+  - Emails are compared in NFC, so "é" spelled two ways is one account. A stored address in decomposed form would need re-saving; none are known.
+  - Names that draw nothing, or only reorder text, are refused. Direction overrides and private-use characters are dropped.
+  - Signing out with both cookie names ends both sign-ins.
+- **Round 3, notifications (`app-notifications`, `service-worker`, browser `sign-in.spec`):**
+  - Signing out in a browser drops its Web Push subscription.
+  - A browser subscription that changes hands, account deletion and "sign out other devices" drop queued notices. Staff removal also forgets a manager's browser alerts.
+  - The service worker links only to pages of this site, and order notices keep their own tag.
+- **Round 4, Square (`square-webhooks`, `square-connect`):**
+  - Finished refunds and disputes never go back to an earlier state, so a late, older webhook can't hide a lost chargeback or an outside refund.
+  - A disconnect stops using the account before revoking it, then checks for money in flight again, so no hold is placed while it is under way.
+  - Two bars can't use one Square location.
+  - A location-less event is recorded only for a payment Rounds made.
+- **Round 5, HTTP (`http`):** an oversized body gets 413 with `Connection: close` (also checked up front from Content-Length), so the client's next request isn't reset. A client that hangs up mid-request is no longer logged as a server failure.
+- **Mutation survivors:** none in these rounds. One draft fix was withdrawn: refusing any reconnect when no connection row is left would also lock out the bar's own account. The disconnect fix removes the race that could leave no row.
+- **Held:**
+  - Tab races, caps and faults: 48 tax/hold combinations, two service instances on one database, and lost responses.
+  - Sessions, invites, OAuth state and demo isolation.
+  - Refund and capture idempotency and the live-payment gates.
+  - Double taps send one request; no overflow at 390 px.
+  - Markup injection through menu, staff, account and tab names.
+  - Zero 5xx across the fuzz runs.
+- **Re-run** (2026-12-11, Linux cloud container, Node 24): `npm test` 362 tests, 361 pass, 1 skipped, 0 fail; browser suite 80/80.
+- **Not changed, for a decision:**
+  - A bartender can close any tab at 25% with `defaultTip: true`.
+  - The login and account-endpoint password locks count separately.
+  - The legacy `rounds_account` cookie fallback stays until 30 days after the rename.
+
 ## iPhone app: notifications, cues and phone features (2026-12-10, user request)
 
 The user asked for a brainstorm of native features, then for them to be built (to lower App Review 4.2 risk), starting

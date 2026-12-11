@@ -346,3 +346,22 @@ test('Apple Pay: the domain verification file is served exactly as given, and no
   t.after(() => off.close());
   assert.equal((await fetch((await off.listen(0)) + path)).status, 404);
 });
+
+test('break round 5: an oversized body gets a clean 413 that closes the connection, so the next request on that client works', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rounds-big-body-'));
+  const app = await createApplication({ dataDir, workerInterval: 0 });
+  const url = await app.listen(0);
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const token = (await (await fetch(`${url}/api/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'customer' }) })).json()).data.token;
+  const post = async (body) => {
+    const response = await fetch(`${url}/api/reconcile`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Rounds-Session': token }, body });
+    await response.text();
+    return { status: response.status, connection: response.headers.get('connection') };
+  };
+  for (const size of [300_000, 1_000_000]) {
+    assert.deepEqual(await post('['.repeat(size)), { status: 413, connection: 'close' }, `${size} bytes`);
+    // The same client's next requests are answered, not reset.
+    assert.notEqual((await post('{}')).status, 413);
+    assert.notEqual((await post('{}')).status, 413);
+  }
+});
