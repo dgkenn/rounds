@@ -642,7 +642,8 @@ export class RoundsService {
       ownerId: row.owner_id, version: row.version, fulfillment: row.fulfillment,
       ...(staff && { pos: { state: row.pos_state, externalId: row.pos_external_id }, settlement: { state: row.settlement_state } }),
       word: row.word, color: colors[row.number % colors.length], number: row.number,
-      ...(customerToken && { claimToken: row.claim_token }), createdAt: row.created_at, updatedAt: row.updated_at,
+      ...(customerToken && { claimToken: row.claim_token }),
+      ...(!staff && row.owner_id && { bartenderName: this.#bartenderName(row.venue_id, row.owner_id) }), createdAt: row.created_at, updatedAt: row.updated_at,
       expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
       issue: row.service_issue ? (staff ? JSON.parse(row.service_issue) : { reason: JSON.parse(row.service_issue).reason }) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route }),
       ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }),
@@ -2011,6 +2012,14 @@ export class RoundsService {
     return `${title(colors[order.number % colors.length])} ${title(order.word)} ${order.number}`;
   }
 
+  // First name of the bartender who owns an order, for the guest. Null for the owner account or anyone unknown.
+  #bartenderName(venueId, id) {
+    if (!id) return null;
+    if (id === 'bartender-a' || id === 'bartender-b') return id === 'bartender-a' ? 'Bartender A' : 'Bartender B';
+    const person = this.#staff?.directory?.(venueId)?.find((entry) => entry.id === id && entry.id !== 'owner');
+    return person?.name?.trim().split(/\s+/)[0] || null;
+  }
+
   #orderNotice(order, changes) {
     if (!this.#push && !this.#apns) return;
     const guest = { role: 'customer', personId: order.customer_id };
@@ -2030,7 +2039,9 @@ export class RoundsService {
       this.#queueNotice(order.venue_id, guest, { kind: 'tab-closed', title: 'Your tab is closed',
         body: `$${(total / 100).toFixed(2)} charged to your card. Thanks for coming in.`, url: '/#orders', collapseId: order.id });
     } else if (captured && changes.fulfillment === 'preparing') {
-      this.#queueNotice(order.venue_id, guest, { kind: 'claimed', title: 'Your bartender has your order',
+      // The guest learns who is making it, by first name only (the name the bar entered for that bartender).
+      const name = this.#bartenderName(order.venue_id, changes.owner_id ?? order.owner_id);
+      this.#queueNotice(order.venue_id, guest, { kind: 'claimed', title: `${name ?? 'Your bartender'} has your order`,
         body: `Making it now. Your pickup code is ${code}.`, url: '/#orders', collapseId: order.id });
     } else if (changes.fulfillment === 'ready' && order.fulfillment !== 'ready' && !order.tab_id && (!changes.payment_state || captured)) {
       const ready = this.#db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE venue_id = ? AND customer_id = ? AND fulfillment = 'ready'

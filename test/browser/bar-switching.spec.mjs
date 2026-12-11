@@ -32,7 +32,7 @@ async function switchTo(page, name) {
   await page.getByRole('button', { name: new RegExp(name) }).click();
   await expect(page.locator('.venue-name')).toContainText(name);
   // A bar that runs tabs asks how the guest is drinking first.
-  const rounds = page.getByRole('button', { name: /Order rounds in the app/ });
+  const rounds = page.getByRole('button', { name: /Order a round/ });
   await expect(rounds.or(page.getByRole('button', { name: 'Change bar' }))).toBeVisible();
   if (await rounds.isVisible()) await rounds.click();
   await expect(page.getByRole('button', { name: 'Change bar' })).toBeVisible();
@@ -115,7 +115,7 @@ test('signed in, the same guest’s basket at one bar never shows up at the othe
     await page.getByLabel('Password').fill('guest password 9');
     await page.getByLabel('I’m 21 or older', { exact: false }).check();
     await page.getByRole('button', { name: 'Create account' }).click();
-    const rounds = page.getByRole('button', { name: /Order rounds in the app/ });
+    const rounds = page.getByRole('button', { name: /Order a round/ });
     await expect(rounds.or(page.getByRole('button', { name: 'Change bar' }))).toBeVisible();
     if (await rounds.isVisible()) await rounds.click();
     await page.getByRole('button', { name: 'All', exact: true }).click();

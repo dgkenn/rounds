@@ -234,6 +234,8 @@ test('a guest edits settings: the default tip starts the next round, the bar is 
 
   // The remembered bar opens first after signing out and back in, without the picker.
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  // Wait for the sign-in screen, as a person would: leaving the page mid-sign-out cancels the request that ends the session.
+  await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
   await page.goto(address);
   await page.getByLabel('Email or username').fill('lee@example.com');
   await page.getByLabel('Password').fill('lee password 55');

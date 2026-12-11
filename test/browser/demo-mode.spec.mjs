@@ -23,7 +23,14 @@ test('demo mode skips sign-in, switches between guest, bartender and manager, an
   // Like a guest who just picked a bar: rounds in the app, or a tab at the bar.
   await expect(page.getByRole('heading', { name: 'How are you drinking tonight?' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Start a tab/ })).toBeVisible();
-  await page.getByRole('button', { name: /Order rounds in the app/ }).click();
+  // Rounds first and much bigger; the tab sits below, far enough away that a quick thumb can't hit it by mistake (owner, 2026-12-11).
+  const round = await page.getByRole('button', { name: /Order a round/ }).boundingBox();
+  const tab = await page.getByRole('button', { name: /Start a tab instead/ }).boundingBox();
+  expect(round.y + round.height).toBeLessThan(tab.y);
+  expect(round.height).toBeGreaterThan(tab.height * 1.4);
+  expect(tab.y - (round.y + round.height)).toBeGreaterThanOrEqual(40);
+  expect(round.y + round.height).toBeLessThan(844);
+  await page.getByRole('button', { name: /Order a round/ }).click();
 
   const tabs = page.getByRole('navigation', { name: 'Workspaces' });
   for (const name of ['Customer', 'Bartender', 'Manager']) await expect(tabs.getByRole('button', { name, exact: true })).toBeVisible();
@@ -114,7 +121,7 @@ test('the sign lights in the order of the videos and holds lit, with nothing lef
 test('a demo token the server has forgotten opens a fresh demo session instead of bouncing to sign-in', async ({ page }) => {
   await page.goto(`${address}/?venue=oconnors`);
   await page.getByRole('button', { name: 'Try demo mode' }).click();
-  await page.getByRole('button', { name: /Order rounds in the app/ }).click();
+  await page.getByRole('button', { name: /Order a round/ }).click();
   await expect(page.locator('.mode-pill')).toHaveText('Demo');
   // What a restart does to this browser: every saved demo token is now unknown to the server.
   await page.evaluate(async () => {

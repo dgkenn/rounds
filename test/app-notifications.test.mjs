@@ -100,7 +100,8 @@ test('a guest hears "bartender has your order" and "ready" for their own order o
   const claimed = await service.claim(bartender, placed.id, { version: placed.version, eligible: true, claimToken: placed.claimToken });
   await flushed(service);
   assert.deepEqual(apns.sent.map((entry) => [entry.device, entry.payload.kind]), [[token(1), 'claimed']]);
-  assert.equal(apns.sent[0].payload.aps.alert.title, 'Your bartender has your order');
+  // Rule change (2026-12-11, user): the guest is told which bartender has the order.
+  assert.equal(apns.sent[0].payload.aps.alert.title, 'Bartender A has your order');
   assert.equal(apns.sent[0].payload.url, '/#orders');
 
   apns.sent.length = 0;
@@ -359,4 +360,27 @@ test('HTTP: app devices register through the API; the app-links file lists the a
   t.after(() => plain.close());
   assert.equal((await fetch(`${plainUrl}/.well-known/apple-app-site-association`)).status, 404);
   await assert.rejects(createApplication({ dataDir: join(folder, 'bad'), workerInterval: 0, appLinks: { teamId: 'nope', bundleId: 'com.roundsdrinks.app' } }));
+});
+
+test('the claim notice names the bartender by first name; the owner account and unknown ids stay "Your bartender"', async (t) => {
+  const people = [{ id: 'owner', name: 'Owner', role: 'manager' }, { id: 'user-sam', name: '  Samantha  Rivera ', role: 'bartender' },
+    { id: 'user-owner-bartends', name: 'Owner', role: 'bartender' }];
+  const staff = { isBartender: (venue, id) => venue === venueId && ['user-sam', 'owner', 'user-ghost'].includes(id),
+    directory: (venue) => (venue === venueId ? people : []) };
+  const { service, apns } = setup(t, { staff });
+  service.registerAppDevice(guest, { token: token(1) });
+  const titleFor = async (bartenderId) => {
+    apns.sent.length = 0;
+    const placed = await service.checkout(guest, order());
+    await service.claim({ venueId, id: bartenderId, role: 'bartender' }, placed.id, { version: placed.version, eligible: true, claimToken: placed.claimToken });
+    await flushed(service);
+    const view = service.listOrders(guest).find((entry) => entry.id === placed.id);
+    return [apns.sent.find((entry) => entry.payload.kind === 'claimed')?.payload.aps.alert.title, view.bartenderName ?? null];
+  };
+  assert.deepEqual(await titleFor('user-sam'), ['Samantha has your order', 'Samantha']);
+  assert.deepEqual(await titleFor('owner'), ['Your bartender has your order', null]);
+  assert.deepEqual(await titleFor('user-ghost'), ['Your bartender has your order', null]);
+  // Staff screens keep the owner id and get no guest-facing name.
+  const staffView = service.listOrders({ venueId, id: 'user-sam', role: 'bartender' })[0];
+  assert.equal(staffView.bartenderName, undefined);
 });

@@ -704,9 +704,10 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     if (version !== workspaceVersion || state.busy) return;
     rerender = Object.keys(changes).some(needsUpdate) || rerender;
     // The guest's phone answers the bartender taking the order, which follows the scan and the ID check.
-    if (actor.role === 'customer' && state.revalidated && orders.some(order => order.ownerId && state.orders.some(previous => previous.id === order.id && !previous.ownerId))) {
+    const claimed = actor.role === 'customer' && state.revalidated && orders.find(order => order.ownerId && state.orders.some(previous => previous.id === order.id && !previous.ownerId));
+    if (claimed) {
       cue('claimed');
-      toast('Your bartender has your order.');
+      toast(`${claimed.bartenderName ?? 'Your bartender'} has your order.`);
     }
     // Then that the drinks are made, and that they were handed over.
     const became = (fulfillment) => orders.filter(order => order.fulfillment === fulfillment
@@ -1328,17 +1329,24 @@ function spotHere() {
 const showStartChoice = () => state.chooseStart && !spotHere() && tabsOn() && !liveTab() && !state.basket.items.length
   && !state.orders.some(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
 
+// After picking a bar. Rounds are what we want most guests to use, so ordering a round is one big filled button, and a tab
+// is a smaller outlined choice below an "or", far enough away that a quick thumb can't hit it by mistake (owner, 2026-12-11).
+// A bar that runs tabs only shows the tab as the main choice.
 function startChoice() {
   const bar = state.bars.find(entry => entry.id === state.venueId);
   const place = bar?.name ?? barName();
-  const card = (action, value, title, lead, points) => option(`<span class="start-title">${title}</span><span class="start-lead">${lead}</span><span class="start-points">${points.map(point => `<span>${point}</span>`).join('')}</span>`, action, value, { className: 'start-option' });
+  const roundsOn = state.config?.roundsEnabled !== false;
+  const tabLead = selfOrder() ? 'A hold goes on your card. Order from your phone or at the bar; pay for what you drink at the end.'
+    : 'A hold goes on your card. The bartender rings drinks on; pay for what you drink at the end.';
+  const primary = (value, title, lead) => option(`<span class="start-title">${title}</span><span class="start-lead">${lead}</span><span class="start-go" aria-hidden="true">›</span>`,
+    'start-with', value, { className: 'start-primary' });
   return `<section class="start-choice" aria-labelledby="start-title">
     <p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)}</p>
     <h1 id="start-title">How are you drinking tonight?</h1>
-    <div class="start-options">
-      ${state.config?.roundsEnabled === false ? '' : card('start-with', 'menu', 'Order rounds in the app', 'Pick drinks, pay on your phone, skip the wait at the bar.', ['Show your code, grab your round'])}
-      ${card('start-with', 'tab', 'Start a tab', selfOrder() ? 'Order from your phone or at the bar, all on one tab.' : 'Order face to face. The bartender rings drinks onto your tab.', ['A hold is placed on your card', 'Pay only for what you drink'])}
-    </div>
+    ${roundsOn ? `${primary('menu', 'Order a round', 'Pick drinks, pay on your phone, skip the wait at the bar.')}
+    <p class="start-or" aria-hidden="true"><span>or</span></p>
+    ${option('<span class="start-title">Start a tab instead</span><span class="start-lead">Hold your card, pay once at the end.</span>', 'start-with', 'tab', { className: 'start-secondary' })}`
+    : primary('tab', 'Start a tab', tabLead)}
   </section>`;
 }
 

@@ -2,6 +2,30 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## "Order a round" first, and the guest hears who claimed their order (2026-12-11, user request)
+
+**Start page.** The user kept tapping "Start a tab" when they meant to order. After picking a bar that runs tabs, "Order a
+round" is now one big filled button (136 px). "Start a tab instead" sits below an "or" divider as a smaller outlined choice
+with a one-line description. A bar that runs tabs only shows the tab as the main button.
+- `demo-mode.spec` checks the layout at 390 px: the round button comes first, is at least 1.4× taller and is fully on
+  screen, with at least 40 px before the tab.
+- Mutation check: giving the tab the primary style fails it.
+
+**Claim notice names the bartender.** When a bartender claims an order, the guest's phone still vibrates (`cue('claimed')`).
+The push notice (APNs and web push) and the in-app toast now say "Samantha has your order". Only the first name the bar
+entered for that bartender is used; local and demo bartenders show as "Bartender A/B". The owner account and unknown ids
+stay "Your bartender".
+- Guests see `bartenderName` on their own orders; staff views don't get it.
+- `app-notifications.test` has a new test. The existing title assertion changed from "Your bartender has your order" to
+  "Bartender A has your order". That is a stated rule change, as is the toast text in `black-and-feedback.spec`.
+- Mutation check: a name lookup that always returns null fails the new test.
+
+**Runs.**
+- `npm test`: 421 tests, 420 pass, 1 skipped, 0 fail.
+- Full browser suite: 92 tests, 91 passed. The one failure was a race in `accounts.spec`, also present on 9a13df0: the
+  test navigated away before sign-out had finished, which cancelled the request that ends the session. The test now waits
+  for the sign-in screen first, as a person would. No assertion changed. After the fix, `accounts.spec` passes 6/6.
+
 ## Two made-up bars, a house menu and multi-bar safety (2026-12-11, user request)
 
 The user asked to replace the real bar the prototype used (Small Victories) with a fake one, "Boston O’Connor’s", plus a

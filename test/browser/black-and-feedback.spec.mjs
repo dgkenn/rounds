@@ -87,7 +87,7 @@ test('a scan sounds and buzzes for the bartender, and the guest hears and feels 
 
   await bar.getByRole('dialog').getByRole('checkbox').check();
   await bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
-  await expect(guest.getByText('Your bartender has your order.', { exact: true })).toBeVisible({ timeout: 10000 });
+  await expect(guest.getByText('Bartender A has your order.', { exact: true })).toBeVisible({ timeout: 10000 });
   const after = await guest.evaluate(() => window.__feedback);
   expect(after.vibrate.length).toBeGreaterThan(before.vibrate);
   expect(after.tones).toBeGreaterThan(before.tones);

@@ -601,18 +601,24 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #1E3460; 
 .bar-option .chip, .bar-option .bar-later { grid-area: tag; }
 .bar-option.is-off { opacity: .45; filter: grayscale(1); cursor: not-allowed; }
 
-/* After picking a bar: rounds in the app, or a tab at the bar. Two equal cards; neither is the "default". */
-.start-choice { max-width: 640px; margin: clamp(20px, 6vh, 72px) auto; display: grid; gap: 14px; }
+/* After picking a bar. Ordering a round is the one big filled button; a tab is a smaller outlined choice below an "or",
+   spaced so a quick thumb can't land on it by mistake. */
+.start-choice { max-width: 560px; margin: clamp(20px, 6vh, 72px) auto; display: grid; gap: 14px; }
 .start-choice .venue-name { margin: 0; color: var(--muted); }
-.start-choice h1 { margin: 0; font-size: clamp(1.8rem, 6vw, 2.4rem); }
-.start-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.start-option { display: grid; align-content: start; gap: 8px; min-height: 168px; padding: 20px; text-align: left; font: inherit; color: var(--text); cursor: pointer;
-  background: var(--amber-wash); border: 1px solid var(--amber); border-radius: var(--r-sheet); }
-.start-option:hover, .start-option:focus-visible { background: #1E3460; box-shadow: 0 0 18px rgba(92, 225, 230, .3); }
-.start-title { font-size: 1.3rem; font-weight: 700; }
-.start-lead { color: var(--muted); }
-.start-points { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
-.start-points span { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--grain-strong); font-size: .85rem; }
+.start-choice h1 { margin: 0 0 6px; font-size: clamp(1.8rem, 6vw, 2.4rem); }
+.start-primary { position: relative; display: grid; gap: 6px; min-height: 136px; padding: 22px 56px 22px 22px; text-align: left; font: inherit; cursor: pointer;
+  background: var(--amber); color: var(--amber-ink); border: 0; border-radius: var(--r-sheet); box-shadow: 0 0 22px rgba(92, 225, 230, .4); }
+.start-primary .start-title { font-size: 1.6rem; font-weight: 800; }
+.start-primary .start-lead { color: var(--amber-ink); opacity: .85; }
+.start-primary .start-go { position: absolute; right: 18px; top: 50%; transform: translateY(-50%); font-size: 2.6rem; line-height: 1; }
+.start-primary:hover, .start-primary:focus-visible { background: var(--amber-hover); }
+.start-or { display: flex; align-items: center; gap: 12px; margin: 22px 0 8px; color: var(--muted); font-size: .9rem; }
+.start-or::before, .start-or::after { content: ''; flex: 1; border-top: 1px solid var(--grain-strong); }
+.start-secondary { display: grid; gap: 4px; min-height: 64px; padding: 14px 18px; text-align: left; font: inherit; color: var(--text); cursor: pointer;
+  background: transparent; border: 1px solid var(--grain-strong); border-radius: var(--r-sheet); }
+.start-secondary .start-title { font-size: 1.05rem; font-weight: 600; }
+.start-secondary .start-lead { color: var(--muted); font-size: .9rem; }
+.start-secondary:hover, .start-secondary:focus-visible { border-color: var(--amber); }
 .bar-later { font-size: .8rem; color: var(--muted); }
 .venue-change { margin-left: 6px; font-size: .85rem; color: var(--muted); }
 
