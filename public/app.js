@@ -3924,7 +3924,8 @@ async function demoScan() {
 }
 
 // The fastest QR reader this browser has. BarcodeDetector is built into Chrome on Android and desktops; Safari has none,
-// so the jsQR decoder (loaded only then) reads frames drawn onto a canvas. Both return [{ rawValue }].
+// so a bundled decoder reads frames drawn onto a canvas: ZXing (zxing-wasm, loaded only then), with jsQR as its fallback.
+// All return [{ rawValue }].
 let jsQRLoad = null;
 function loadJsQR() {
   jsQRLoad ??= new Promise((resolve, reject) => {
@@ -3963,8 +3964,8 @@ function nativeQrReader(fallback) {
 
 async function qrReader() {
   if (nativeApp) {
-    let jsReader = null;
-    return nativeQrReader(async () => (jsReader ??= await jsQrReader()));
+    let bundled = null;
+    return nativeQrReader(async () => (bundled ??= await bundledQrReader()));
   }
   if (window.BarcodeDetector) {
     try {
@@ -3975,11 +3976,46 @@ async function qrReader() {
       }
     } catch { /* Fall through to the bundled decoder. */ }
   }
-  return jsQrReader();
+  return bundledQrReader();
 }
 
-async function jsQrReader() {
-  const jsQR = await loadJsQR();
+// ZXing-C++ compiled to WebAssembly. It reads small, tilted, blurred and glary codes that jsQR misses (see PROJECT_STATUS,
+// "ZXing reads the pickup QR"). Its 1 MB of WebAssembly comes from this server only, never a CDN.
+let zxingLoad = null;
+function loadZXing() {
+  zxingLoad ??= new Promise((resolve, reject) => {
+    if (window.ZXingWASM) return resolve(window.ZXingWASM);
+    const script = document.createElement('script');
+    script.src = '/vendor/zxing-reader-3.1.8.js';
+    script.onload = () => (window.ZXingWASM ? resolve(window.ZXingWASM) : reject(new Error('ZXing decoder missing')));
+    script.onerror = () => reject(new Error('ZXing decoder unavailable'));
+    document.head.append(script);
+  }).then(async zxing => {
+    await zxing.prepareZXingModule({ overrides: { locateFile: (path, prefix) => (path.endsWith('.wasm') ? '/vendor/zxing_reader-3.1.8.wasm' : prefix + path) }, fireImmediately: true });
+    return zxing;
+  }).catch(error => { zxingLoad = null; throw error; });
+  return zxingLoad;
+}
+
+// jsQR reads from the first frame; ZXing loads alongside and takes over once it's ready. If ZXing can't load (offline, an
+// old browser without WebAssembly) or fails on a frame, jsQR carries on for the rest of the scan. Offline, ZXing isn't
+// tried: it isn't kept by the service worker, and each failed load files error reports.
+async function bundledQrReader() {
+  const jsRead = await frameReader(await loadJsQR().then(jsQR => frame => jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'attemptBoth' })?.data));
+  let zxRead = null;
+  if (navigator.onLine !== false && window.WebAssembly) loadZXing().then(async zxing => {
+    zxRead = await frameReader(async frame => (await zxing.readBarcodes(frame, { formats: ['QRCode'], tryHarder: true, tryInvert: true, maxNumberOfSymbols: 1 }))[0]?.text);
+  }).catch(error => reportError('native', error, { where: 'ZXing load' }));
+  return async video => {
+    if (zxRead) {
+      try { return await zxRead(video); } catch (error) { zxRead = null; reportError('native', error, { where: 'ZXing scan' }); }
+    }
+    return jsRead(video);
+  };
+}
+
+// Draws the camera frame onto a canvas for a decoder that takes ImageData and returns the QR's text, or nothing.
+async function frameReader(decode) {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { willReadFrequently: true });
   let pass = 0;
@@ -3994,10 +4030,9 @@ async function jsQrReader() {
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
     context.drawImage(video, left, top, width, height, 0, 0, canvas.width, canvas.height);
-    const frame = context.getImageData(0, 0, canvas.width, canvas.height);
-    // Both polarities: a phone in dark mode or an inverted screenshot still reads.
-    const found = jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'attemptBoth' });
-    return found ? [{ rawValue: found.data }] : [];
+    // Both decoders try both polarities: a phone in dark mode or an inverted screenshot still reads.
+    const text = await decode(context.getImageData(0, 0, canvas.width, canvas.height));
+    return text ? [{ rawValue: text }] : [];
   };
 }
 

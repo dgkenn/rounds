@@ -40,8 +40,9 @@ async function guestOrder() {
   return (await post('/orders', { items: [{ itemId: item.id, quantity: 1 }], tipBps: 2000, lastName: 'Okafor', idempotencyKey: crypto.randomUUID() }, session.token)).data;
 }
 
-for (const invert of [false, true]) {
-  test(`the in-app camera reads a pickup QR with the bundled decoder, as on an iPhone or iPad${invert ? ' (dark-mode, inverted)' : ''}`, async ({ playwright, browserName, launchOptions }) => {
+// ZXing (WebAssembly) reads the frames once it has loaded; jsQR reads until then, and for the whole scan if ZXing can't load.
+for (const [invert, zxing] of [[false, true], [true, true], [false, false]]) {
+  test(`the in-app camera reads a pickup QR with the bundled decoder${zxing ? '' : ' (jsQR, ZXing blocked)'}, as on an iPhone or iPad${invert ? ' (dark-mode, inverted)' : ''}`, async ({ playwright, browserName, launchOptions }) => {
     test.skip(browserName !== 'chromium', 'The fake camera flags are Chromium-only.');
     const order = await guestOrder();
     const video = join(directory, 'qr.y4m');
@@ -49,9 +50,13 @@ for (const invert of [false, true]) {
     const browser = await playwright.chromium.launch({ ...launchOptions, args: [...(launchOptions.args ?? []),
       '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${video}`] });
     try {
-      const page = await (await browser.newContext({ permissions: ['camera'] })).newPage();
-      // No built-in QR reader, as in Safari: the app must fall back to jsQR.
+      // No service worker: it would fetch /vendor/jsQR.js itself, past the page's routes below.
+      const page = await (await browser.newContext({ permissions: ['camera'], serviceWorkers: 'block' })).newPage();
+      // No built-in QR reader, as in Safari: the app must use its bundled decoders.
       await page.addInitScript(() => { delete window.BarcodeDetector; });
+      // Only one decoder can read, so the test knows which one did: ZXing (jsQR blinded) or jsQR (ZXing's WebAssembly blocked).
+      if (zxing) await page.route('**/vendor/jsQR.js', route => route.fulfill({ contentType: 'text/javascript', body: 'window.jsQR = () => null;' }));
+      else await page.route('**/vendor/zxing_reader-*.wasm', route => route.abort());
       const errors = []; page.on('pageerror', error => errors.push(error.message));
       await page.goto(address);
       await page.getByRole('button', { name: 'Bartender', exact: true }).click();

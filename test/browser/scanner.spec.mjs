@@ -17,8 +17,12 @@ test.beforeEach(async () => {
 test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
 
 // A Y4M video: each code is shown for `hold` frames, grey on grey as a phone screen looks to a camera, then the next.
-async function qrVideo(path, texts, { width = 640, height = 480, scale = 7, hold = 30 } = {}) {
+// `lead` empty frames come first: the bar before a guest holds up their phone.
+async function qrVideo(path, texts, { width = 640, height = 480, scale = 7, hold = 30, lead = 0 } = {}) {
   const frames = [];
+  const empty = Buffer.alloc(width * height, 90);
+  const grey = Buffer.alloc((width / 2) * (height / 2), 128);
+  for (let index = 0; index < lead; index += 1) frames.push(Buffer.from('FRAME\n'), empty, grey, grey);
   for (const text of texts) {
     const { modules } = QRCode.create(text, { errorCorrectionLevel: 'Q' });
     const side = (modules.size + 8) * scale;
@@ -54,7 +58,8 @@ test('the scanner fills the screen and, with Keep scanning on, claims two guests
   test.skip(browserName !== 'chromium', 'The fake camera flags are Chromium-only.');
   const [first, second] = [await guestOrder('Okafor'), await guestOrder('Lindqvist')];
   const video = join(directory, 'two.y4m');
-  await qrVideo(video, [link(first), link(second)]);
+  // Two seconds of empty bar first, so Keep scanning is on before the first read (ZXing reads the very first frame).
+  await qrVideo(video, [link(first), link(second)], { lead: 60 });
   const browser = await cameraBrowser(playwright, launchOptions, video);
   try {
     const page = await (await browser.newContext({ permissions: ['camera'], viewport: { width: 390, height: 844 } })).newPage();

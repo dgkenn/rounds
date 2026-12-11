@@ -175,7 +175,7 @@ test('Square on the server: options name the sandbox app, and the page allows on
   assert.deepEqual(options.methods, ['card', 'apple_pay', 'google_pay']);
   assert.ok(!JSON.stringify(options).includes('test-only-token'), 'the access token never reaches the browser');
   const csp = (await fetch(url)).headers.get('content-security-policy');
-  assert.match(csp, /script-src 'self' https:\/\/sandbox\.web\.squarecdn\.com/);
+  assert.match(csp, /script-src 'self' 'wasm-unsafe-eval' https:\/\/sandbox\.web\.squarecdn\.com/);
   assert.doesNotMatch(csp, /squareup\.com[^s]/, 'no production Square host');
 });
 

@@ -40,6 +40,8 @@ const demoPlugin = (role) => ({
         ["if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(error => reportError('error', error, { where: 'service worker' }));", ''],
         // A demo page has no /vendor folder: the bartender page bundles the decoder, the others never scan.
         ...(role === 'bartender' ? [["    if (window.jsQR) return resolve(window.jsQR);", "    return import('jsqr').then((module) => resolve(module.default ?? module), reject);"]] : []),
+        // The demo reads with jsQR only: ZXing's 1 MB of WebAssembly lives in /vendor on the real server.
+        ['  if (navigator.onLine !== false && window.WebAssembly) loadZXing().then(async zxing => {', '  if (false) loadZXing().then(async zxing => {'],
       ]) }));
   },
 });

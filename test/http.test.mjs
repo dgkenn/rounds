@@ -366,3 +366,16 @@ test('break round 5: an oversized body gets a clean 413 that closes the connecti
     assert.notEqual((await post('{}')).status, 413);
   }
 });
+
+test('the ZXing QR decoder is served from this server as WebAssembly, cacheable for a week; app pages stay uncached', async t => {
+  const { url } = await setup(t);
+  const wasm = await fetch(`${url}/vendor/zxing_reader-3.1.8.wasm`);
+  assert.equal(wasm.status, 200);
+  assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+  assert.equal(wasm.headers.get('cache-control'), 'public, max-age=604800, immutable');
+  assert.deepEqual([...new Uint8Array(await wasm.arrayBuffer()).slice(0, 4)], [0, 0x61, 0x73, 0x6d]);
+  const script = await fetch(`${url}/vendor/zxing-reader-3.1.8.js`);
+  assert.equal(script.status, 200);
+  assert.match(await script.text(), /prepareZXingModule/);
+  assert.equal((await fetch(`${url}/app.js`)).headers.get('cache-control'), 'no-store');
+});

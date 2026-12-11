@@ -37,6 +37,10 @@ const files = new Map([
   ['/sw.js', ['sw.js', 'text/javascript; charset=utf-8']],
   // QR decoder for browsers without BarcodeDetector (Safari on iPhone and iPad). Copied by npm run vendor:jsqr.
   ['/vendor/jsQR.js', ['vendor/jsQR.js', 'text/javascript; charset=utf-8']],
+  // The ZXing decoder (zxing-wasm) that reads hard QRs where there is no BarcodeDetector. Copied by npm run vendor:zxing.
+  // The version is in the name, so a browser may keep them for a week (1 MB the bar tablet needn't fetch every load).
+  ['/vendor/zxing-reader-3.1.8.js', ['vendor/zxing-reader-3.1.8.js', 'text/javascript; charset=utf-8', 'public, max-age=604800, immutable']],
+  ['/vendor/zxing_reader-3.1.8.wasm', ['vendor/zxing_reader-3.1.8.wasm', 'application/wasm', 'public, max-age=604800, immutable']],
   ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
   // The privacy policy and support pages the App Store listing links to.
@@ -350,7 +354,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), usb=(), serial=(), hid=(), midi=(), display-capture=(), accelerometer=(), gyroscope=(), magnetometer=()');
     // The hosted app is https only: browsers that have been once never fall back to plain http (security finding 13).
     if (publicHost && req.headers.host === publicHost) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
-    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'${squareCsp.script}; style-src 'self' 'unsafe-inline'${squareCsp.style}; img-src 'self' blob: data:${squareCsp.img}; connect-src 'self'${squareCsp.connect}; font-src 'self'${squareCsp.font}; frame-src ${squareCsp.frame ? squareCsp.frame.trim() : "'none'"}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
+    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${squareCsp.script}; style-src 'self' 'unsafe-inline'${squareCsp.style}; img-src 'self' blob: data:${squareCsp.img}; connect-src 'self'${squareCsp.connect}; font-src 'self'${squareCsp.font}; frame-src ${squareCsp.frame ? squareCsp.frame.trim() : "'none'"}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     res.setHeader('Cache-Control', 'no-store');
     const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
     // A polled read that rarely changes (the menu): an ETag of the exact body, and 304 with no body when the client has it.
@@ -1013,7 +1017,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         return res.end(appLinksFile);
       }
       if (req.method !== 'GET' || !files.has(path)) throw fail(404, 'NOT_FOUND', 'That page does not exist.');
-      const [name, type] = files.get(path);
+      const [name, type, cache] = files.get(path);
+      if (cache) res.setHeader('Cache-Control', cache);
       let content = await readFile(resolve(root, 'public', name));
       // The contact line: ROUNDS_SUPPORT_EMAIL when set (escaped; it is server configuration, not user input).
       if (name === 'privacy.html' || name === 'support.html') content = content.toString('utf8').replaceAll('{{SUPPORT_CONTACT}}', supportContact);

@@ -440,7 +440,9 @@ test('payment options say which provider is on; the simulator needs no card and 
   assert.deepEqual(options.body.data.methods, ['simulated']);
   assert.equal(options.body.data.provider, 'simulator');
   const page = await fetch(new URL('/', (await setup(t)).url));
-  assert.match(page.headers.get('content-security-policy'), /script-src 'self';/);
+  // 'wasm-unsafe-eval' lets the ZXing QR decoder compile its WebAssembly (2026-12-11); JavaScript eval stays blocked.
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self' 'wasm-unsafe-eval';/);
+  assert.doesNotMatch(page.headers.get('content-security-policy'), /[^-]unsafe-eval/);
   assert.match(page.headers.get('content-security-policy'), /frame-src 'none'/);
 });
 
