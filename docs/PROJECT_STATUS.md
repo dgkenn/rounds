@@ -2,6 +2,14 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Marquee lights on big tips at checkout (2026-12-11, user request)
+
+- The 25% and 30% tip buttons, a typed tip of 25% or more, and the Big tip note now wear chasing marquee bulbs, like the big tipper's pickup code. 18%, 20% and No tip don't.
+- Each edge is its own row of bulbs moving clockwise, so they stay round on the wide note. The ring is masked to the edge, so the labels keep their contrast.
+- Reduced motion stops the chase; the bulbs stay.
+- Tests: `big-tip.spec` checks which buttons have the moving lights, and a new test checks reduced motion.
+- **Not verified:** Safari/WebKit rendering of the masked ring. The pickup code's ring uses the same mask.
+
 ## "Being made" and "ready" feel different (2026-12-11, user request)
 
 | | Being made (a bartender took the round) | Ready |

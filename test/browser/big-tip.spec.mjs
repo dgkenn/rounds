@@ -27,6 +27,12 @@ test('suggested tips start at 18%, and a 25% tip gives the guest marquee lights 
   await expect(page.getByRole('button', { name: '15%', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '20%', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.big-tip-note')).toContainText('Tip 25% or more');
+  // The 25%+ buttons and the note wear moving marquee lights too (user, 2026-12-11); 18% and 20% don't.
+  const lights = (name) => page.getByRole('button', { name, exact: true }).evaluate(node => getComputedStyle(node, '::before').animationName);
+  expect(await lights('25%')).toBe('tip-marquee');
+  expect(await lights('30%')).toBe('tip-marquee');
+  expect(await lights('20%')).toBe('none');
+  expect(await page.locator('.big-tip-note').evaluate(node => getComputedStyle(node, '::before').animationName)).toBe('tip-marquee');
   await page.getByRole('button', { name: '25%', exact: true }).click();
   await expect(page.locator('.big-tip-note')).toContainText('Big tip.');
   await page.getByLabel('First name', { exact: true }).fill('Sam');
@@ -87,4 +93,16 @@ test('with big tips switched off, nothing mentions them and the list keeps its o
   // Off: plain first come, first served.
   await expect(page.locator('#waiting-orders .claim-row .guest-last')).toHaveText(['Generous', 'Later']);
   await expect(page.getByText('Big tip', { exact: true })).toHaveCount(0);
+});
+
+test('with reduced motion the tip lights stay still', async ({ page }) => {
+  await start({ bigTip: { minTipBps: 2500 } });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  expect(await page.getByRole('button', { name: '25%', exact: true }).evaluate(node => getComputedStyle(node, '::before').animationName)).toBe('none');
+  // The bulbs are still there, only still.
+  expect(await page.getByRole('button', { name: '25%', exact: true }).evaluate(node => getComputedStyle(node, '::before').backgroundImage)).toContain('radial-gradient');
 });
