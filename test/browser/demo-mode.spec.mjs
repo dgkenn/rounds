@@ -77,27 +77,36 @@ test('in the demo, the bartender scan finds a guest even with no camera and nobo
   expect(errors).toEqual([]);
 });
 
-test('the sign lights letter by letter: a random letter of the logo buzzes every few seconds', async ({ page }) => {
-  await page.goto(`${address}/?venue=small-victories`);
-  const flickered = await page.evaluate(() => new Promise(resolve => {
-    const seen = new Set();
-    new MutationObserver(records => records.forEach(record => record.target.classList.contains('flicker') && seen.add(record.target.textContent)))
-      .observe(document.querySelector('.logo-word'), { subtree: true, attributes: true, attributeFilter: ['class'] });
-    setTimeout(() => resolve([...seen]), 12_000);
-  }));
-  expect(flickered.length).toBeGreaterThan(0);
+// The sign lights as in the marketing videos: the mug, then the ring arc by arc, then "Rounds" letter by letter, then the
+// rays; then it holds, fully lit, with nothing left running (no random flicker, no pour).
+const lit = (page) => page.evaluate(() => {
+  const on = (node) => Number(getComputedStyle(node)[node.tagName === 'tspan' ? 'fillOpacity' : 'opacity']) >= 0.99;
+  const parts = (selector) => [...document.querySelectorAll(`.topbar ${selector}`)].map(on);
+  return { mug: parts('.logo-mug')[0], arcs: parts('.logo-arc'), letters: parts('.logo-word tspan'), rays: parts('.logo-rays')[0] };
 });
+const seek = (page, seconds) => page.evaluate((ms) => {
+  for (const animation of document.getAnimations()) if (animation.effect?.target?.closest?.('.topbar .logo')) { animation.pause(); animation.currentTime = ms; }
+}, seconds * 1000);
 
-test('the sign settles on a full mug: the beer pours once and never drains, overflows or drips', async ({ page }) => {
-  await page.goto(`${address}/?venue=small-victories`);
-  await expect(page.locator('.logo .logo-spill, .logo .logo-drop, .logo .logo-pop')).toHaveCount(0);
-  // The old loop drained the mug from about 6 s and left it empty at 8 s; now it stays full.
-  for (const at of [3000, 8000]) {
-    await page.waitForTimeout(at === 3000 ? 3000 : 5000);
-    // The beer shows through a clip that rises as it pours (SVG animation, so Safari draws it too): full is 55.5 units (the glass and its glow).
-    const fill = await page.locator('.logo .logo-beer-level').evaluate(node => node.height.animVal.value / 55.5);
-    expect(fill).toBeCloseTo(1, 2);
-  }
+test('the sign lights in the order of the videos and holds lit, with nothing left running', async ({ page }) => {
+  await page.goto(address);
+  await page.evaluate(() => document.fonts.ready);
+  await seek(page, 0.3);
+  expect(await lit(page)).toEqual({ mug: true, arcs: [false, false, false, false], letters: [false, false, false, false, false, false], rays: false });
+  await seek(page, 0.95);
+  expect((await lit(page)).arcs).toEqual([true, true, false, false]);
+  await seek(page, 1.53);
+  expect(await lit(page)).toMatchObject({ arcs: [true, true, true, true], letters: [true, true, true, false, false, false], rays: false });
+  await seek(page, 2.5);
+  expect(await lit(page)).toMatchObject({ letters: [true, true, true, true, true, true], rays: true });
+
+  // Played for real: lit and finished after 5 s, and still lit later.
+  await page.reload();
+  await page.waitForTimeout(5200);
+  expect(await lit(page)).toEqual({ mug: true, arcs: [true, true, true, true], letters: [true, true, true, true, true, true], rays: true });
+  expect(await page.evaluate(() => document.getAnimations().filter((animation) => animation.effect?.target?.closest?.('.logo') && animation.playState !== 'finished').length)).toBe(0);
+  await page.waitForTimeout(3000);
+  expect((await lit(page)).letters).toEqual([true, true, true, true, true, true]);
 });
 
 // The server forgets demo sessions on every deploy, restart and sleep. A browser holding an old demo token must open a fresh

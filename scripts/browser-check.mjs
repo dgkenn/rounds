@@ -1,7 +1,7 @@
 // Cross-browser check: opens Rounds in WebKit (the engine of every iPhone browser and Safari) and Chromium, at phone and
 // desktop sizes, and records what a person would see and what went wrong: screenshots of the sign over its first seconds and of
 // each screen, page errors, console errors, failed or 4xx/5xx requests, blocked resources (CSP), the app's own error reports, and a
-// probe of the logo (is the beer full, did the animations finish, is the neon glow there).
+// probe of the logo (is every part lit, did the animations finish, is the neon glow there).
 //
 //   node scripts/browser-check.mjs [--url https://roundsdrinks.onrender.com] [--out dir] [--engines webkit,chromium]
 //
@@ -46,19 +46,18 @@ const pageSetup = () => {
   document.addEventListener('securitypolicyviolation', (event) => window.__violations.push(`${event.violatedDirective} blocked ${event.blockedURI || 'inline'}`));
 };
 
-// The sign after its animations: beer height against the glass (about 0.9 when full), animation states, and the filters.
+// The sign after its animations: how many of its parts are lit (the mug, four ring arcs, the rays and six letters; all of
+// them once it has finished), animation states, and the glow filter.
 const logoProbe = () => {
-  const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
-  const beer = box('.logo-beer');
-  const glass = box('.logo-glass');
+  const parts = [...document.querySelectorAll('.topbar .logo-mug, .topbar .logo-arc, .topbar .logo-rays, .topbar .logo-word tspan')];
+  const lit = parts.filter((part) => Number(getComputedStyle(part)[part.tagName === 'tspan' ? 'fillOpacity' : 'opacity']) >= 0.99).length;
   const style = (selector) => { const node = document.querySelector(selector); return node ? getComputedStyle(node) : null; };
   return {
-    // The pour is a clip rising to 55.5 units (index.html #beer-level); an older sign scaled the beer itself.
-    beerFill: document.querySelector('.logo-beer-level') ? Number((document.querySelector('.logo-beer-level').height.animVal.value / 55.5).toFixed(2))
-      : beer && glass && glass.height ? Number((beer.height / glass.height / 0.85).toFixed(2)) : null,
+    litParts: `${lit}/${parts.length}`,
+    allLit: parts.length > 0 && lit === parts.length,
     animations: document.getAnimations().filter((animation) => animation.effect?.target?.closest?.('.logo'))
       .map((animation) => `${animation.animationName ?? animation.id}:${animation.playState}`),
-    ringFilter: style('.logo-ring')?.filter ?? null,
+    ringFilter: style('.topbar .logo-arc')?.filter ?? null,
     reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
     pacifico: document.fonts.check('74px Pacifico'),
   };
@@ -116,14 +115,14 @@ for (const target of targets) {
   });
   try {
     await page.goto(url, { waitUntil: 'load', timeout: 90_000 });
-    // The sign over its first seconds: tracing, pouring, lit and holding.
-    for (const at of [400, 1600, 4500]) {
-      const waited = at === 400 ? 400 : at === 1600 ? 1200 : 2900;
+    // The sign over its first seconds: the mug lit, the letters striking on, and the whole sign holding lit.
+    for (const at of [400, 1600, 5000]) {
+      const waited = at === 400 ? 400 : at === 1600 ? 1200 : 3400;
       await page.waitForTimeout(waited);
       const file = `${label}-logo-${at}ms.png`;
       const png = await page.locator('.brand').screenshot({ path: join(out, file) });
       result.screenshots.push(file);
-      if (at === 4500) result.logo = { ...(await page.evaluate(logoProbe)), litShare: await litShare(page, png) };
+      if (at === 5000) result.logo = { ...(await page.evaluate(logoProbe)), litShare: await litShare(page, png) };
     }
     const file = `${label}-home.png`;
     await page.screenshot({ path: join(out, file), fullPage: true });
@@ -148,9 +147,9 @@ for (const target of targets) {
   }
   for (const report of result.reports) result.problems.push(`app reported ${report.kind}: ${report.message} [${report.where}]`);
   if (result.logo) {
-    if (result.logo.beerFill !== null && result.logo.beerFill < 0.95) result.problems.push(`logo: beer is not full after 4.5 s (beer/glass height ${result.logo.beerFill})`);
-    const stuck = result.logo.animations.filter((entry) => !entry.endsWith(':finished') && !/letter-buzz/.test(entry));
-    if (stuck.length) result.problems.push(`logo: animations not finished after 4.5 s: ${stuck.join(', ')}`);
+    if (!result.logo.allLit) result.problems.push(`logo: not fully lit after 5 s (${result.logo.litParts} parts lit)`);
+    const stuck = result.logo.animations.filter((entry) => !entry.endsWith(':finished'));
+    if (stuck.length) result.problems.push(`logo: animations not finished after 5 s: ${stuck.join(', ')}`);
     if (!result.logo.pacifico) result.problems.push('logo: the Pacifico font did not load');
   }
   results.push(result);
@@ -168,7 +167,7 @@ for (const result of results) {
 const lines = [`# Browser check: ${live ? url : 'this commit on a local server'}`, '', `Taken ${new Date().toISOString()}${process.env.GITHUB_SHA ? ` at ${process.env.GITHUB_SHA.slice(0, 7)}` : ''}.`, ''];
 for (const result of results) {
   lines.push(`## ${result.target} (${result.engine} ${result.version})`, '');
-  if (result.logo) lines.push(`Logo: beer/glass ${result.logo.beerFill}, lit ${result.logo.litShare}, font ${result.logo.pacifico ? 'loaded' : 'missing'}, animations ${result.logo.animations.join(' ') || 'none'}`, '');
+  if (result.logo) lines.push(`Logo: parts lit ${result.logo.litParts}, lit share ${result.logo.litShare}, font ${result.logo.pacifico ? 'loaded' : 'missing'}, animations ${result.logo.animations.join(' ') || 'none'}`, '');
   lines.push(...(result.problems.length ? result.problems.map((problem) => `- PROBLEM ${problem}`) : ['- no problems']), '');
   lines.push(`Screenshots: ${result.screenshots.join(', ')}`, '');
 }

@@ -187,8 +187,9 @@ async function checkProblems() {
   for (const face of document.fonts ?? []) if (face.status === 'error') problems.push(`font ${face.family} failed to load`);
   if (document.querySelector('.logo')) {
     if (!document.getElementById('neon-ring') || !document.getElementById('neon-word')) problems.push('logo glow filters are missing');
-    const level = document.querySelector('.logo-beer-level');
-    if (level && level.height.animVal.value < 55) problems.push(`logo beer is not full (${Math.round(level.height.animVal.value)} of 55.5)`);
+    const dark = [...document.querySelectorAll('.topbar .logo-mug, .topbar .logo-arc, .topbar .logo-rays, .topbar .logo-word tspan')]
+      .filter(part => Number(getComputedStyle(part)[part.tagName === 'tspan' ? 'fillOpacity' : 'opacity']) < 0.99).length;
+    if (dark) problems.push(`logo is not fully lit (${dark} part${dark === 1 ? '' : 's'} dark)`);
   }
   try { if (state.loading) problems.push('still on "Loading the workspace" after 15 s'); } catch { problems.push('the app did not start'); }
   // A page served from an old service-worker cache keeps old code: compare its cache with the one the site serves now.
@@ -3920,27 +3921,31 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 watchVersionPress();
 loadAppInfo();
 
-// The sign's tired tube: every few seconds one random letter of "Rounds" buzzes (styles.css, letter-buzz). Sometimes two.
-function flickerLogo() {
-  const letters = [...document.querySelectorAll('.logo-word tspan')];
-  if (!letters.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const buzz = () => {
-    const picks = Math.random() < 0.2 ? 2 : 1;
-    for (let index = 0; index < picks; index += 1) {
-      const letter = letters[Math.floor(Math.random() * letters.length)];
-      letter.classList.remove('flicker');
-      letter.getBoundingClientRect();
-      letter.classList.add('flicker');
-      letter.addEventListener('animationend', () => letter.classList.remove('flicker'), { once: true });
-    }
-    setTimeout(buzz, 1400 + Math.random() * 3600);
-  };
-  setTimeout(buzz, 3200);
+// The iPhone app's launch: the launch screen shows the sign's dark tubes; the page puts the same sign in the same place,
+// hides the launch screen, and lets the sign light as in the marketing videos (styles.css, .boot-sign). Then it fades
+// out. A tap skips it. Once per app launch, never in a browser and not under reduced motion.
+function bootSign() {
+  if (!nativeApp) return;
+  let shown = false;
+  try { shown = sessionStorage.getItem('rounds:boot') === '1'; sessionStorage.setItem('rounds:boot', '1'); } catch { /* Shown every load instead. */ }
+  const hideSplash = () => native('SplashScreen', 'hide', { fadeOutDuration: 150 }).catch(error => reportError('native', error, { where: 'launch screen' }));
+  const sign = document.querySelector('.topbar .logo');
+  if (shown || !sign || matchMedia('(prefers-reduced-motion: reduce)').matches) { hideSplash(); return; }
+  const boot = document.createElement('div');
+  boot.className = 'boot-sign';
+  boot.setAttribute('aria-hidden', 'true');
+  // The copy shares the header's filters by id, so it drops its own <defs>.
+  const copy = sign.cloneNode(true);
+  copy.querySelector('defs')?.remove();
+  boot.append(copy);
+  document.body.append(boot);
+  const finish = () => { boot.classList.add('done'); setTimeout(() => boot.remove(), 450); };
+  boot.addEventListener('pointerdown', finish, { once: true });
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    hideSplash();
+    boot.classList.add('playing');
+    setTimeout(finish, 3000);
+  }));
 }
-flickerLogo();
-// The beer's pour is SVG animation (see styles.css): under reduced motion the sign is shown at its end, a full mug.
-if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-  const sign = document.querySelector('.logo');
-  try { sign?.setCurrentTime?.(10); sign?.pauseAnimations?.(); } catch { /* The resting state is already a full mug. */ }
-}
+bootSign();
 start();

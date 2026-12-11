@@ -58,3 +58,30 @@ test('in the iPhone app nothing sits under the status bar, the Dynamic Island or
   expect(sheet.y).toBeGreaterThanOrEqual(top);
   expect(under(await pinned(page))).toEqual([]);
 });
+
+// The app's launch: the launch screen shows the sign's dark tubes; the page puts the same sign full screen, hides the
+// launch screen, lights the sign as in the marketing videos, then fades out to the app. Once per launch.
+test('in the iPhone app, the launch plays the sign once, full screen, then shows the app', async ({ browser }) => {
+  const page = await iphone(browser);
+  await page.addInitScript(() => {
+    window.nativeCalls = [];
+    window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'ios',
+      nativePromise: (plugin, method) => { window.nativeCalls.push(`${plugin}.${method}`); return Promise.resolve({}); } };
+  });
+  await page.goto(address);
+  const boot = page.locator('.boot-sign');
+  await expect(boot).toHaveClass(/playing/);
+  expect(await page.evaluate(() => window.nativeCalls)).toContain('SplashScreen.hide');
+  // Centred and 38% of the longer side wide: where the launch screen draws the dark tubes.
+  const box = await boot.locator('.logo').boundingBox();
+  expect(Math.abs(box.width - 0.38 * height)).toBeLessThan(2);
+  expect(Math.abs(box.x + box.width / 2 - width / 2)).toBeLessThan(2);
+  expect(Math.abs(box.y + box.height / 2 - height / 2)).toBeLessThan(2);
+  await expect(boot).toHaveCount(0, { timeout: 5000 });
+  await expect(page.locator('.topbar .brand')).toBeVisible();
+  // Reloading within the same launch goes straight to the app.
+  await page.reload();
+  await page.waitForTimeout(400);
+  await expect(page.locator('.boot-sign')).toHaveCount(0);
+  expect(await page.evaluate(() => window.nativeCalls)).toContain('SplashScreen.hide');
+});

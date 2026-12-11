@@ -1,8 +1,7 @@
-// Renders the App Store icon (1024 px, square, no transparency: iOS rounds the corners itself) and the launch
-// splash (2732 px) as the lit bar sign from the site's header (public/index.html .logo, styled in public/styles.css):
-// white-hot tubes with a coloured bloom, the pink ring with the mug, and "Rounds" in script. On the icon the word sits
-// across the top left, in front of the ring, which breaks behind the letters like a real sign's tubes. Run from the
-// repository root:
+// Renders the App Store icon (1024 px, square, no transparency: iOS rounds the corners itself) as the lit bar sign
+// (white-hot tubes with a coloured bloom, the pink ring with the mug, and "Rounds" in script), and the launch splash
+// (2732 px) as the header's sign unlit (see splashPage below). On the icon the word sits across the top left, in front
+// of the ring, which breaks behind the letters like a real sign's tubes. Run from the repository root:
 //   node ios-app/scripts/make-icons.mjs [--preview=<dir>]
 // --preview also writes the icon masked to iOS's rounded shape at home-screen sizes, for checking by eye.
 // Needs Playwright's Chromium (PW_CHROMIUM to point at another build) and ffmpeg (FFMPEG) to drop the alpha channel.
@@ -55,18 +54,17 @@ const iconPage = () => {
   </svg></body></html>`;
 };
 
-// Splash: the header sign as it is (viewBox 24 50 374 116), centred. The launch screen fills the phone with this square
-// (scaleAspectFill), so a portrait iPhone shows only the middle ~46% of its width: the sign is 38% wide to fit inside that.
-const splashPage = (size) => {
-  const width = Math.round(size * 0.38), k = width / 374 * 0.9;
-  return `<!doctype html><html><head><style>${style(k, 5.5, 1.8)} body { width: ${size}px; height: ${size}px; display: grid; place-items: center; }
-  .word { font-size: 74px; }</style></head><body>
-  <svg width="${width}" viewBox="24 50 374 116" style="overflow: visible">
-    <path class="ring" d="M82 58a52 52 0 1 1-.01 0"/>
-    <g transform="translate(82 112) rotate(-12) scale(1.08) translate(-31 -40)">${mug}</g>
-    <text class="word" x="160" y="138">Rounds</text>
-  </svg></body></html>`;
-};
+// Splash: the header sign's dark tubes (public/index.html, .logo-off), before it lights. The launch screen fills the phone
+// with this square (scaleAspectFill), so the sign is 38% of the square, centred: the app then puts the same sign, 38% of
+// the screen's longer side wide, centred on the same background (styles.css .boot-sign) and lights it, so nothing jumps.
+const header = await readFile('public/index.html', 'utf8');
+const viewBox = header.match(/<svg class="logo" viewBox="([^"]+)"/)[1];
+const darkTubes = header.slice(header.indexOf('<g class="logo-off">'), header.indexOf('<g class="logo-on">'));
+const splashPage = (size) => `<!doctype html><html><head><style>${style(1, 5, 1.8)}
+  body { width: ${size}px; height: ${size}px; display: grid; place-items: center; }
+  .logo-off path { stroke: #222D55; stroke-width: 5; } .logo-off .logo-off-foam { stroke-width: 4.5; }
+  .logo-off text { font-family: Pacifico; font-size: 74px; fill: #1A2350; }</style></head><body>
+  <svg width="${Math.round(size * 0.38)}" viewBox="${viewBox}" style="overflow: visible">${darkTubes}</svg></body></html>`;
 
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 const work = await mkdtemp(join(tmpdir(), 'rounds-icons-'));

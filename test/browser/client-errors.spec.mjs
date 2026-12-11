@@ -119,10 +119,10 @@ test('blocked scripts, missing files, logged errors and failed self-checks are r
     document.body.append(Object.assign(document.createElement('script'), { src: 'https://cdn.evil.example/x.js' }));
     document.body.append(Object.assign(document.createElement('img'), { src: '/missing-picture.png?for=jane.doe@example.com' }));
     console.error('Checkout widget failed', { name: 'Jane Doe' });
-    // The sign shown half full, as a broken pour would leave it.
-    const level = document.querySelector('.logo-beer-level');
-    level.querySelectorAll('animate').forEach((node) => node.remove());
-    level.setAttribute('height', '20');
+    // One tube of the sign left dark, as a broken animation would leave it.
+    const arc = document.querySelector('.topbar .logo-arc-2');
+    arc.style.animation = 'none';
+    arc.style.opacity = '0';
   });
   await expect.poll(() => logged().map((entry) => entry.kind), { timeout: 25_000 }).toEqual(expect.arrayContaining(['csp', 'resource', 'console', 'request', 'check', 'visit']));
   const find = (kind) => logged().find((entry) => entry.kind === kind);
@@ -132,7 +132,7 @@ test('blocked scripts, missing files, logged errors and failed self-checks are r
     .toEqual(['img did not load: /missing-picture.png', 'script did not load: cdn.evil.example/x.js']);
   expect(find('console').message).toBe('Checkout widget failed [object]');
   expect(find('request')).toMatchObject({ status: 500, requestId: 'feedbeef' });
-  expect(find('check')).toMatchObject({ message: 'logo beer is not full (20 of 55.5)', where: 'self-check' });
+  expect(find('check')).toMatchObject({ message: 'logo is not fully lit (1 part dark)', where: 'self-check' });
   expect(find('visit').message).toBe('opened; 1 check failed');
   // Every report says which device it came from, coarsely.
   expect(find('visit')).toMatchObject({ os: 'Linux', viewport: '390x844', motion: 'normal', online: true });
