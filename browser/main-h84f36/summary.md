@@ -1,26 +1,26 @@
 # Browser check: this commit on a local server
 
-Taken 2026-12-11T19:32:41.293Z at 5e2aa17.
+Taken 2026-12-11T19:36:16.940Z at 177ce14.
 
 ## webkit-iphone (webkit 27.2)
 
-Logo: parts lit 10/12, lit share 0.702, font loaded, animations tube-on:finished tube-on:finished tube-on:finished tube-on:finished tube-on:finished rays-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished
+Logo: parts lit 12/12, lit share 0.726, font loaded, animations none
 
-- PROBLEM logo: not fully lit after 5 s (10/12 parts lit)
+- no problems
 
 Screenshots: webkit-iphone-logo-400ms.png, webkit-iphone-logo-1600ms.png, webkit-iphone-logo-5000ms.png, webkit-iphone-home.png, webkit-iphone-bartender.png, webkit-iphone-manager.png
 
 ## webkit-desktop (webkit 27.2)
 
-Logo: parts lit 10/12, lit share 0.704, font loaded, animations tube-on:finished tube-on:finished tube-on:finished tube-on:finished tube-on:finished rays-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished
+Logo: parts lit 12/12, lit share 0.728, font loaded, animations none
 
-- PROBLEM logo: not fully lit after 5 s (10/12 parts lit)
+- no problems
 
 Screenshots: webkit-desktop-logo-400ms.png, webkit-desktop-logo-1600ms.png, webkit-desktop-logo-5000ms.png, webkit-desktop-home.png, webkit-desktop-bartender.png, webkit-desktop-manager.png
 
 ## chromium-phone (chromium 159.0.8154.6)
 
-Logo: parts lit 12/12, lit share 0.728, font loaded, animations tube-on:finished tube-on:finished tube-on:finished tube-on:finished tube-on:finished rays-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished letter-on:finished
+Logo: parts lit 12/12, lit share 0.728, font loaded, animations none
 
 - no problems
 
