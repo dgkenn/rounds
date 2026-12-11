@@ -1455,6 +1455,7 @@ export class RoundsService {
       const lines = this.#tabLines(tab.id);
       if (guest) {
         requireCondition(config.tabSelfOrder, 409, 'self_order_off', 'This bar takes tab orders at the bar. Tell your bartender what you’d like.');
+        requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
         const waiting = lines.filter((line) => line.removed_at === null && isRequest(line)).length;
         requireCondition(waiting < config.maxOpenRounds, 409, 'too_many_requests',
           `You have ${waiting} ${waiting === 1 ? 'drink' : 'drinks'} waiting for the bartender. Order more once they’re poured.`);
@@ -1491,11 +1492,13 @@ export class RoundsService {
         idempotencyKey, item.id, item.name, item.price, item.prepSeconds, modifier, item.externalId ?? null, actor.id, now, guest ? now : null);
       // A tip covers the drinks on the tab when the guest picked it. A drink added after that clears the pick (and any walk-out
       // ask), so the guest picks again for the new total: neither a 0% picked before drinking nor a drink slipped in after the
-      // guest asked to close can stand (game-the-system round). A guest ordering is plainly still here, so the same applies.
-      const repick = tab.tip_bps !== null || tab.left_asked_at !== null;
+      // guest asked to close can stand (game-the-system round). A guest's request changes neither: nothing is charged until it
+      // is poured, and the pour clears them (S4). Otherwise ordering and cancelling would restart the walk-out wait, and a
+      // turned-down request would cost the guest the tip they picked (review finding).
+      const repick = !guest && (tab.tip_bps !== null || tab.left_asked_at !== null);
       const changes = { ...(repick && { tip_bps: null, close_requested_at: null, left_asked_at: null }), ...(spot !== undefined && spot !== null && { spot }) };
       if (guest) {
-        this.#advanceTab(tab, changes, 'tab.drink_requested', actor.id, { lineId, itemId: item.id, unitPrice: item.price, ...(repick && { tipCleared: true }) });
+        this.#advanceTab(tab, changes, 'tab.drink_requested', actor.id, { lineId, itemId: item.id, unitPrice: item.price });
         const who = `${tab.customer_first_name ?? tab.customer_name}${(changes.spot ?? tab.spot) ? `, ${spotLabel(changes.spot ?? tab.spot)}` : ''}`;
         this.#queueNotice(tab.venue_id, { role: 'bartender' }, { kind: 'tab-request', title: 'Drink request',
           body: `${who}: ${item.name}${modifier ? ` (${modifier})` : ''}.`, url: '/', collapseId: `request-${lineId}` });

@@ -35,7 +35,7 @@ Design: [2026-12-11-self-service-tabs-and-preferences-design.md](superpowers/spe
 - The shell cache is v33.
 
 **Tests.**
-- `test/self-service-tabs.test.mjs` (20 tests):
+- `test/self-service-tabs.test.mjs` (21 tests):
   - S1–S7;
   - each preference;
   - seat validation;
@@ -45,6 +45,27 @@ Design: [2026-12-11-self-service-tabs-and-preferences-design.md](superpowers/spe
 - `test/browser/self-service.spec.mjs`: scan → open → order → pour / turn down → close; Preferences at 390 px.
 - Tenant-isolation routes include the two new actions.
 - Rule changes in existing tests: none. The browser specs that saved settings from Overview now open Preferences first.
+
+**Independent review.** It found two defects, both fixed test-first:
+- A guest's own request was clearing their picked tip and the walk-out ask. Ordering and cancelling restarted the 15-minute wait, and a turned-down request cost the guest their chosen tip (25% instead). Now only a pour clears them (S4).
+- Phone requests were still accepted while the bar was paused. They are now refused (`venue_paused`).
+
+**Mutation checks.** All 21 broken guards turned a test red:
+- the S1 reserve;
+- the S2 drop at close;
+- the S5 tip owner;
+- the S4 repick on a pour;
+- no repick on a request;
+- the door ID check, both ways;
+- phone ordering, the request cap and rounds per guest;
+- scan-to-claim, hand-offs, tabs-only, saved cards and walk-out close;
+- a guest removing a poured drink;
+- the pause;
+- the spot range;
+- the `poured_once` trigger;
+- a pour after closing.
+
+**Runs.** `npm test`: 397 tests, 396 pass, 1 skipped, 0 fail. Browser: 82/82. The tabs spec's saved-card test now counts the tab's lines, not every "Vodka soda" on the page, because the guest's order menu lists it too.
 
 **Not verified.** Printing seat codes from the hosted app (a manager signed in on the live site); push notices for requests on a real phone.
 

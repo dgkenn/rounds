@@ -333,3 +333,33 @@ test('S2: the last-call auto-close drops requests nobody poured and captures onl
   assert.deepEqual(order.items.map((item) => item.itemId), ['common0']);
   assert.equal(order.money.subtotal, 1100);
 });
+
+test('review: a request alone never clears the guest’s tip or a walk-out ask; only a pour does (S4)', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  service.addTabLine(bartender, tab.id, drink());
+  service.askGuestToClose(bartender, tab.id, {});
+  const asked = service.getTab(guest, tab.id).leftAskedAt;
+  // Order and cancel at once: the 15-minute wait does not start over.
+  await service.orderTabLine(guest, tab.id, want());
+  const [line] = waiting(service.getTab(guest, tab.id));
+  service.removeTabLine(guest, tab.id, { lineId: line.id });
+  assert.equal(service.getTab(guest, tab.id).leftAskedAt, asked);
+  // A picked tip survives a request that is turned down: the guest is closed at their 15%, not 25%.
+  service.requestTabClose(guest, tab.id, { tipBps: 1500 });
+  await service.orderTabLine(guest, tab.id, want());
+  const [next] = waiting(service.getTab(guest, tab.id));
+  service.removeTabLine(bartender, tab.id, { lineId: next.id });
+  const view = service.getTab(bartender, tab.id);
+  assert.equal(view.tipBps, 1500);
+  assert.equal(view.closeRequested, true);
+  const closed = await service.closeTab(bartender, tab.id, { version: view.version });
+  assert.equal(service.getOrder(manager, closed.order.id).money.tip, centsAtRate(1100, 1500));
+});
+
+test('review: no phone requests while the bar is paused', async (t) => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  service.updateConfig(manager, { paused: true });
+  await assert.rejects(service.orderTabLine(guest, tab.id, want()), code('venue_paused'));
+});

@@ -240,7 +240,8 @@ test('a guest who saves their card never has to approve more room: the bartender
     await expect(bar.getByRole('button', { name: 'Remove Vodka soda' })).toHaveCount(added);
   }
   await expect(bar.getByText('Waiting for guest')).toHaveCount(0);
-  await expect(guest.getByText('Vodka soda')).toHaveCount(6, { timeout: 15_000 });
+  // The tab's lines, not the guest's own order menu (which also lists Vodka soda since phone ordering).
+  await expect(guest.locator('.receipt-line', { hasText: 'Vodka soda' })).toHaveCount(6, { timeout: 15_000 });
   await expect(guest.getByText(/needs more room|almost full/)).toHaveCount(0);
   await shot(guest, '12-guest-saved-card-tab');
   await guest.getByRole('button', { name: 'Remove saved card' }).click();
