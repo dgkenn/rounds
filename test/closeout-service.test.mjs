@@ -503,3 +503,13 @@ test('an open tab blocks issuing its night’s close-out until it is closed', as
   await service.closeTab(bartender, tab.id, { version: tab.version, defaultTip: true });
   assert.equal(service.issueCloseout(manager, tab.businessDate).sheet.blockers.length, 0);
 });
+
+test('a hand-off in an issued close-out cannot be undone (undo is for the 2 minutes before anything is counted)', async (t) => {
+  const { service } = setup(t);
+  const [espresso] = await toastVenue(service);
+  let order = await sell(service, [espresso]);
+  order = await service.prepare(bartender, order.id, { version: order.version, itemId: order.items[0].id, prepared: true });
+  order = await service.serve(bartender, order.id, { version: order.version, eligible: true });
+  service.issueCloseout(manager, order.businessDate);
+  await assert.rejects(service.unserve(bartender, order.id, { version: order.version }), code('in_closeout'));
+});

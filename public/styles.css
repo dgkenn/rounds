@@ -905,3 +905,21 @@ body.bar-mode .bar-board .back-button { min-height: 56px; }
 .diag-when { color: var(--faint); font-size: .8rem; }
 .diag-ref { min-height: 1.5em; margin: 0; }
 .diag-plain textarea { width: 100%; font: .8rem/1.4 ui-monospace, Menlo, monospace; background: var(--wood); color: var(--text); border: 1px solid var(--grain); border-radius: var(--r-control); padding: 8px; }
+
+/* Bartender History: tonight's rounds, what happened, Undo hand-off for 2 minutes, the timeline. */
+.history-row { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--edge); border-radius: var(--r-sheet); background: var(--bartop-raised); }
+.history-head { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: center; }
+.history-head h3 { margin: 0; font-size: 1.2rem; overflow-wrap: anywhere; }
+.history-head p { margin: 0; color: var(--muted); }
+.history-time { font-variant-numeric: tabular-nums; font-size: .85rem; }
+.history-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.history-actions .btn { min-height: 56px; flex: 1 1 140px; }
+.timeline { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.timeline li { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--grain); }
+.timeline-time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .85rem; }
+.timeline-who { color: var(--muted); font-size: .85rem; }
+.history-drinks { margin: 0; padding-left: 1.2em; }
+.panel-details > summary { min-height: 56px; display: flex; align-items: center; padding: 0 14px; border: 1px solid var(--edge); border-radius: var(--r-control); cursor: pointer; font-weight: 700; }
+.panel-details[open] > summary { margin-bottom: 10px; }
+.grant-form { padding: 12px; border: 1px solid var(--grain-strong); border-radius: var(--r-sheet); }
+.grant-form h3 { margin: 0; }

@@ -141,6 +141,11 @@ const backoff =(attempt) => Math.min(60_000, 1000 * 2 ** Math.min(6, attempt - 1
 import { centsAtRate } from './money.mjs';
 const activePayments = new Set(['capture_requested', 'capture_outcome_unknown', 'capture_confirmed']);
 const auditInterval = 10 * 60_000;
+const centsText = (cents) => `$${(cents / 100).toFixed(2)}`;
+// A hand-off can be undone for 2 minutes (owner decision, 2026-12-11). The per-order POS hand-off waits out the window.
+const undoWindow = 2 * 60_000;
+// Permissions a manager can give a bartender (staff_grants). Limits apply to refunds only.
+const grantNames = Object.freeze(['refund', 'eighty_six', 'undo_others', 'history_all']);
 const capturedPayments = new Set(['capture_confirmed', 'partially_refunded', 'fully_refunded', 'refund_requested', 'refund_outcome_unknown']);
 
 export class DomainError extends Error {
@@ -379,7 +384,9 @@ export class RoundsService {
   }
 
   setItemAvailability(actor, request) {
-    requireActor(actor, this.#staff, 'manager');
+    requireActor(actor, this.#staff, 'manager', 'bartender');
+    requireCondition(actor.role === 'manager' || this.#grant(actor, 'eighty_six'), 403, 'forbidden',
+      'Taking a drink off the menu needs a manager, or a manager’s permission.');
     expectInput(request);
     const { itemId, available } = request;
     requireCondition(typeof available === 'boolean', 422, 'invalid_availability', 'Availability must be true or false.');
@@ -653,7 +660,7 @@ export class RoundsService {
       ...(customerToken && { claimToken: row.claim_token }),
       ...(!staff && row.owner_id && { bartenderName: this.#bartenderName(row.venue_id, row.owner_id) }), createdAt: row.created_at, updatedAt: row.updated_at,
       expiresAt: row.expires_at, closedAt: row.closed_at, confirmed: row.confirmed_at !== null,
-      issue: row.service_issue ? (staff ? JSON.parse(row.service_issue) : { reason: JSON.parse(row.service_issue).reason }) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route }),
+      issue: row.service_issue ? (staff ? JSON.parse(row.service_issue) : { reason: JSON.parse(row.service_issue).reason }) : null, ...(staff && { businessDate: row.business_date, posRoute: row.pos_route, fromTab: row.tab_id !== null }),
       ...(this.#black && { recognition: JSON.parse(row.checkout_request).tipBps >= this.#black.minTipBps ? 'black' : 'standard' }),
       ...(this.#bigTip && { bigTip: JSON.parse(row.checkout_request).tipBps >= this.#bigTip.minTipBps }),
       ...(staff && this.#rankFields(row, ranking ?? this.#ranking(row.venue_id))) };
@@ -695,6 +702,114 @@ export class RoundsService {
   }
 
   // A manager marks a guest who has ordered or opened a tab at this bar as a VIP here (head start in "Rounds to claim").
+  // Undo a hand-off (the wrong guest got the round). Only the round's bartender (or a manager, or the undo_others grant),
+  // within the window, before the guest confirms, with the capture confirmed and no refund, and before a close-out covers
+  // it. Money is untouched: the round goes back to ready and a new event says who undid it and how long after.
+  async unserve(actor, id, request) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    expectInput(request);
+    transaction(this.#db, () => {
+      const order = this.#scopedOrder(actor, id);
+      expectVersion(order, request.version);
+      requireCondition(order.fulfillment === 'served' && order.tab_id === null && order.closed_at !== null, 409, 'not_handed_off',
+        'This round has not been handed off.');
+      requireCondition(actor.role === 'manager' || order.owner_id === actor.id || this.#grant(actor, 'undo_others'), 403, 'not_your_round',
+        'Only the bartender who handed it off, or a manager, can undo this.');
+      requireCondition(order.confirmed_at === null, 409, 'guest_confirmed', 'The guest confirmed they got it, so the hand-off stands.');
+      requireCondition(order.payment_state === 'capture_confirmed', 409, 'undo_blocked', 'A refund is on this round, so the hand-off stands.');
+      const sent = this.#db.prepare("SELECT 1 FROM outbox WHERE order_id = ? AND type = 'pos_serve'").get(id);
+      requireCondition(Date.now() - order.closed_at <= undoWindow && !sent, 409, 'undo_window_closed',
+        'A hand-off can be undone for 2 minutes. Ask a manager to sort it out.');
+      // On an issued sheet (not yet entered) or already rung in.
+      const counted = this.#db.prepare(`SELECT 1 FROM closeouts, json_each(closeouts.sheet, '$.orders') AS member
+        WHERE closeouts.venue_id = ? AND closeouts.state != 'draft' AND member.value = ?`).get(order.venue_id, id)
+        || this.#db.prepare("SELECT 1 FROM closeout_members WHERE venue_id = ? AND kind = 'sale' AND ref = ?").get(order.venue_id, id);
+      requireCondition(!counted, 409, 'in_closeout', 'Tonight’s close-out already includes this round, so the hand-off stands.');
+      const served = this.#db.prepare("SELECT actor_id FROM events WHERE order_id = ? AND type = 'round_served' ORDER BY id DESC LIMIT 1").get(id);
+      this.#advance(order, { fulfillment: 'ready', closed_at: null }, 'round_unserved', actor.id,
+        { servedBy: served?.actor_id ?? order.owner_id, servedAt: order.closed_at, secondsAfter: Math.round((Date.now() - order.closed_at) / 1000) });
+    });
+    return this.getOrder(actor, id);
+  }
+
+  // A served round's POS hand-off, once it can no longer be undone. Idempotent: one pos_serve per order.
+  #sendServedToPos(order) {
+    if (order.fulfillment !== 'served' || order.tab_id !== null || order.pos_route === 'toast_closeout') return;
+    if (this.#db.prepare("SELECT 1 FROM outbox WHERE order_id = ? AND type = 'pos_serve'").get(order.id)) return;
+    this.#enqueuePos(order, 'pos_serve', {});
+  }
+
+  // An order's timeline from the event journal. Bartenders read their own rounds; others need the history_all grant.
+  orderEvents(actor, id) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    const order = this.#scopedOrder(actor, id);
+    requireCondition(actor.role === 'manager' || order.owner_id === actor.id || this.#grant(actor, 'history_all'), 403, 'not_your_round',
+      'This round’s history is for its bartender and managers.');
+    return this.#db.prepare('SELECT * FROM events WHERE order_id = ? ORDER BY id').all(id)
+      .map((row) => ({ type: row.type, actorId: row.actor_id, at: row.created_at, version: row.version, detail: JSON.parse(row.detail) }));
+  }
+
+  // Permissions, per bartender, set by a manager.
+  #grant(actor, name) {
+    return this.#db.prepare('SELECT * FROM staff_grants WHERE venue_id = ? AND user_id = ? AND grant_name = ?').get(actor.venueId, actor.id, name) ?? null;
+  }
+
+  #grants(venueId) {
+    return this.#db.prepare('SELECT * FROM staff_grants WHERE venue_id = ? ORDER BY user_id, grant_name').all(venueId)
+      .map((row) => ({ userId: row.user_id, grant: row.grant_name, perOrder: row.per_order, perShift: row.per_shift, setBy: row.set_by, setAt: row.set_at }));
+  }
+
+  grantsFor(actor) {
+    requireActor(actor, this.#staff, 'bartender', 'manager');
+    if (actor.role === 'manager') return Object.fromEntries(grantNames.map((name) => [name, { perOrder: null, perShift: null }]));
+    return Object.fromEntries(this.#grants(actor.venueId).filter((row) => row.userId === actor.id)
+      .map((row) => [row.grant, { perOrder: row.perOrder, perShift: row.perShift }]));
+  }
+
+  setGrant(actor, request) {
+    requireActor(actor, this.#staff, 'manager');
+    expectInput(request);
+    const { userId, grant, on } = request;
+    const perOrder = request.perOrder ?? null;
+    const perShift = request.perShift ?? null;
+    const limit = (value) => value === null || (Number.isSafeInteger(value) && value > 0 && value <= 10_000_000);
+    requireCondition(grantNames.includes(grant) && typeof on === 'boolean' && limit(perOrder) && limit(perShift)
+      && (grant === 'refund' || (perOrder === null && perShift === null)), 422, 'invalid_grant',
+      'Choose a permission and on or off. Refund limits are whole cents.');
+    requireCondition(typeof userId === 'string' && this.#staff.isBartender(actor.venueId, userId), 404, 'staff_not_found',
+      'That person is not a bartender at this bar.');
+    transaction(this.#db, () => {
+      if (on) {
+        this.#db.prepare(`INSERT INTO staff_grants(venue_id, user_id, grant_name, per_order, per_shift, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(venue_id, user_id, grant_name) DO UPDATE SET per_order = excluded.per_order, per_shift = excluded.per_shift,
+            set_by = excluded.set_by, set_at = excluded.set_at`).run(actor.venueId, userId, grant, perOrder, perShift, actor.id, Date.now());
+      } else {
+        this.#db.prepare('DELETE FROM staff_grants WHERE venue_id = ? AND user_id = ? AND grant_name = ?').run(actor.venueId, userId, grant);
+      }
+      this.#event(actor.venueId, null, 'staff_grant_set', actor.id, null, { userId, grant, on, perOrder, perShift });
+    });
+    return this.#grants(actor.venueId);
+  }
+
+  // Someone removed from a bar's staff keeps no permissions there.
+  forgetStaffGrants(venueId, userId) {
+    this.#db.prepare('DELETE FROM staff_grants WHERE venue_id = ? AND user_id = ?').run(venueId, userId);
+  }
+
+  // Every undone hand-off in the last day, for the manager to spot misuse: who, which round, how long after, how often.
+  #undos(venueId) {
+    const entries = this.#db.prepare(`SELECT events.*, orders.number FROM events JOIN orders ON orders.id = events.order_id
+      WHERE events.venue_id = ? AND events.type = 'round_unserved' AND events.created_at >= ? ORDER BY events.id DESC`).all(venueId, Date.now() - 24 * 3600_000)
+      .map((row) => {
+        const detail = JSON.parse(row.detail);
+        return { orderId: row.order_id, orderNumber: row.number, actorId: row.actor_id, servedBy: detail.servedBy ?? null,
+          secondsAfter: detail.secondsAfter ?? null, at: row.created_at };
+      });
+    const byActor = {};
+    for (const entry of entries) byActor[entry.actorId] = (byActor[entry.actorId] ?? 0) + 1;
+    return { entries, byActor };
+  }
+
   markVip(actor, request) {
     requireActor(actor, this.#staff, 'manager');
     expectInput(request);
@@ -955,7 +1070,8 @@ export class RoundsService {
       requireCondition(order.fulfillment === 'ready' && this.#lines(id).every((line) => line.prepared === 1),
         409, 'round_not_ready', 'Prepare every drink before handoff.');
       this.#advance(order, { fulfillment: 'served', closed_at: Date.now() }, 'round_served', actor.id, { eligibilityConfirmed: eligibility });
-      if (order.pos_route !== 'toast_closeout') this.#enqueuePos(order, 'pos_serve', {});
+      // The POS hand-off is queued once the undo window ends (or sooner, see #sendServedToPos), so an undone hand-off never
+      // reaches the POS and nothing sent has to be taken back.
     });
     return this.getOrder(actor, id);
   }
@@ -967,6 +1083,8 @@ export class RoundsService {
       requireCondition(order.fulfillment === 'served', 409, 'round_not_served', 'The bartender has not recorded handoff.');
       if (order.confirmed_at !== null) return;
       this.#advance(order, { confirmed_at: Date.now() }, 'receipt_acknowledged', actor.id);
+      // The guest has it: the hand-off can no longer be undone, so the POS needn't wait.
+      this.#sendServedToPos(this.#order(id));
     });
     return this.getOrder(actor, id);
   }
@@ -1045,12 +1163,16 @@ export class RoundsService {
   }
 
   async refund(actor, id, request) {
-    requireActor(actor, this.#staff, 'manager');
+    requireActor(actor, this.#staff, 'manager', 'bartender');
     expectInput(request);
     const { version, amount, idempotencyKey } = request;
     expectKey(idempotencyKey);
     requireCondition(Number.isSafeInteger(amount) && amount > 0, 422, 'invalid_refund', 'Enter a positive refund amount in whole cents.');
     const key = transaction(this.#db, () => {
+      // A bartender refunds only with the manager's grant, inside its limits (checked here, in the same transaction as the
+      // reservation, so two quick refunds can't together pass the shift limit).
+      const grant = actor.role === 'bartender' ? this.#grant(actor, 'refund') : null;
+      requireCondition(actor.role === 'manager' || grant, 403, 'forbidden', 'Refunds need a manager, or a manager’s permission. Ask a manager.');
       const order = this.#scopedOrder(actor, id);
       const existing = this.#db.prepare(`SELECT key, params FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND client_key = ?`)
         .get(id, idempotencyKey);
@@ -1059,6 +1181,15 @@ export class RoundsService {
         return existing.key;
       }
       expectVersion(order, version);
+      const shift = businessDate(Date.now(), this.config(order.venue_id));
+      if (grant) {
+        requireCondition(grant.per_order === null || amount <= grant.per_order, 403, 'refund_over_limit',
+          `Your refund limit is ${centsText(grant.per_order)} per order. Ask a manager.`);
+        const used = this.#db.prepare(`SELECT COALESCE(SUM(json_extract(detail, '$.amount')), 0) AS cents FROM events
+          WHERE venue_id = ? AND actor_id = ? AND type = 'refund_requested' AND json_extract(detail, '$.businessDate') = ?`).get(order.venue_id, actor.id, shift).cents;
+        requireCondition(grant.per_shift === null || used + amount <= grant.per_shift, 403, 'refund_over_limit',
+          `That would pass your refund limit of ${centsText(grant.per_shift)} tonight (${centsText(used)} used). Ask a manager.`);
+      }
       requireCondition(capturedPayments.has(order.payment_state), 409, 'refund_blocked', 'A confirmed capture is required for refunds.');
       requireCondition(this.payments.refundableHere?.(order.provider_id, order.venue_id) !== false, 409, 'refund_other_account',
         'This order was paid to the bar’s previous Square account, which Rounds no longer has access to. Refund it in that account’s Square Dashboard. Nothing was refunded here.');
@@ -1067,8 +1198,10 @@ export class RoundsService {
       requireCondition(amount <= JSON.parse(order.money).total - order.refunded - reservation,
         422, 'refund_exceeds_balance', 'This amount exceeds the unreserved refundable balance.');
       requireCondition(reservation === 0, 409, 'refund_pending', 'Resolve the current refund before starting another.');
+      // A refund ends the undo window: the hand-off goes to the POS first, so the POS sees sale, hand-off, refund in order.
+      if (order.fulfillment === 'served') this.#sendServedToPos(order);
       this.#advance(order, { payment_state: 'refund_requested', fulfillment: order.fulfillment === 'served' ? 'served' : 'held' },
-        'refund_requested', actor.id, { amount });
+        'refund_requested', actor.id, { amount, businessDate: shift });
       // Refunds come out of the bar's part first; only money past it comes back out of Rounds' share. So a drink refunded is
       // the bar's alone, a full refund returns all of Rounds' share however it is split into steps, and the bar never pays out
       // more than it was paid (review finding 1). Earlier refunds followed the same rule, so what Rounds already returned
@@ -1920,6 +2053,7 @@ export class RoundsService {
     requireCondition(typeof userId === 'string' && userId.length > 0, 422, 'invalid_person', 'Which account to forget is missing.');
     const { pushSubscriptions, appDevices } = this.forgetAppDevices(userId);
     this.#db.prepare('DELETE FROM venue_vips WHERE customer_id = ?').run(userId);
+    this.#db.prepare('DELETE FROM staff_grants WHERE user_id = ?').run(userId);
     // A saved card on an open tab is removed with the account, so no bigger hold is ever placed on it. The tab itself stays
     // open within the hold the guest approved; the bartender closes it as usual.
     const released = transaction(this.#db, () => this.#db.prepare('SELECT id, venue_id, version FROM tabs WHERE customer_id = ?').all(userId)
@@ -2804,6 +2938,11 @@ export class RoundsService {
       const expired = this.#db.prepare(`SELECT * FROM orders WHERE payment_state = 'authorization_confirmed' AND expires_at <= ?
         AND (? IS NULL OR venue_id = ?)`).all(Date.now(), venueId, venueId);
       expired.forEach((order) => this.#startVoid(order, 'payment-worker', true));
+      // Hand-offs past their undo window go to the POS (force doesn't shorten the window).
+      this.#db.prepare(`SELECT * FROM orders WHERE fulfillment = 'served' AND tab_id IS NULL AND (pos_route IS NULL OR pos_route != 'toast_closeout')
+        AND closed_at <= ? AND closed_at >= ? AND (? IS NULL OR venue_id = ?)
+        AND NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.order_id = orders.id AND outbox.type = 'pos_serve')`)
+        .all(Date.now() - undoWindow, Date.now() - 7 * 24 * 3600_000, venueId, venueId).forEach((order) => this.#sendServedToPos(order));
     });
     const payments = this.#db.prepare(`SELECT op.key FROM payment_operations AS op JOIN orders ON orders.id = op.order_id
       WHERE op.state IN ('pending','unknown') AND (? OR op.next_attempt_at <= ?) AND (? IS NULL OR orders.venue_id = ?)
@@ -2966,9 +3105,11 @@ export class RoundsService {
         AND closeouts.state IN ('verified','waived')`).all(venueId).map((row) => row.ref));
     const posByOrder = new Map(this.simulator.posOrders(venueId).map((pos) => [pos.order_id, pos]));
     const posSales = new Set();
+    const posHandoffs = new Set();
     const syncedPos = new Map();
     for (const row of outbox) {
       if (row.type === 'pos_sale') posSales.add(row.order_id);
+      if (row.type === 'pos_serve') posHandoffs.add(row.order_id);
       if (row.state !== 'synced') {
         finding(row.last_error?.startsWith('permanent:') ? 'error' : 'warning', 'pos_unsynced',
           `POS operation ${row.type} is ${row.state}.`, row.order_id);
@@ -3020,8 +3161,10 @@ export class RoundsService {
       if (sync && (!pos || pos.id !== sync.external_id || pos.revision < sync.paid_revision)) {
         finding('error', 'pos_record_mismatch', 'The POS order differs from its last acknowledged revision.', order.id);
       }
+      // A hand-off still inside its undo window has not been sent to the POS yet (#sendServedToPos), so the POS is not
+      // expected to show it served until its pos_serve is queued.
       if (order.pos_state === 'synced' && pos && (pos.refunded !== order.refunded ||
-        Boolean(pos.served) !== (order.fulfillment === 'served') || pos.revision !== sync?.paid_revision)) {
+        Boolean(pos.served) !== (order.fulfillment === 'served' && posHandoffs.has(order.id)) || pos.revision !== sync?.paid_revision)) {
         finding('error', 'pos_state_mismatch', 'The synced POS record does not match the order’s refunds or handoff.', order.id);
       }
     }
@@ -3105,6 +3248,8 @@ export class RoundsService {
           createdAt: row.created_at, detail: JSON.parse(row.detail) })),
       reconciliation: this.#compareSimulator(actor.venueId, accounting),
       vips: this.#vips(actor.venueId),
+      grants: this.#grants(actor.venueId),
+      undos: this.#undos(actor.venueId),
       closeoutExport: this.#closeoutExport(actor.venueId, accounting),
       integrations: [
         this.payments.kind === 'simulator'

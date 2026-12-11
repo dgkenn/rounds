@@ -493,6 +493,12 @@ export function openRoundsDb(path) {
   addColumn('venue_config', 'big_tip_bps', 'INTEGER NOT NULL DEFAULT 2500 CHECK(big_tip_bps BETWEEN 1500 AND 5000)');
   db.exec(`CREATE TABLE IF NOT EXISTS venue_vips (venue_id TEXT NOT NULL, customer_id TEXT NOT NULL, name TEXT NOT NULL,
     marked_by TEXT NOT NULL, marked_at INTEGER NOT NULL, PRIMARY KEY (venue_id, customer_id))`);
+  // What a bartender may do beyond the basics, set per person by a manager (docs/superpowers/specs/2026-12-11-bartender-app-strategy.md
+  // §9). Limits are whole cents; NULL means no limit. Every change is also an event.
+  db.exec(`CREATE TABLE IF NOT EXISTS staff_grants (venue_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    grant_name TEXT NOT NULL CHECK(grant_name IN ('refund','eighty_six','undo_others','history_all')),
+    per_order INTEGER CHECK(per_order IS NULL OR per_order > 0), per_shift INTEGER CHECK(per_shift IS NULL OR per_shift > 0),
+    set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (venue_id, user_id, grant_name)) STRICT`);
   // Monitoring (src/alerts.mjs). A manager's phone can subscribe to alerts; guests' subscriptions stay 'customer'.
   addColumn('push_subscriptions', 'role', "TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','manager'))");
   // One row per alert condition, so a restart neither re-sends open alerts nor forgets to say when they clear.

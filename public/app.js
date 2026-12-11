@@ -295,7 +295,7 @@ const state = {
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
   directory: [], staffAdmin: null, inviteLink: null, venueQr: '', spotQr: null,
-  customerView: 'menu', managerView: 'overview', barView: null, makeBy: null, ticketMore: '', category: 'Popular', search: '',
+  customerView: 'menu', managerView: 'overview', barView: null, makeBy: null, grants: {}, historyScope: 'mine', ticketMore: '', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabOrderSearch: '', tabChecked: new Set(), pushKey: null, spot: null,
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -626,7 +626,7 @@ async function loadWorkspace() {
     if (version !== workspaceVersion) return;
     state.loading = false;
     render();
-    if (role !== 'customer' && state.session) loadDirectory(version);
+    if (role !== 'customer' && state.session) { loadDirectory(version); loadGrants(version); }
     await refresh({ quiet: false });
     await consumeClaimLink();
   } catch (error) {
@@ -638,6 +638,17 @@ async function loadWorkspace() {
     render();
     toast(error.message, 'warning');
   }
+}
+
+// What this bartender may do beyond the basics (set by a manager). The server checks every action; this only decides what
+// to show.
+async function loadGrants(version) {
+  try {
+    const grants = await request('/grants');
+    if (version !== workspaceVersion) return;
+    state.grants = grants && typeof grants === 'object' ? grants : {};
+    render();
+  } catch { state.grants = {}; }
 }
 
 // Staff names for transfers, tips and the event log.
@@ -655,7 +666,7 @@ async function restoreWorkspace(version, actor) {
     read(accountKey('orders', actor), []),
     read(accountKey(actor.role === 'customer' ? 'basket' : 'dashboard', actor)),
   ]);
-  const refunds = actor.role === 'manager' ? await read(accountKey('refunds', actor), {}) : {};
+  const refunds = actor.role !== 'customer' ? await read(accountKey('refunds', actor), {}) : {};
   if (version !== workspaceVersion) return;
   state.orders = orders;
   if (actor.role === 'customer') {
@@ -667,7 +678,8 @@ async function restoreWorkspace(version, actor) {
       }
     }
   }
-  if (actor.role === 'manager') [state.dashboard, state.refunds] = [local, refunds];
+  state.refunds = refunds;
+  if (actor.role === 'manager') state.dashboard = local;
 }
 
 const activeRefreshes = new Set();
@@ -1625,7 +1637,7 @@ const scannerReady = () => (Boolean(navigator.mediaDevices?.getUserMedia) && win
 
 function barLane(mine) {
   const chosen = state.barView === 'tabs' && !tabsLane() ? null : state.barView;
-  const lane = ['new', 'making', 'tabs'].includes(chosen) ? chosen : mine.length ? 'making' : 'new';
+  const lane = ['new', 'making', 'tabs', 'history'].includes(chosen) ? chosen : mine.length ? 'making' : 'new';
   // Wide screens always show New, so the main column shows Making instead.
   return barWide() && lane === 'new' ? 'making' : lane;
 }
@@ -1634,9 +1646,8 @@ function laneBar(lane, counts) {
   const item = (key, label, number) => `<button type="button" class="lane${lane === key ? ' selected' : ''}" data-action="bar-view" data-value="${key}" aria-pressed="${lane === key}"><span class="lane-label">${label}</span>${number ? `<span class="lane-count">${number}</span>` : ''}</button>`;
   const scan = scannerReady() ? option(`${icon('scan')}<span>Scan</span>`, 'scan', '', { className: 'lane lane-scan', disabled: prohibited(), ariaLabel: 'Scan QR code' }) : '';
   const items = barWide()
-    ? [item('making', 'Making', counts.making), tabsLane() ? item('tabs', 'Tabs', counts.tabs) : '']
-    : [item('new', 'New', counts.new), scan, item('making', 'Making', counts.making), tabsLane() ? item('tabs', 'Tabs', counts.tabs) : ''];
-  if (barWide() && !tabsLane()) return '';
+    ? [item('making', 'Making', counts.making), tabsLane() ? item('tabs', 'Tabs', counts.tabs) : '', item('history', 'History', 0)]
+    : [item('new', 'New', counts.new), scan, item('making', 'Making', counts.making), tabsLane() ? item('tabs', 'Tabs', counts.tabs) : '', item('history', 'History', 0)];
   return `<nav class="lane-bar" aria-label="Bar lanes">${items.join('')}</nav>`;
 }
 
@@ -1658,8 +1669,8 @@ function bartenderWorkspace() {
     const list = makeBy() === 'drink' && captured.length ? drinkBoard(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.');
     return `${by}${list}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}`;
   };
-  const main = lane === 'tabs' ? tabsBoard() : making();
-  const label = lane === 'tabs' ? 'Tabs' : 'Making';
+  const main = lane === 'tabs' ? tabsBoard() : lane === 'history' ? historyBoard() : making();
+  const label = lane === 'tabs' ? 'Tabs' : lane === 'history' ? 'History' : 'Making';
   const board = barWide()
     ? `<div class="bar-board is-wide"><section class="bar-main stack" aria-label="${label}">${laneBar(lane, counts)}${main}</section>${claimPanel()}</div>`
     : `<div class="bar-board is-phone">${lane === 'new' ? claimPanel() : `<section class="bar-main stack" aria-label="${label}">${main}</section>`}${laneBar(lane, counts)}</div>`;
@@ -1755,6 +1766,73 @@ function prepLine(order, line, text, ariaLabel) {
 function lineTask(order, line) {
   const text = `<strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}</strong>${line.modifier ? `<small>${escape(line.modifier)}</small>` : ''}`;
   return prepLine(order, line, text, `${line.prepared ? 'Undo preparation of' : 'Mark prepared'} ${line.name} for order ${order.word} ${order.number}`);
+}
+
+// History: tonight's rounds from the list the device already has (18 hours). Mine by default; the whole bar with the
+// manager's grant. A hand-off can be undone for 2 minutes (owner decision, 2026-12-11); every undo is an event the
+// manager reviews.
+const undoWindowMs = 2 * 60_000;
+const undoLeft = order => order.fulfillment === 'served' && order.closedAt ? undoWindowMs - (Date.now() - Number(order.closedAt)) : 0;
+const canUndoHandoff = order => order.fulfillment === 'served' && !order.fromTab && !order.confirmed && order.payment.state === 'capture_confirmed'
+  && undoLeft(order) > 0 && (order.ownerId === state.session?.actor.id || state.role === 'manager' || Boolean(state.grants.undo_others));
+const mmss = ms => { const seconds = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
+const historyWhat = order => order.fulfillment === 'served' ? (order.fromTab ? 'Tab closed' : order.confirmed ? 'Handed off · guest confirmed' : 'Handed off')
+  : order.fulfillment === 'held' ? `Held${order.issue ? `: ${human(order.issue.reason)}` : ''}` : statusWords[order.fulfillment] ?? human(order.fulfillment);
+
+let historyTimer;
+function historyBoard() {
+  const me = state.session?.actor.id;
+  const whole = state.historyScope === 'bar' && Boolean(state.grants.history_all);
+  const rows = state.orders.filter(order => order.ownerId && (whole || order.ownerId === me))
+    .sort((a, b) => Number(b.closedAt ?? b.createdAt) - Number(a.closedAt ?? a.createdAt));
+  const scope = state.grants.history_all ? `<div class="make-by" role="group" aria-label="Whose rounds">${[['mine', 'Mine'], ['bar', 'Whole bar']].map(([key, label]) => option(label, 'history-scope', key, { className: `make-by-button${(whole ? 'bar' : 'mine') === key ? ' selected' : ''}`, pressed: (whole ? 'bar' : 'mine') === key })).join('')}</div>` : '';
+  const list = rows.map(order => {
+    const label = `${order.word} ${order.number}`;
+    const guest = order.lastName || (order.customerName !== 'Guest' ? order.customerName : '');
+    const undoable = canUndoHandoff(order);
+    const refundable = state.grants.refund && ['capture_confirmed', 'partially_refunded'].includes(order.payment.state) && !order.fromTab;
+    const actions = [
+      undoable ? option(`Undo hand-off · ${mmss(undoLeft(order))} left`, 'unserve', order.id, { className: 'btn btn-primary', disabled: prohibited(), ariaLabel: `Undo hand-off of order ${label}` }) : '',
+      option('Details', 'history-detail', order.id, { className: 'btn btn-quiet', ariaLabel: `Details for order ${label}` }),
+      refundable ? option('Refund', 'refund', order.id, { className: 'btn btn-quiet', disabled: prohibited(), ariaLabel: `Refund order ${label}` }) : '',
+    ].join('');
+    return `<article class="history-row"><div class="history-head">${identity(order)}<div><p class="history-time">${escape(clock(Number(order.closedAt ?? order.createdAt)))}${whole && order.ownerId !== me ? ` · ${escape(staffName(order.ownerId))}` : ''}</p><h3>${escape(guest || say(order.word))}</h3><p>${escape(historyWhat(order))} · ${money(order.money.total)}</p><div class="chip-row">${paymentChip(order)}</div></div></div><div class="history-actions">${actions}</div></article>`;
+  }).join('');
+  // The "left" countdown on an undo button ticks while one is on screen.
+  clearTimeout(historyTimer);
+  if (rows.some(canUndoHandoff)) historyTimer = setTimeout(() => { if (state.barView === 'history') render(); }, 1000);
+  const eightySix = state.grants.eighty_six ? `<details class="panel-details"><summary>86 a drink</summary>${availabilityPanel()}</details>` : '';
+  return `${scope}${list || empty('Nothing yet tonight', 'Rounds you claim show here, with what happened to each.')}${eightySix}`;
+}
+
+function undoHandoff(id) {
+  const order = findOrder(id);
+  if (!order) return;
+  return mutateOrder(order, 'unserve', { version: order.version }, 'Hand-off undone. The round is back in Ready.');
+}
+
+// A round's timeline from the event journal: who claimed, charged, made, handed off, undid or refunded it, and when.
+const eventWords = {
+  authorization_requested: 'Ordered', authorization_confirmed: 'Card held', round_claimed: 'Claimed', capture_requested: 'Charging',
+  capture_confirmed: 'Charged', preparation_updated: 'Drink marked', round_served: 'Handed off', round_unserved: 'Hand-off undone',
+  receipt_acknowledged: 'Guest confirmed', refund_requested: 'Refund started', refund_confirmed: 'Refunded', ownership_transferred: 'Transferred',
+  held: 'Held', service_resumed: 'Resumed', pos_synced: 'Sent to the POS', pos_blocked: 'POS waiting',
+};
+function eventLine(event) {
+  const who = /^(bartender|manager|owner)/.test(event.actorId) || state.directory.some(person => person.id === event.actorId) ? staffName(event.actorId)
+    : event.actorId.includes('worker') || event.actorId === 'system' ? 'Rounds' : 'Guest';
+  const detail = event.type === 'preparation_updated' ? (event.detail.prepared ? 'made' : 'not made')
+    : event.type === 'round_unserved' ? `${event.detail.secondsAfter}s after the hand-off`
+    : Number.isSafeInteger(event.detail.amount) ? money(event.detail.amount) : '';
+  return `<li><span class="timeline-time">${escape(clock(event.at))}</span><span><strong>${escape(eventWords[event.type] ?? human(event.type))}</strong>${detail ? ` · ${escape(detail)}` : ''}</span><span class="timeline-who">${escape(who)}</span></li>`;
+}
+async function historyDetail(id) {
+  const order = findOrder(id);
+  if (!order) return;
+  let events = [];
+  try { events = await request(`/orders/${encodeURIComponent(id)}/events`); } catch (error) { toast(error.message, 'warning'); return; }
+  const drinks = order.items.map(line => `<li>${escape(line.name)}${line.modifier ? ` <small>${escape(line.modifier)}</small>` : ''}</li>`).join('');
+  openDialog(`${order.color} ${order.number} · ${order.lastName || order.customerName}`, `<div class="stack"><ul class="history-drinks">${drinks}</ul>${priceLines(order.money)}<h3>What happened</h3><ol class="timeline">${events.map(eventLine).join('')}</ol></div>`);
 }
 
 // By drink: one tile per drink and option across my paid rounds still being made. Each order line is one drink.
@@ -1871,7 +1949,7 @@ async function makeBatch() {
         }
       }
     } finally {
-      if (done.length) { cue('tick'); offerUndo(`${done.length} ${name} made`, done); }
+      if (done.length) { cue('tick'); offerUndo(`${done.length} ${name} made`, () => unmake(done)); }
     }
   });
   if (!batch) return;
@@ -1883,20 +1961,23 @@ async function makeBatch() {
   redrawBatch();
 }
 
-// After "Made", an undo bar for 8 s. Undo sends "not made" for exactly those drinks: a new action, history is kept.
+// After "Made" or a hand-off, an undo bar for 8 s. Undo is a new action with its own event; history is kept.
 let undo = null;
 let undoTimer;
-function offerUndo(text, lines) {
+function offerUndo(text, run) {
   clearTimeout(undoTimer);
-  undo = { text, lines };
+  undo = { text, run };
   undoTimer = setTimeout(() => { undo = null; render(); }, 8000);
 }
 const undoBar = () => undo ? `<div class="undo-bar" role="status"><span>${escape(undo.text)}</span>${option('Undo', 'undo-made', '', { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Undo: ${undo.text}` })}</div>` : '';
-function undoMade() {
-  const lines = undo?.lines ?? [];
+function undoLast() {
+  const run = undo?.run;
   undo = null;
   clearTimeout(undoTimer);
-  if (!lines.length) return render();
+  return run ? run() : render();
+}
+// "Not made" for exactly these drinks.
+function unmake(lines) {
   return perform(async () => {
     for (const { orderId, lineId } of lines) {
       const order = findOrder(orderId);
@@ -1926,7 +2007,7 @@ function managerWorkspace() {
     ...(hosted() ? [[state.payOptions?.platform ? 'Payments, staff & QR' : 'Staff & bar QR', 'manager-view', 'staff', staffView]] : []),
   ], 'Manager views');
   const metricGrid = metrics && overview ? `<div class="metric-grid manager-metrics">${metric('Orders', metrics.orders)}${metric('Charged', money(metrics.captured), 'lime')}${metric('Refunded', money(metrics.refunded))}${metric('Waiting for POS', metrics.pendingPos, metrics.pendingPos ? 'amber' : '')}${metric('Payments to check', metrics.uncertainPayments, metrics.uncertainPayments ? 'amber' : '')}${metric('Books', metrics.ledgerBalance ? money(metrics.ledgerBalance) : 'Balanced', metrics.ledgerBalance ? 'amber' : '')}</div>` : '';
-  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : prefsView ? preferencesPanel() : refundPanel();
+  const panel = overview ? `<div class="manager-layout">${controlsPanel()}${integrationPanel(dashboard)}${undoAuditPanel()}</div>` : activity ? syncPanel(dashboard) : menuView ? `<div class="stack">${menuSourcePanel()}${availabilityPanel()}</div>` : closeoutView ? closeoutPanel() : staffView ? staffPanel() : prefsView ? `${preferencesPanel()}${permissionsPanel()}` : refundPanel();
   return `<h1 class="sr-only">Venue operations</h1>${tabs}${metricGrid}${panel}`;
 }
 
@@ -2171,6 +2252,56 @@ function extraAction(path, body, success, after) {
 }
 
 // Manager → Preferences: how this bar runs. Every switch is enforced by the server; the app only shows it.
+// Bartender permissions, per person (owner decisions 2026-12-11: refunds and 86 only if the manager grants them, with the
+// manager's limits). The server enforces each one; this panel only sets them.
+const grantLabels = [
+  ['refund', 'Refunds', 'Refund rounds, up to the limits below.'],
+  ['eighty_six', '86 a drink', 'Take a drink off the menu, and put it back.'],
+  ['undo_others', 'Undo others’ hand-offs', 'Within 2 minutes, like their own.'],
+  ['history_all', 'Whole-bar history', 'See every bartender’s rounds tonight, not only their own.'],
+];
+function permissionsPanel() {
+  const grants = state.dashboard?.grants ?? [];
+  const bartenders = (state.directory.length ? state.directory : []).filter(person => person.role === 'bartender');
+  if (!bartenders.length) return '';
+  const off = prohibited() ? ' disabled' : '';
+  const forms = bartenders.map(person => {
+    const mine = Object.fromEntries(grants.filter(row => row.userId === person.id).map(row => [row.grant, row]));
+    const dollars = cents => cents ? (cents / 100).toFixed(2) : '';
+    const checks = grantLabels.map(([key, label, hint]) => `<label class="check-field"><input type="checkbox" name="${key}"${mine[key] ? ' checked' : ''}${off}><span>${label}<small>${hint}</small></span></label>`).join('');
+    return `<form class="grant-form stack" data-user="${escape(person.id)}"><h3>${escape(person.name)}</h3>${checks}
+      <div class="name-grid"><div class="field"><label for="per-order-${escape(person.id)}">Refund limit per order ($)</label><input id="per-order-${escape(person.id)}" name="perOrder" type="text" inputmode="decimal" placeholder="No limit" value="${dollars(mine.refund?.perOrder)}"${off}></div>
+      <div class="field"><label for="per-shift-${escape(person.id)}">Refund limit per night ($)</label><input id="per-shift-${escape(person.id)}" name="perShift" type="text" inputmode="decimal" placeholder="No limit" value="${dollars(mine.refund?.perShift)}"${off}></div></div>
+      ${option(`Save ${escape(person.name)}’s permissions`, 'grant-save', person.id, { className: 'btn', disabled: prohibited() })}</form>`;
+  }).join('');
+  return `<section class="panel" id="permissions">${panelHeading('Bartender permissions')}<div class="panel-body stack"><p class="fine-print">Everything else (claim, make, hand off, tabs) every bartender can do. Changes are logged.</p>${forms}</div></section>`;
+}
+
+function saveGrants(userId) {
+  const form = [...document.querySelectorAll('.grant-form')].find(entry => entry.dataset.user === userId);
+  if (!form) return;
+  const data = new FormData(form);
+  const limit = name => { const text = String(data.get(name) ?? '').trim(); return text ? asCents(text) : null; };
+  const [perOrder, perShift] = [limit('perOrder'), limit('perShift')];
+  if ([perOrder, perShift].some(value => value !== null && (!Number.isSafeInteger(value) || value < 1))) { toast('Enter refund limits in dollars, like 15 or 15.00, or leave them empty.', 'warning'); return; }
+  return perform(async () => {
+    for (const [grant] of grantLabels) {
+      const on = data.get(grant) === 'on';
+      await request('/grants', { method: 'POST', body: { userId, grant, on, ...(grant === 'refund' && on ? { perOrder, perShift } : {}) } });
+    }
+    await loadExtras({ redraw: false });
+  }, 'Permissions saved.');
+}
+
+// Every undone hand-off in the last day, so a manager can spot misuse.
+function undoAuditPanel() {
+  const undos = state.dashboard?.undos;
+  if (!undos) return '';
+  const counts = Object.entries(undos.byActor ?? {}).sort((a, b) => b[1] - a[1]).map(([id, n]) => chip(`${staffName(id)}: ${n}`, n >= 3 ? 'warning' : '')).join('');
+  const rows = undos.entries.map(entry => `<div class="list-row"><div><strong>${escape(staffName(entry.actorId))} undid #${escape(entry.orderNumber)}</strong><p>${escape(clock(entry.at))} · ${entry.secondsAfter ?? '?'}s after ${escape(staffName(entry.servedBy) ?? 'the bartender')} handed it off</p></div></div>`).join('');
+  return `<section class="panel">${panelHeading('Undone hand-offs', chip(undos.entries.length ? `${undos.entries.length} in 24 h` : 'None'))}<div class="panel-body stack">${undos.entries.length ? `<div class="chip-row">${counts}</div>${rows}` : '<p class="fine-print">No hand-offs were undone in the last 24 hours. Each one shows here with who, which round and how long after.</p>'}</div></section>`;
+}
+
 function preferencesPanel() {
   const config = state.config;
   if (!config) return `<section class="panel">${panelHeading('Preferences')}${empty('Preferences didn’t load', 'They load when Rounds reconnects.')}</section>`;
@@ -2997,7 +3128,11 @@ function mutateOrder(order, action, body, message) {
     else if (action === 'prepare') cue('tick');
     else if (action === 'serve') cue('served');
     if (action === 'claim') state.barView = 'making';
-    if (action === 'serve') state.barView = null;
+    if (action === 'serve') {
+      state.barView = null;
+      const who = result.lastName || (result.customerName !== 'Guest' ? result.customerName : '');
+      offerUndo(`Handed off ${result.color} ${result.number}${who ? ` to ${who}` : ''}`, () => undoHandoff(result.id));
+    }
     if (action === 'claim') {
       state.scanToken = '';
       state.scanOrder = '';
@@ -3882,7 +4017,11 @@ const actionHandlers = {
   batch: key => openBatch(key),
   'batch-step': step => { if (batch) { batch.made = Math.min(batch.lines.length, Math.max(1, batch.made + Number(step))); redrawBatch(); } },
   'batch-add': () => { if (batch) { const added = batchNew(); batch.lines.push(...added.map(({ order, line }) => ({ orderId: order.id, lineId: line.id }))); batch.made += added.length; redrawBatch(); } },
-  'undo-made': () => undoMade(),
+  'undo-made': () => undoLast(),
+  unserve: id => undoHandoff(id),
+  'history-scope': scope => { state.historyScope = scope === 'bar' ? 'bar' : 'mine'; render(); },
+  'history-detail': id => historyDetail(id),
+  'grant-save': userId => saveGrants(userId),
   'ticket-more': id => { state.ticketMore = state.ticketMore === id ? '' : id; render(); },
   'prepare-all': id => prepareAll(id),
   'choose-order': id => { state.currentOrder = id; render(); },

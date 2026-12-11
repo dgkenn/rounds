@@ -32,6 +32,9 @@ const ROUTES = [
   ['GET', '/api/orders'], ['GET', '/api/dashboard'], ['POST', '/api/orders'], ['POST', '/api/menu/availability'], ['POST', '/api/config'],
   // VIP marks: managers only, per bar, and only for a guest who ordered at that bar (test/claim-ranking.test.mjs).
   ['POST', '/api/vips'],
+  ['GET', '/api/grants'],
+  ['POST', '/api/grants'],
+  ['GET', '/api/orders/:id/events'],
   // The ops status takes no session at all, only ROUNDS_OPS_TOKEN (test/ops-alerts.test.mjs: token, 404 when off, no guest data).
   ['GET', '/api/ops/status'],
   // Diagnostics read: ops token only, no session (test/client-errors.test.mjs: 404 without a token, 403 with a wrong one).
@@ -53,7 +56,7 @@ const ROUTES = [
   ['GET', '/api/square/connection'], ['POST', '/api/square/connect'], ['POST', '/api/square/location'], ['POST', '/api/square/disconnect'],
   ['GET', '/api/square/oauth/callback'],
   ['GET', '/api/orders/:id'], ['GET', '/api/orders/:id/qr'],
-  ...['claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume'].map((action) => ['POST', `/api/orders/:id/${action}`]),
+  ...['claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume', 'unserve'].map((action) => ['POST', `/api/orders/:id/${action}`]),
 ];
 
 test('every API route in src/server.mjs is listed here', async () => {
@@ -71,7 +74,8 @@ test('every API route in src/server.mjs is listed here', async () => {
   for (const action of ['entered', 'verify', 'waive']) assert.ok(listed.has(`/api/closeouts/:id/${action}`));
   // Account actions are dispatched by name inside one route.
   for (const action of [...source.matchAll(/action === '([a-z-]+)'/g)].map((match) => match[1])) {
-    if (['qr'].includes(action)) continue;
+    // Order sub-routes (qr, events) are matched the same way; they are listed above as order routes.
+    if (['qr'].includes(action) || listed.has(`/api/orders/:id/${action}`)) continue;
     assert.ok(listed.has(`/api/account/${action}`), `account action ${action}`);
   }
 });
@@ -143,6 +147,8 @@ function recordRoutes(f) {
     ['POST', `/api/orders/${captured.id}/confirm`, {}],
     ['POST', `/api/orders/${captured.id}/issue`, { version: captured.version, reason: 'customer_absent' }],
     ['POST', `/api/orders/${captured.id}/resume`, { version: captured.version }],
+    ['POST', `/api/orders/${captured.id}/unserve`, { version: captured.version }],
+    ['GET', `/api/orders/${captured.id}/events`],
     ['GET', `/api/tabs/${tab.id}`], ['GET', `/api/tabs/${tab.id}/qr`],
     ['POST', `/api/tabs/${tab.id}/drinks`, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true }],
     ['POST', `/api/tabs/${tab.id}/remove`, { lineId: tab.lines[0].id }],

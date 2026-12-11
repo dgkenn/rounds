@@ -51,7 +51,7 @@ const files = new Map([
 const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
   order: 'orderTabLine', pour: 'pourTabRequest' });
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
-  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
+  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve' });
 // URL action → close-out service method.
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
@@ -755,7 +755,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           return json(200, { data: identity.staffOverview(actor.venueId) });
         }
         if (req.method === 'POST' && path === '/api/staff/invites/revoke') { const body = await bodyOf(req); requireOwner(); identity.revokeInvite(actor.venueId, body.id); return json(200, { data: identity.staffOverview(actor.venueId) }); }
-        if (req.method === 'POST' && path === '/api/staff/remove') { const body = await bodyOf(req); requireOwner(); identity.removeStaff(actor.venueId, body.userId); if (typeof body.userId === 'string') service.forgetAppDevices(body.userId, { venueId: actor.venueId, roles: ['bartender', 'manager'] }); return json(200, { data: identity.staffOverview(actor.venueId) }); }
+        if (req.method === 'POST' && path === '/api/staff/remove') { const body = await bodyOf(req); requireOwner(); identity.removeStaff(actor.venueId, body.userId); if (typeof body.userId === 'string') { service.forgetAppDevices(body.userId, { venueId: actor.venueId, roles: ['bartender', 'manager'] }); service.forgetStaffGrants(actor.venueId, body.userId); } return json(200, { data: identity.staffOverview(actor.venueId) }); }
         if (req.method === 'GET' && path === '/api/venue-qr') {
           if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
           // The QR to print for the bar: it opens Rounds at this venue's menu. With ?spot=bar-7 or table-3 (Preferences → seats and
@@ -781,6 +781,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/menu/availability') return json(200, { data: svc.setItemAvailability(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/config') return json(200, { data: svc.updateConfig(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/vips') return json(200, { data: svc.markVip(actor, await bodyOf(req)) });
+        if (req.method === 'GET' && path === '/api/grants') return json(200, { data: svc.grantsFor(actor) });
+        if (req.method === 'POST' && path === '/api/grants') return json(200, { data: svc.setGrant(actor, await bodyOf(req)) });
         if (req.method === 'POST' && path === '/api/provider/check') { await bodyOf(req); return json(200, { data: await svc.checkProviderNow(actor) }); }
         if (req.method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
           await bodyOf(req);
@@ -860,10 +862,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           }
           if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await svc[tabActions[action]](actor, id, await bodyOf(req)) });
         }
-        const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);
+        const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|events|qr))?$/.exec(path);
         if (match) {
           const [, id, action] = match;
           if (req.method === 'GET' && !action) return json(200, { data: svc.getOrder(actor, id) });
+          if (req.method === 'GET' && action === 'events') return json(200, { data: svc.orderEvents(actor, id) });
           if (req.method === 'GET' && action === 'qr') {
             if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
             const order = svc.getOrder(actor, id);
@@ -874,7 +877,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
             return res.end(svg);
           }
-          if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await svc[orderActions[action]](actor, id, await bodyOf(req)) });
+          if (req.method === 'POST' && action && !['qr', 'events'].includes(action)) return json(200, { data: await svc[orderActions[action]](actor, id, await bodyOf(req)) });
         }
         throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
       }

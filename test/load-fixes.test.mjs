@@ -108,7 +108,10 @@ test('dashboard: every unsynced POS record, and only a recent slice of synced on
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-08T22:00:00Z') });
   service.simulator.armFault('pos_sale', 'unavailable');
   for (let n = 0; n < 60; n += 1) {
-    await serveOrder(service, guest(n));
+    const served = await serveOrder(service, guest(n));
+    // The guest confirms, which ends the 2-minute undo window, so the hand-off is queued for the POS now (the clock stands
+    // still here, so the window would otherwise never end).
+    await service.confirm(guest(n), served.id);
     await service.tick();
   }
   const control = new DatabaseSync(dbPath, { readOnly: true });

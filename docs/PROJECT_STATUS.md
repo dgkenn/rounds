@@ -2,6 +2,85 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## History, undo hand-off, and bartender permissions (2026-12-11, plan item, owner decisions)
+
+Built from `docs/superpowers/specs/2026-12-11-bartender-app-strategy.md` §8–9 and the owner's answers:
+- a 2-minute undo window, with an audit trail for the manager;
+- bartender refunds only if the manager grants them, with the manager's limits;
+- 86 is a grant.
+
+**Server**
+- `POST /api/orders/:id/unserve` puts a served round back to `ready`. It is refused unless all of these hold:
+  - the caller is the round's bartender, a manager, or has the `undo_others` grant;
+  - it is within 2 minutes of the hand-off;
+  - it is version-fenced;
+  - the capture is confirmed with no refund;
+  - the guest has not confirmed;
+  - it is not a tab;
+  - it is not on an issued or entered close-out.
+  It writes `round_unserved` (who, served by, seconds after). Money, payment state and the ledger are untouched.
+- **POS rule change.** The per-order POS hand-off (`pos_serve`) is no longer queued at hand-off. It is queued when the
+  undo window ends (worker), or earlier when the guest confirms or a refund starts (the hand-off goes before the
+  refund). So an undone hand-off never reaches the POS, and nothing sent has to be taken back (POS requests are never
+  deleted). `force` does not shorten the window. Reconciliation no longer expects the POS to show a round served while
+  its hand-off is still inside the window.
+- `GET /api/orders/:id/events` returns a round's timeline. It is open to its bartender, a manager, or the
+  `history_all` grant, and is venue-scoped.
+- `staff_grants` table, `GET/POST /api/grants`. Grants: `refund` (optional per-order and per-night limits in cents),
+  `eighty_six`, `undo_others`, `history_all`.
+  - Set by managers only, for a bartender of that bar.
+  - Every change is a `staff_grant_set` event.
+  - Removed with the staff member and with account deletion.
+- Refunds and 86 accept a bartender with the grant.
+  - Refund limits are checked inside the refund's transaction. The night's total counts this bartender's refunds
+    requested that business date, pending included, so two at once can't pass it.
+  - Without the grant the answer stays 403 `forbidden`, as before.
+  - A retried refund key replays without counting twice.
+- The manager dashboard gains `grants`, and `undos` (the last 24 h: who, which round, served by, seconds after, a count
+  per person).
+
+**Screens**
+- Bartender lane bar: New · Scan · Making · Tabs · **History**. History lists tonight's rounds, mine by default and the
+  whole bar with the grant. Each row has:
+  - the time, identity, last name, what happened, the total and the payment chip;
+  - **Undo hand-off · m:ss left** while allowed;
+  - **Details**: the drinks, money and the timeline from the journal;
+  - **Refund**, with the grant;
+  - "86 a drink" folds open, with the grant.
+- After Hand off, an undo bar for 8 s: "Handed off GREEN 1 to Okafor · Undo".
+- Manager → Overview: **Undone hand-offs**, with a count per person (amber at 3 or more).
+- Manager → Preferences: **Bartender permissions**, per bartender: refunds (limits in dollars), 86, undo others'
+  hand-offs, whole-bar history.
+
+**Tests**
+- New `test/undo.test.mjs`: U1–U4 (money untouched, own event, owner/window/confirm/refund/version rules, one winner of
+  two, POS waits out the window, refund ordering, the audit list, timeline access).
+- New `test/grants.test.mjs`: P1, P2 (per-order, per-night, two at once, replay), P4/P5.
+- A close-out case is in `closeout-service.test.mjs`.
+- New `test/browser/bar-history.spec.mjs`:
+  - undo from the bar and from History;
+  - the timeline;
+  - the manager's audit and permissions;
+  - a bartender's refund refused over their $5 limit.
+- Mutation checks, each caught:
+  - no window;
+  - no owner check;
+  - no refund grant check;
+  - no per-night limit;
+  - POS hand-off queued at once.
+- **Changed tests, stated:**
+  - `load-fixes` "every unsynced POS record": guests now confirm receipt, so the hand-off is queued under a frozen
+    clock. The assertion is unchanged.
+  - `tenant-isolation` lists the new routes. Its account-action scan now skips order sub-routes, which it already
+    lists.
+- `npm test`: 435 tests, 434 pass, 1 skip. Browser: 100/100. Service worker v43.
+
+**Not built (later):**
+- "Ask a manager" approval requests;
+- line-by-line refunds with server-computed cents;
+- the Lead preset;
+- History for older nights (managers keep Orders & refunds).
+
 ## Making, By drink: tiles, batches and undo (2026-12-11, plan item, owner decision)
 
 Built from `docs/superpowers/specs/2026-12-11-bartender-app-strategy.md` §6. The owner chose By drink as the default.

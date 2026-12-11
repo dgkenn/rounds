@@ -13,7 +13,7 @@ import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
 import { entryMistakes, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../src/bridge/toast/simulator.mjs';
 
 const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
-  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService' });
+  refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve' });
 const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
   order: 'orderTabLine', pour: 'pourTabRequest' });
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
@@ -72,6 +72,8 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
     if (method === 'POST' && path === '/api/menu/availability') return { data: service.setItemAvailability(actor, body) };
     if (method === 'POST' && path === '/api/config') return { data: service.updateConfig(actor, body) };
     if (method === 'POST' && path === '/api/vips') return { data: service.markVip(actor, body) };
+    if (method === 'GET' && path === '/api/grants') return { data: service.grantsFor(actor) };
+    if (method === 'POST' && path === '/api/grants') return { data: service.setGrant(actor, body) };
     if (method === 'POST' && ['/api/reconcile', '/api/sync'].includes(path)) {
       if (actor.role !== 'manager') throw fail(403, 'FORBIDDEN', 'Manager access is required.');
       return { data: await service.reconcile(actor) };
@@ -131,10 +133,11 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
       }
       if (method === 'POST' && action && action !== 'qr') return { data: await service[tabActions[action]](actor, id, body) };
     }
-    const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|qr))?$/.exec(path);
+    const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|events|qr))?$/.exec(path);
     if (match) {
       const [, id, action] = match;
       if (method === 'GET' && !action) return { data: service.getOrder(actor, id) };
+      if (method === 'GET' && action === 'events') return { data: service.orderEvents(actor, id) };
       if (method === 'GET' && action === 'qr') {
         if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
         const order = service.getOrder(actor, id);
@@ -144,7 +147,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
         const text = page ? `${page}#claim=${order.id}.${order.claimToken}.${actor.venueId}` : `rounds:claim:${order.id}:${order.claimToken}`;
         return { svg: await QRCode.toString(text, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' }) };
       }
-      if (method === 'POST' && action && action !== 'qr') return { data: await service[orderActions[action]](actor, id, body) };
+      if (method === 'POST' && action && !['qr', 'events'].includes(action)) return { data: await service[orderActions[action]](actor, id, body) };
     }
     throw fail(404, 'NOT_FOUND', 'That endpoint does not exist.');
   }
