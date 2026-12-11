@@ -261,6 +261,12 @@ Fresh read-only testers made the attempts: about 250 scripted ones, plus about 1
 **Keys, 2026-12-11.**
 - **Render:** `APNS_KEY_ID` and `APNS_PRIVATE_KEY` were set from the user's uploaded key file, by API, values never printed. After the redeploy, the server logged `APP NOTIFICATIONS: on (APNs).` Not yet verified: that this key has APNs enabled at Apple (no device token to test with).
 - **GitHub:** the user added the App Store Connect secrets to the `testflight` environment. The `build` job passed. The first `testflight` run (48807775374, from main) stopped at "Check the App Store Connect setup": Apple returned 401 for the API key, so nothing was uploaded.
+- Later runs: the key passed every App Store Connect check once the user fixed the `.p8`. The script now accepts the `.p8` however it was pasted and trims stray spaces from the IDs (one of them has a line break around it). Push and Associated Domains were turned on for the App ID.
+- **Signing:** archiving then failed. Xcode's automatic signing wants a development profile, and the team has no registered iPhones. With the user's permission, the TestFlight job now signs the way the no-Mac iOS skill does:
+  - one Apple Distribution certificate, whose private key the first run makes and stores, encrypted with a new `SIGNING_PASSPHRASE` secret, on a `signing` branch;
+  - an App Store profile from the API on every run (codemagic-cli-tools 0.73.2).
+
+  The job has `contents: write` only for that one push. The repository is public, so the passphrase must be at least 24 characters.
 
 The user asked for a brainstorm of native features, then for them to be built (to lower App Review 4.2 risk), starting
 with haptic and sound feedback on a QR scan. Brainstorm, decisions and design:

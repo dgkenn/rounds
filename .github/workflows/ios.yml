@@ -1,6 +1,7 @@
 # The Rounds iPhone app (ios-app/), built on a GitHub-hosted Mac.
 # Job "build" compiles the app on every run and never sees a secret. Job "testflight" runs only for main, in the GitHub
-# Environment "testflight": with the App Store Connect key in its secrets (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8) it signs
+# Environment "testflight": with the App Store Connect key in its secrets (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, plus
+# SIGNING_PASSPHRASE for the stored certificate key, see ios-app/README.md) it signs
 # the app and uploads it to TestFlight. Give that environment required reviewers and limit it to the main branch
 # (Settings, Environments), so a workflow edited on another branch cannot reach the key. Build errors are reported as
 # annotations on the commit, so they can be read without the logs.
@@ -64,10 +65,14 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     environment: testflight
+    # Write access only so the first run can store the encrypted signing key on the `signing` branch.
+    permissions:
+      contents: write
     env:
       BUNDLE_ID: com.roundsdrinks.app
       PROJECT: ios-app/ios/App/App.xcodeproj
       HAS_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' }}
+      HAS_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE != '' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -108,6 +113,52 @@ jobs:
           node scripts/asc.mjs app "$BUNDLE_ID"
           node scripts/asc.mjs capabilities "$BUNDLE_ID"
 
+      # Signing without a Mac or a registered iPhone: one Apple Distribution certificate whose private key is made once,
+      # encrypted with the SIGNING_PASSPHRASE secret and kept on the `signing` branch (ios-app/scripts/signing_key.py),
+      # then App Store profiles from the API on every run. A fresh key each run would hit Apple's certificate limit.
+      - name: Install the signing tools
+        if: env.HAS_KEY == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet codemagic-cli-tools==0.73.2
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Load the signing key, or make it on the first run
+        if: env.HAS_KEY == 'true'
+        env:
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+          REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+        run: |
+          if [ "$HAS_PASSPHRASE" != true ]; then
+            echo "::error title=Signing::Add the SIGNING_PASSPHRASE secret (a long random string) to the testflight environment."; exit 1
+          fi
+          umask 077
+          KEYS="$RUNNER_TEMP/keys"
+          PY="$RUNNER_TEMP/venv/bin/python3"
+          if git ls-remote --exit-code --heads "$REMOTE" signing > /dev/null; then
+            git fetch -q --depth=1 "$REMOTE" signing
+            git show FETCH_HEAD:cert-key.enc > "$KEYS/cert-key.enc"
+            echo "Using the signing key from the signing branch."
+          else
+            "$PY" ios-app/scripts/signing_key.py generate "$KEYS/cert-key.enc"
+            store="$(mktemp -d)"
+            cp "$KEYS/cert-key.enc" "$store/"
+            printf '%s\n' "Encrypted private key of the Apple Distribution certificate used by the TestFlight job (ios-app/scripts/signing_key.py)." \
+              "It opens only with the SIGNING_PASSPHRASE secret. Delete this branch only together with revoking that certificate." > "$store/README.md"
+            index="$(mktemp -u)"
+            GIT_INDEX_FILE="$index" git --work-tree="$store" add -A
+            tree="$(GIT_INDEX_FILE="$index" git write-tree)"
+            commit="$(git -c user.name=rounds-ci -c user.email=rounds-ci@users.noreply.github.com commit-tree "$tree" -m "Encrypted signing key")"
+            if git push -q "$REMOTE" "$commit:refs/heads/signing"; then
+              echo "Made a signing key and stored it, encrypted, on the new signing branch."
+            else
+              # Another run stored one first: use that.
+              git fetch -q --depth=1 "$REMOTE" signing
+              git show FETCH_HEAD:cert-key.enc > "$KEYS/cert-key.enc"
+            fi
+          fi
+          "$PY" ios-app/scripts/signing_key.py decrypt "$KEYS/cert-key.enc" "$KEYS/cert-key.pem"
+
       - name: Archive, sign and upload to TestFlight
         if: env.HAS_KEY == 'true'
         env:
@@ -116,30 +167,23 @@ jobs:
           ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey.p8
         run: |
           set -o pipefail
-          # A space or line break pasted around a secret would break xcodebuild's key lookup.
-          ASC_KEY_ID="$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]')"
-          ASC_ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]')"
-          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          # A space or line break pasted around a secret would break the key lookup.
+          export APP_STORE_CONNECT_KEY_IDENTIFIER="$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]')"
+          export APP_STORE_CONNECT_ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]')"
+          export APP_STORE_CONNECT_PRIVATE_KEY="@file:$ASC_KEY_PATH"
+          export CERTIFICATE_PRIVATE_KEY="@file:$RUNNER_TEMP/keys/cert-key.pem"
           BUILD="${{ github.run_number }}.${{ github.run_attempt }}"
-          xcodebuild -project "$PROJECT" -scheme App -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/Rounds.xcarchive" archive "${AUTH[@]}" \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD" 2>&1 | tee "$RUNNER_TEMP/archive.log" | grep -E '(error|warning):|ARCHIVE (SUCCEEDED|FAILED)' || true
-          grep -q 'ARCHIVE SUCCEEDED' "$RUNNER_TEMP/archive.log"
-          cat > "$RUNNER_TEMP/export.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
-            <key>teamID</key><string>$TEAM_ID</string>
-            <key>signingStyle</key><string>automatic</string>
-            <key>uploadSymbols</key><true/>
-            <key>manageAppVersionAndBuildNumber</key><false/>
-          </dict></plist>
-          PLIST
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Rounds.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
-            -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}" 2>&1 | tee "$RUNNER_TEMP/export.log" | grep -E '(error|warning):|EXPORT (SUCCEEDED|FAILED)|Upload' || true
-          grep -q 'EXPORT SUCCEEDED' "$RUNNER_TEMP/export.log"
+          keychain initialize > "$RUNNER_TEMP/signing.log" 2>&1
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create --strict-match-identifier >> "$RUNNER_TEMP/signing.log" 2>&1 \
+            || { grep -iE 'error|forbidden|not allowed|limit|already' "$RUNNER_TEMP/signing.log" | tail -n 9 | while IFS= read -r line; do echo "::error title=signing::$(printf '%s' "$line" | cut -c1-900)"; done; exit 1; }
+          keychain add-certificates >> "$RUNNER_TEMP/signing.log" 2>&1
+          xcode-project use-profiles --project "$PROJECT" >> "$RUNNER_TEMP/signing.log" 2>&1
+          grep -iE 'profile|certificate' "$RUNNER_TEMP/signing.log" | grep -viE 'private|BEGIN' | tail -n 6 || true
+          xcode-project build-ipa --project "$PROJECT" --scheme App --archive-xcargs "CURRENT_PROJECT_VERSION=$BUILD" \
+            --ipa-directory "$RUNNER_TEMP/ipa" --disable-xcpretty > "$RUNNER_TEMP/archive.log" 2>&1 \
+            || { grep -E 'error:|ARCHIVE FAILED|EXPORT FAILED' "$RUNNER_TEMP/archive.log" | tail -n 3; exit 1; }
+          app-store-connect publish --path "$(ls "$RUNNER_TEMP"/ipa/*.ipa | head -n 1)" > "$RUNNER_TEMP/export.log" 2>&1 \
+            || { grep -E 'ITMS-|ERROR|Error' "$RUNNER_TEMP/export.log" | awk '!seen[$0]++' | tail -n 9 | while IFS= read -r line; do echo "::error title=upload::$(printf '%s' "$line" | cut -c1-900)"; done; exit 1; }
           echo "::notice title=TestFlight::Build $BUILD uploaded. Apple processes it for about 10 to 30 minutes, then it appears in TestFlight."
 
       - name: Report errors on the commit

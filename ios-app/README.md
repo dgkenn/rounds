@@ -23,9 +23,11 @@ The site detects the app through `window.Capacitor` (`public/app.js`, `nativeApp
 `.github/workflows/ios.yml` builds on a GitHub-hosted Mac. GitHub runs these for free because the repository is public. It starts on every push to `main` or `main-h84f36` that touches `ios-app/` or the workflow.
 
 1. It always compiles the app for the simulator, without signing.
-2. When the repository has the Actions secrets `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8`, it then archives, signs and uploads to TestFlight.
-   - `ASC_KEY_P8` holds the whole .p8 file of an App Store Connect API key with the App Manager role.
-   - Signing is automatic: Xcode creates the certificate and profile with that key.
+2. On `main`, when the `testflight` environment has the secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` and `SIGNING_PASSPHRASE`, it then archives, signs and uploads to TestFlight.
+   - `ASC_KEY_P8` holds the .p8 file of an App Store Connect **Team** API key with the App Manager role. It is accepted with or without its BEGIN and END lines.
+   - `SIGNING_PASSPHRASE` is a long random string (24 characters or more; 32+ is better).
+   - Signing needs no Mac and no registered iPhone. The first run makes one private key and stores it, encrypted with `SIGNING_PASSPHRASE`, on the `signing` branch (`scripts/signing_key.py`). Every run uses it for one Apple Distribution certificate and gets an App Store profile from the API (codemagic-cli-tools). The repository is public, so that branch is too: it never holds the key unencrypted.
+   - If the passphrase is lost, revoke the CI's Apple Distribution certificate (developer.apple.com, Certificates), delete the `signing` branch and run again.
    - The team ID is read from the registered bundle ID.
    - The build number is `<run number>.<attempt>`.
 
