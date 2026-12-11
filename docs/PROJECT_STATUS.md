@@ -2,6 +2,17 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## WebKit: two ring arcs stayed dim after the sign lit (2026-12-11)
+
+The WebKit lane (iPhone and desktop Safari engines) found the header sign 10/12 lit after 5 s, with every animation
+finished. WebKit sometimes held a `steps()` animation on its 20% flicker frame instead of the last frame. Chromium never
+did.
+- The lit state is now the base style.
+- Animations fill backwards only (dark during their delay), so nothing depends on a held last frame.
+- The sequence test in `demo-mode.spec` and the launch test in `iphone-safe-area.spec` pass unchanged.
+- The WebKit lane is the check for the fix itself, since the container has no WebKit.
+- Service worker cache v40.
+
 ## Smart "Rounds to claim" order, set by the manager (2026-12-11, user request)
 
 The user asked for "a smart ranking system configurable by the manager. Big tippers/VIPs first then people who have been

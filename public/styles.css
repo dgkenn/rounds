@@ -558,19 +558,21 @@ dialog.qr-dialog { background: #fff; color: #0E1630; width: min(100vw, 560px); m
 .logo-rays { filter: url(#neon-foam); }
 .logo-rays path { stroke: #FFFFFF; stroke-width: 4.5; }
 .logo-word { font-family: 'Pacifico', cursive; font-size: 74px; fill: #EFFEFF; filter: url(#neon-word); }
-/* Lighting: each part starts dark and strikes on (lit, a flicker to 20%, lit), then holds. */
-.logo-mug, .logo-arc, .logo-rays { opacity: 0; animation: tube-on .096s steps(1, end) forwards; }
-.logo-word tspan { fill-opacity: 0; animation: letter-on .096s steps(1, end) forwards; }
+/* Lighting: each part starts dark and strikes on (lit, a flicker to 20%, lit), then holds. The resting state is the lit base
+   style, not a held last frame: animations fill backwards only (dark during their delay), because WebKit sometimes held a
+   steps() animation on its 20% frame and left ring arcs dim (WebKit lane, 2026-12-11). */
+.logo-mug, .logo-arc, .logo-rays { opacity: 1; animation: tube-on .096s steps(1, end) backwards; }
+.logo-word tspan { fill-opacity: 1; animation: letter-on .096s steps(1, end) backwards; }
 .logo-mug { animation-delay: .06s; }
 .logo-arc-1 { animation-delay: .6s; } .logo-arc-2 { animation-delay: .81s; } .logo-arc-3 { animation-delay: 1.02s; } .logo-arc-4 { animation-delay: 1.23s; }
 .logo-word tspan:nth-child(1) { animation-delay: 1.32s; } .logo-word tspan:nth-child(2) { animation-delay: 1.416s; }
 .logo-word tspan:nth-child(3) { animation-delay: 1.512s; } .logo-word tspan:nth-child(4) { animation-delay: 1.608s; }
 .logo-word tspan:nth-child(5) { animation-delay: 1.704s; } .logo-word tspan:nth-child(6) { animation-delay: 1.8s; }
-.logo-rays { animation: rays-on 2.28s steps(1, end) 2.4s forwards; }
-@keyframes tube-on { 0% { opacity: 1; } 50% { opacity: .2; } 100% { opacity: 1; } }
-@keyframes letter-on { 0% { fill-opacity: 1; } 50% { fill-opacity: .2; } 100% { fill-opacity: 1; } }
+.logo-rays { animation: rays-on 2.28s steps(1, end) 2.4s backwards; }
+@keyframes tube-on { 0% { opacity: 0; } 1% { opacity: 1; } 50% { opacity: .2; } 100% { opacity: 1; } }
+@keyframes letter-on { 0% { fill-opacity: 0; } 1% { fill-opacity: 1; } 50% { fill-opacity: .2; } 100% { fill-opacity: 1; } }
 /* The rays burst out, blink as in the videos, and stay on. */
-@keyframes rays-on { 0% { opacity: 1; } 18.4% { opacity: 0; } 23.7% { opacity: 1; } 57.9% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes rays-on { 0% { opacity: 0; } .1% { opacity: 1; } 18.4% { opacity: 0; } 23.7% { opacity: 1; } 57.9% { opacity: 0; } 100% { opacity: 1; } }
 .boot-sign .logo, .boot-sign .logo * { animation-play-state: paused; }
 .boot-sign.playing .logo, .boot-sign.playing .logo * { animation-play-state: running; }
 /* The iPhone app's launch: the same sign, full screen, lined up with the launch screen (ios-app/scripts/make-icons.mjs
