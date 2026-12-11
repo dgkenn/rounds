@@ -22,16 +22,22 @@ Design: `docs/superpowers/specs/2026-12-11-passkeys-design.md`.
 - Deleting the account deletes its passkeys. Nobody can remove another account's passkey.
 - The owner's sign-in and demo mode don't have passkeys: the demo refuses all five routes.
 - Signing out on the Account page no longer leaves the next sign-in on that page (found by the browser test).
+- **Independent review fixes:**
+  - A password reset removes every passkey on the account, as it already signed every device out.
+  - Google or Apple proving the email of an account nobody had confirmed removes its passkeys. Someone who signed up with another person's email can't keep a way in.
+  - A Google or Apple account adds its first password only within 15 minutes of signing in, the same rule as for adding Face ID. Before this, a stolen session could set a password and use it to add a passkey.
+  - Not changed: removing a passkey needs no password, so a stolen session could remove one. That locks nobody out, because the password still works.
 
 Tests:
-- `test/passkeys.test.mjs` (10), with a software authenticator (ES256, a hand-built "none" attestation). It covers:
+- `test/passkeys.test.mjs` (12), with a software authenticator (ES256, a hand-built "none" attestation). It covers:
   - add, then sign in;
   - a replayed challenge, another browser's challenge, no cookie, wrong origin, wrong host, unknown challenge;
   - no user verification, on add and on sign-in;
   - a counter replay, and two sign-ins racing (one wins);
   - the password rule, the 15-minute rule, signed out, the owner, another user's add challenge;
   - removing another account's passkey, account deletion, the same passkey on two accounts;
-  - demo refusal, a malformed response, the lockout.
+  - demo refusal, a malformed response, the lockout;
+  - a reset or a Google sign-in taking back an unconfirmed account removes passkeys; a first password needs a recent sign-in.
 - `test/browser/passkeys.spec.mjs` uses Chromium's virtual authenticator. It adds Face ID on the Account page, signs out, signs in with it alone, removes it, and checks the removed passkey no longer opens the account.
 
 Mutation checks (each broke a test, then restored):
@@ -45,7 +51,8 @@ Mutation checks (each broke a test, then restored):
 - sign-in without verification;
 - add without verification;
 - demo reaching passkey sign-in;
-- no lockout count.
+- no lockout count;
+- passkeys kept after a Google takeover, after a reset, and a first password without a recent sign-in.
 
 **Not built / not verified**
 - Not tried on a real iPhone (Safari or the app) or a real Android phone. Face ID itself can only be checked on a device.
@@ -1275,8 +1282,8 @@ Bug found and fixed while testing: on Staff & bar QR, the staff list arrived aft
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 452 tests: 451 pass, 1 skipped, 0 fail |
-| `npm run test:browser` | 109 tests: 109 pass in a single run |
+| `npm test` | 464 tests: 463 pass, 1 skipped, 0 fail |
+| `npm run test:browser` | 110 tests: 110 pass in a single run (before the review fixes, which are server-only; the 18 account, sign-in and passkey specs re-run after them: 18 pass) |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.
 

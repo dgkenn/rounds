@@ -190,7 +190,10 @@ export class Identity {
       if (existing) {
         this.#db.prepare(`UPDATE users SET ${column} = ?, email_verified = 1, password_hash = CASE WHEN email_verified = 1 THEN password_hash END WHERE id = ?`)
           .run(sub, existing.id);
-        if (!existing.email_verified) this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(existing.id);
+        if (!existing.email_verified) {
+          this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(existing.id);
+          this.#forgetPasskeys(existing.id);
+        }
         return existing.id;
       }
       const id = randomUUID();
@@ -284,6 +287,7 @@ export class Identity {
       this.#db.prepare('DELETE FROM email_tokens WHERE user_id = ? AND used_at IS NULL').run(row.user_id);
       this.#db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(hash, row.user_id);
       this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(row.user_id);
+      this.#forgetPasskeys(row.user_id);
       return { userId: row.user_id, email: row.email };
     });
   }
@@ -373,6 +377,20 @@ export class Identity {
     return { remember: Boolean(row.remember), userId: row.user_id };
   }
 
+  // A passkey is a way in, so whatever locks everyone else out of an account (a reset link, Google or Apple proving the
+  // email of an account nobody had confirmed, deleting it) removes them too (independent review, 2026-12-11).
+  #forgetPasskeys(userId) {
+    this.#db.prepare('DELETE FROM passkeys WHERE user_id = ?').run(userId);
+    this.#db.prepare('DELETE FROM passkey_challenges WHERE user_id = ?').run(userId);
+  }
+
+  // Did this browser's sign-in start within the last 15 minutes? For an account with no password to confirm.
+  #signedInRecently(userId, sessionToken, message) {
+    const row = isToken(sessionToken) ? this.#db.prepare('SELECT remember, expires_at FROM user_sessions WHERE token_hash = ? AND user_id = ?').get(digest(sessionToken), userId) : null;
+    const startedAt = row ? row.expires_at - (row.remember ? rememberSeconds * 1000 : browserSessionMs) : 0;
+    if (Date.now() - startedAt > 15 * 60_000) throw fail(403, 'SIGN_IN_AGAIN', message);
+  }
+
   // Adding a passkey is a new way into the account, so a stolen session alone must not be enough: an account with a
   // password confirms it; one without (Google or Apple only) must have signed in within the last 15 minutes.
   async confirmForPasskey(userId, password, sessionToken) {
@@ -381,9 +399,7 @@ export class Identity {
       if (!(await verifyPassword(typeof password === 'string' ? password : '', user.password_hash))) throw fail(403, 'WRONG_PASSWORD', 'Your password is not right.');
       return;
     }
-    const row = isToken(sessionToken) ? this.#db.prepare('SELECT remember, expires_at FROM user_sessions WHERE token_hash = ? AND user_id = ?').get(digest(sessionToken), userId) : null;
-    const startedAt = row ? row.expires_at - (row.remember ? rememberSeconds * 1000 : browserSessionMs) : 0;
-    if (Date.now() - startedAt > 15 * 60_000) throw fail(403, 'SIGN_IN_AGAIN', 'For your safety, sign out and sign in again with Google or Apple, then add Face ID.');
+    this.#signedInRecently(userId, sessionToken, 'For your safety, sign out and sign in again with Google or Apple, then add Face ID.');
   }
 
   passkeysFor(userId) {
@@ -489,6 +505,9 @@ export class Identity {
       if (!(await verifyPassword(typeof current === 'string' ? current : '', user.password_hash))) throw fail(403, 'WRONG_PASSWORD', 'Your current password is not right.');
     } else if (!user.email || !user.email_verified) {
       throw fail(422, 'NO_EMAIL', 'This account has no confirmed email to sign in with. Keep using Google or Apple.');
+    } else {
+      // A first password is a new way in: a stolen, older session alone must not be enough (independent review).
+      this.#signedInRecently(userId, keepToken, 'For your safety, sign out and sign in again with Google or Apple, then add a password.');
     }
     const hash = await hashPassword(next);
     this.#tx(() => {
@@ -518,8 +537,7 @@ export class Identity {
     this.#tx(() => {
       this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM email_tokens WHERE user_id = ?').run(userId);
-      this.#db.prepare('DELETE FROM passkeys WHERE user_id = ?').run(userId);
-      this.#db.prepare('DELETE FROM passkey_challenges WHERE user_id = ?').run(userId);
+      this.#forgetPasskeys(userId);
       this.#db.prepare('DELETE FROM staff WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM users WHERE id = ?').run(userId);
     });

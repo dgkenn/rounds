@@ -271,3 +271,42 @@ test('an account with no password (Google or Apple) adds Face ID only within 15 
   await assert.rejects(identity.confirmForPasskey(userId, undefined, identity.createSession(other, false)), (error) => error.code === 'SIGN_IN_AGAIN');
   db.close();
 });
+
+// Independent review: a passkey is a way in, so the paths that lock everyone else out of an account remove it too.
+test('a passkey added before the owner proved the email goes when they take the account back', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { Identity } = await import('../src/identity.mjs');
+  const db = new DatabaseSync(':memory:');
+  const identity = new Identity(db, { owner: null, venues: { oconnors: "O'Connor's" } });
+  const key = (name) => ({ id: randomBytes(32).toString('base64url'), publicKey: new Uint8Array(randomBytes(77)), counter: 0, transports: ['internal'], name });
+  // Someone signs up with another person's email, never confirms it, and adds their own passkey.
+  const squatted = await identity.signUp({ email: 'victim@example.com', password: guestPassword, name: 'Not Victim', adult: true });
+  identity.addPasskey(squatted, key('Attacker phone'));
+  // The real owner signs in with Google, which proves the address: the stranger's passkey is gone.
+  assert.equal(identity.externalSignIn({ provider: 'google', sub: 'google-victim', email: 'victim@example.com', emailVerified: true, name: 'Victim' }), squatted);
+  assert.deepEqual(identity.passkeysFor(squatted), []);
+  // A confirmed account linking Google keeps its passkeys: nothing was in doubt.
+  const confirmed = await identity.signUp({ email: 'kim@example.com', password: guestPassword, name: 'Kim', adult: true });
+  identity.verifyEmail(identity.createVerification(confirmed).token, confirmed);
+  identity.addPasskey(confirmed, key('Kim phone'));
+  identity.externalSignIn({ provider: 'apple', sub: 'apple-kim', email: 'kim@example.com', emailVerified: true, name: 'Kim' });
+  assert.equal(identity.passkeysFor(confirmed).length, 1);
+  // A password reset signs every device out, and every passkey goes with them.
+  await identity.resetPassword(identity.createPasswordReset('kim@example.com').token, 'a brand new password 7');
+  assert.deepEqual(identity.passkeysFor(confirmed), []);
+  db.close();
+});
+
+test('a Google or Apple account adds a first password only within 15 minutes of signing in', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { Identity } = await import('../src/identity.mjs');
+  const db = new DatabaseSync(':memory:');
+  const identity = new Identity(db, { owner: null, venues: { oconnors: "O'Connor's" } });
+  const userId = identity.externalSignIn({ provider: 'google', sub: 'google-sam', email: 'sam@example.com', emailVerified: true, name: 'Sam' });
+  const session = identity.createSession(userId, true);
+  db.prepare('UPDATE user_sessions SET expires_at = expires_at - ?').run(16 * 60_000);
+  // A stolen, older session can't set a password and then use it to add Face ID.
+  await assert.rejects(identity.setPassword(userId, { next: 'thief password 12' }, session), (error) => error.code === 'SIGN_IN_AGAIN');
+  await identity.setPassword(userId, { next: 'my own password 12' }, identity.createSession(userId, false));
+  db.close();
+});

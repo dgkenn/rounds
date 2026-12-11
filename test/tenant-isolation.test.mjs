@@ -22,7 +22,8 @@ const ROUTES = [
   ['GET', '/api/health'], ['GET', '/api/sign-in-options'], ['GET', '/api/payment-options'], ['GET', '/api/bars'],
   ['POST', '/api/login'], ['POST', '/api/signup'], ['POST', '/api/logout'], ['POST', '/api/demo/session'],
   ['GET', '/api/account'], ['POST', '/api/account/settings'], ['POST', '/api/account/confirm-age'], ['POST', '/api/account/password'],
-  ['POST', '/api/account/sign-out-others'], ['POST', '/api/account/delete'], ['POST', '/api/invites/accept'],
+  ['POST', '/api/account/sign-out-others'], ['POST', '/api/account/delete'],
+  ['POST', '/api/passkeys/options'], ['POST', '/api/passkeys/sign-in'], ['POST', '/api/account/passkey-options'], ['POST', '/api/account/passkey'], ['POST', '/api/account/passkey-remove'], ['POST', '/api/invites/accept'],
   // Email links (test/email-accounts.test.mjs covers their limits, single use and demo refusal; the outbox is local-only).
   ['POST', '/api/account/verify-email'], ['POST', '/api/account/resend-verification'], ['POST', '/api/password/forgot'],
   ['POST', '/api/password/reset'], ['GET', '/api/dev/outbox'],
