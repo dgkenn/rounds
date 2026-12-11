@@ -386,8 +386,10 @@ const cues = {
   'new-order': { haptic: ['impact', 'MEDIUM'], vibrate: 40, notes: [1046] },
   tick: { haptic: ['selection'], vibrate: 10, notes: [] },
   // Guest
-  claimed: { haptic: ['notification', 'SUCCESS'], vibrate: [70, 90, 70], notes: [], clink: true },
-  ready: { haptic: ['notification', 'SUCCESS'], again: 260, vibrate: [80, 60, 80, 60, 160], notes: [784, 988, 1175, 1568] },
+  // "Being made" and "ready" feel different (user, 2026-12-11): a quick double tap and the clink when a bartender takes the
+  // round; a strong success buzz, two heavy thumps and a rising bell when it's ready.
+  claimed: { haptic: ['impact', 'MEDIUM'], again: [140], vibrate: [40, 120, 40], notes: [], clink: true },
+  ready: { haptic: ['notification', 'SUCCESS'], again: [380, 640], then: ['impact', 'HEAVY'], vibrate: [250, 120, 250, 120, 500], notes: [784, 988, 1175, 1568] },
   served: { haptic: ['impact', 'LIGHT'], vibrate: 20, notes: [] },
   'tab-closed': { haptic: ['notification', 'SUCCESS'], vibrate: 60, notes: [880, 660] },
 };
@@ -408,7 +410,7 @@ function cue(name) {
   if (nativeApp) {
     const failed = error => reportError('native', error, { where: 'haptics' });
     nativeHaptic(spec.haptic).catch(failed);
-    if (spec.again) setTimeout(() => nativeHaptic(spec.haptic).catch(failed), spec.again);
+    for (const delay of [spec.again ?? []].flat()) setTimeout(() => nativeHaptic(spec.then ?? spec.haptic).catch(failed), delay);
   } else {
     try { navigator.vibrate?.(spec.vibrate); } catch { /* Vibration is optional. */ }
   }
@@ -751,7 +753,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     const claimed = actor.role === 'customer' && state.revalidated && orders.find(order => order.ownerId && state.orders.some(previous => previous.id === order.id && !previous.ownerId));
     if (claimed) {
       cue('claimed');
-      toast(`${claimed.bartenderName ?? 'Your bartender'} has your order.`);
+      toast(`${claimed.bartenderName ?? 'Your bartender'} is making your order.`);
     }
     // Then that the drinks are made, and that they were handed over.
     const became = (fulfillment) => orders.filter(order => order.fulfillment === fulfillment

@@ -89,13 +89,18 @@ test('guest and bartender in the app: buzzes, tones, notifications, a bright pic
 
   await bar.getByRole('button', { name: /^Review order / }).click();
   await bar.getByRole('dialog').getByRole('checkbox').check();
+  const success = async () => (await calls(guest, 'Haptics', 'notification')).filter((call) => call.options.type === 'SUCCESS').length;
+  const impacts = async (style) => (await calls(guest, 'Haptics', 'impact')).filter((call) => call.options.style === style).length;
+  const before = { success: await success(), medium: await impacts('MEDIUM'), heavy: await impacts('HEAVY') };
   await bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
   await expect.poll(async () => (await calls(bar, 'Haptics', 'notification')).some((call) => call.options.type === 'SUCCESS')).toBe(true);
   expect(await bar.evaluate(() => window.__tones)).toBe(0);
 
   // The guest's phone: success buzz and a chime, the colour screen stays bright, and the notification went out.
   await expect(guest.getByRole('region', { name: 'Show this screen to collect your drinks' })).toBeVisible({ timeout: 10000 });
-  await expect.poll(async () => (await calls(guest, 'Haptics', 'notification')).filter((call) => call.options.type === 'SUCCESS').length).toBeGreaterThan(0);
+  // Rule change (user, 2026-12-11): "being made" is a quick double tap, not the success buzz "ready" uses.
+  await expect.poll(() => impacts('MEDIUM')).toBe(before.medium + 2);
+  expect(await success()).toBe(before.success);
   expect(await guest.evaluate(() => window.__tones)).toBeGreaterThan(0);
   expect(await lastOption(guest, 'brightness', 'on')).toBe(true);
   // The app turns the brightness up itself, so the browser hint is hidden.
@@ -107,6 +112,9 @@ test('guest and bartender in the app: buzzes, tones, notifications, a bright pic
   await bar.getByRole('button', { name: /^Mark prepared / }).first().click();
   await expect.poll(async () => (await calls(bar, 'Haptics', 'selectionChanged')).length).toBeGreaterThan(0);
   await expect(guest.getByText(/Your drinks are ready\. Show /)).toBeVisible({ timeout: 10000 });
+  // Ready: the success buzz, then two heavy thumps.
+  await expect.poll(success).toBe(before.success + 1);
+  await expect.poll(() => impacts('HEAVY')).toBe(before.heavy + 2);
   await expect.poll(() => apns.sent.filter((entry) => entry.device === guestToken).map((entry) => entry.kind)).toEqual(['claimed', 'ready']);
 
   await bar.getByRole('button', { name: 'Hand off', exact: true }).click();

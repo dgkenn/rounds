@@ -1,4 +1,4 @@
-const CACHE = 'rounds-shell-v46';
+const CACHE = 'rounds-shell-v47';
 const SHELL = ['/', '/index.html', '/app.js', '/storage.js', '/styles.css', '/vendor/jsQR.js', '/manifest.webmanifest', '/icon.svg', '/fonts/big-shoulders-display-latin-800-normal.woff2', '/fonts/instrument-sans-latin-400-normal.woff2', '/fonts/instrument-sans-latin-600-normal.woff2', '/fonts/pacifico-latin-400-normal.woff2'];
 
 self.addEventListener('install', event => {
@@ -31,8 +31,11 @@ self.addEventListener('push', event => {
   const url = sameSite(message.url) ?? '/';
   // Order notices, last call and manager alerts each keep their own slot, so one never replaces another.
   const tag = ['rounds-alert', 'rounds-order'].includes(message.tag) ? message.tag : 'rounds-tab';
+  // "Being made" is a short double tap; "ready" is a long buzz that stays on screen until it's seen (user, 2026-12-11).
+  // Both share the order slot, so "ready" replaces "being made" and buzzes again.
+  const feel = { claimed: { vibrate: [40, 120, 40], renotify: true }, ready: { vibrate: [250, 120, 250, 120, 500], renotify: true, requireInteraction: true } }[message.kind] ?? {};
   event.waitUntil(self.registration.showNotification(String(message.title ?? 'Rounds'), {
-    body: String(message.body ?? 'Close your tab with your bartender.'), icon: '/icon.svg', badge: '/icon.svg', tag, data: { url },
+    body: String(message.body ?? 'Close your tab with your bartender.'), icon: '/icon.svg', badge: '/icon.svg', tag, data: { url }, ...(tag === 'rounds-order' ? feel : {}),
   }));
 });
 

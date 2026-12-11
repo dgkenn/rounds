@@ -2,6 +2,22 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## "Being made" and "ready" feel different (2026-12-11, user request)
+
+| | Being made (a bartender took the round) | Ready |
+| --- | --- | --- |
+| In the iPhone app | two quick medium taps and the glass clink | a success buzz, then two heavy thumps, and a rising bell |
+| In a browser (Android) | vibrate 40-120-40 | vibrate 250-120-250-120-500 |
+| Notification title | "Sam is making your order" (was "Sam has your order") | "Your drinks are ready" |
+| iPhone notification sound | `making.wav` (the clink) | `ready.wav` (the bell, twice) |
+| Browser notification | short double vibration | long vibration; it buzzes again when it replaces "being made" and stays until the guest sees it |
+
+- The sounds are made by `scripts/notification-sounds.mjs` from the same recipes the web app plays, and are added to the iPhone app's resources. Until a new app build carries them, iOS plays its default sound (Apple's rule for a missing file), so nothing breaks.
+- Rule changes recorded: `app-notifications.test` and `black-and-feedback.spec` now expect "is making your order". `ios-native.spec` now expects two MEDIUM taps and no success buzz when the round is claimed, then one success buzz and two HEAVY thumps when it is ready.
+- Tests: `service-worker.test` checks the two browser vibration patterns; `app-notifications.test` checks the two sounds.
+- Mutation checks: the claim using the success buzz again (`ios-native.spec` fails); both notices using the ready sound (`app-notifications.test` fails).
+- **Not verified:** on a real iPhone or Android phone. The sounds need a new TestFlight build.
+
 ## Sign in with Face ID (passkeys) (2026-12-11, plan item)
 
 Design: `docs/superpowers/specs/2026-12-11-passkeys-design.md`.

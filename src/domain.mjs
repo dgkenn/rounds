@@ -151,6 +151,9 @@ const disputeWords = Object.freeze({ wrong_drink: 'wrong drink', never_got: 'nev
 const outcomeWords = Object.freeze({ refunded: 'refunded', remade: 'your drink is being remade', no_action: 'no change was made' });
 const capturedPayments = new Set(['capture_confirmed', 'partially_refunded', 'fully_refunded', 'refund_requested', 'refund_outcome_unknown']);
 
+// The iPhone app's notification sounds, by notice kind (files in ios-app/ios/App/App, made by scripts/notification-sounds.mjs).
+const noticeSounds = { claimed: 'making.wav', ready: 'ready.wav' };
+
 export class DomainError extends Error {
   constructor(status, code, message) {
     super(message);
@@ -2539,13 +2542,16 @@ export class RoundsService {
         : this.#db.prepare('SELECT token, person_id FROM apns_devices WHERE venue_id = ? AND role = ?').all(venueId, role)
           // Someone removed from the bar's staff no longer hears about its orders.
           .filter((row) => role !== 'bartender' || this.#staff.isBartender(venueId, row.person_id));
-      const payload = JSON.stringify({ aps: { alert: { title: notice.title, body: notice.body }, sound: 'default', 'thread-id': notice.kind,
+      // "Being made" and "ready" sound different (user, 2026-12-11): the app carries both sounds (scripts/notification-sounds.mjs);
+      // an app build without them plays the default sound.
+      const payload = JSON.stringify({ aps: { alert: { title: notice.title, body: notice.body }, sound: noticeSounds[notice.kind] ?? 'default', 'thread-id': notice.kind,
+        ...(notice.kind === 'ready' && { 'interruption-level': 'active', 'relevance-score': 1 }),
         ...(Number.isSafeInteger(notice.badge) && { badge: notice.badge }) }, url: notice.url, kind: notice.kind, collapseId: notice.collapseId ?? null });
       for (const { token } of devices) { insert.run(venueId, 'apns', token, payload, now, now + 15 * 60_000, now); queued += 1; }
     }
     // Browser notices go to guests only (managers' browsers get monitoring alerts, src/alerts.mjs).
     if (this.#push && transports.includes('web') && role === 'customer' && personId) {
-      const payload = JSON.stringify({ title: notice.title, body: notice.body, url: notice.url, tag: 'rounds-order' });
+      const payload = JSON.stringify({ title: notice.title, body: notice.body, url: notice.url, tag: 'rounds-order', kind: notice.kind });
       for (const { endpoint } of this.#db.prepare(`SELECT endpoint FROM push_subscriptions WHERE venue_id = ? AND customer_id = ? AND role = 'customer'`).all(venueId, personId)) {
         insert.run(venueId, 'web', endpoint, payload, now, now + 15 * 60_000, now);
         queued += 1;
@@ -2595,8 +2601,8 @@ export class RoundsService {
     } else if (captured && changes.fulfillment === 'preparing') {
       // The guest learns who is making it, by first name only (the name the bar entered for that bartender).
       const name = this.#bartenderName(order.venue_id, changes.owner_id ?? order.owner_id);
-      this.#queueNotice(order.venue_id, guest, { kind: 'claimed', title: `${name ?? 'Your bartender'} has your order`,
-        body: `Making it now. Your pickup code is ${code}.`, url: '/#orders', collapseId: order.id });
+      this.#queueNotice(order.venue_id, guest, { kind: 'claimed', title: `${name ?? 'Your bartender'} is making your order`,
+        body: `Your pickup code is ${code}. You’ll get a different buzz when it’s ready.`, url: '/#orders', collapseId: order.id });
     } else if (changes.fulfillment === 'ready' && order.fulfillment !== 'ready' && !order.tab_id && (!changes.payment_state || captured)) {
       const ready = this.#db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE venue_id = ? AND customer_id = ? AND fulfillment = 'ready'
         AND closed_at IS NULL`).get(order.venue_id, order.customer_id).n;

@@ -35,3 +35,15 @@ test('a push only ever links to a page of this site, and order notices keep thei
   await sw.click({ url: '/?venue=oconnors#tab' });
   assert.deepEqual(sw.opened, ['https://rounds.example/', 'https://rounds.example/?venue=oconnors#tab']);
 });
+
+// User, 2026-12-11: "being made" and "ready" must feel different.
+test('a browser notice for "being made" taps twice; "ready" buzzes long, buzzes again and stays until seen', async () => {
+  const sw = worker();
+  await sw.push({ title: 'Sam is making your order', url: '/#orders', tag: 'rounds-order', kind: 'claimed' });
+  await sw.push({ title: 'Your drinks are ready', url: '/#orders', tag: 'rounds-order', kind: 'ready' });
+  await sw.push({ title: 'Last call', url: '/#tab', tag: 'rounds-tab', kind: 'ready' });
+  const [making, ready, tab] = JSON.parse(JSON.stringify(sw.shown)); // plain arrays: the worker ran in its own realm
+  assert.deepEqual([making.vibrate, making.renotify, making.requireInteraction], [[40, 120, 40], true, undefined]);
+  assert.deepEqual([ready.vibrate, ready.renotify, ready.requireInteraction], [[250, 120, 250, 120, 500], true, true]);
+  assert.equal(tab.vibrate, undefined, 'only order notices take an order pattern');
+});

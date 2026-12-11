@@ -100,8 +100,10 @@ test('a guest hears "bartender has your order" and "ready" for their own order o
   const claimed = await service.claim(bartender, placed.id, { version: placed.version, eligible: true, claimToken: placed.claimToken });
   await flushed(service);
   assert.deepEqual(apns.sent.map((entry) => [entry.device, entry.payload.kind]), [[token(1), 'claimed']]);
-  // Rule change (2026-12-11, user): the guest is told which bartender has the order.
-  assert.equal(apns.sent[0].payload.aps.alert.title, 'Bartender A has your order');
+  // Rule changes (2026-12-11, user): the guest is told which bartender has the order, and that it is being made, with
+  // its own sound; "ready" sounds different.
+  assert.equal(apns.sent[0].payload.aps.alert.title, 'Bartender A is making your order');
+  assert.equal(apns.sent[0].payload.aps.sound, 'making.wav');
   assert.equal(apns.sent[0].payload.url, '/#orders');
 
   apns.sent.length = 0;
@@ -109,6 +111,7 @@ test('a guest hears "bartender has your order" and "ready" for their own order o
   await flushed(service);
   assert.deepEqual(apns.sent.map((entry) => [entry.device, entry.payload.kind]), [[token(1), 'ready']]);
   assert.equal(apns.sent[0].payload.aps.alert.title, 'Your drinks are ready');
+  assert.equal(apns.sent[0].payload.aps.sound, 'ready.wav');
   assert.equal(apns.sent[0].payload.aps.badge, 1);
 
   apns.sent.length = 0;
@@ -377,9 +380,9 @@ test('the claim notice names the bartender by first name; the owner account and 
     const view = service.listOrders(guest).find((entry) => entry.id === placed.id);
     return [apns.sent.find((entry) => entry.payload.kind === 'claimed')?.payload.aps.alert.title, view.bartenderName ?? null];
   };
-  assert.deepEqual(await titleFor('user-sam'), ['Samantha has your order', 'Samantha']);
-  assert.deepEqual(await titleFor('owner'), ['Your bartender has your order', null]);
-  assert.deepEqual(await titleFor('user-ghost'), ['Your bartender has your order', null]);
+  assert.deepEqual(await titleFor('user-sam'), ['Samantha is making your order', 'Samantha']);
+  assert.deepEqual(await titleFor('owner'), ['Your bartender is making your order', null]);
+  assert.deepEqual(await titleFor('user-ghost'), ['Your bartender is making your order', null]);
   // Staff screens keep the owner id and get no guest-facing name.
   const staffView = service.listOrders({ venueId, id: 'user-sam', role: 'bartender' })[0];
   assert.equal(staffView.bartenderName, undefined);
