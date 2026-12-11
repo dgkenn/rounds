@@ -553,9 +553,16 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           const profile = () => ({ ...identity.profile(signedIn), required: true });
           const checked = async (work) => {
             if (addressFailures.locked(address) || accountLocked(`account:${signedIn}`, address)) { res.setHeader('Retry-After', '900'); throw fail(429, 'SIGN_IN_LOCKED', 'Too many wrong passwords. Try again in 15 minutes.'); }
+            // Counted before the slow hash check, like sign-in, so a burst of parallel guesses cannot all slip in under the limit.
+            // Taken back when the password was right (or the request failed for another reason).
+            const key = `account:${signedIn}`;
+            addressFailures.fail(address); accountFailed(key, address);
+            let wrong = false;
             try { return await work(); } catch (error) {
-              if (error.code === 'WRONG_PASSWORD') { addressFailures.fail(address); accountFailed(`account:${signedIn}`, address); }
+              wrong = error.code === 'WRONG_PASSWORD';
               throw error;
+            } finally {
+              if (!wrong) { addressFailures.forgive(address); accountFailures.forgive(`${key}\n${address}`); accountWide.forgive(key); }
             }
           };
           if (action === 'settings') { identity.updateSettings(signedIn, body); return json(200, { data: profile() }); }

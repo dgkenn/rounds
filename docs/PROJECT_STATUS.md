@@ -80,7 +80,19 @@ No critical or high finding. No card data was reached and nothing was captured t
 - GitHub actions and the Docker base image are pinned by tag, not by digest.
 - The app uses the onrender.com host name, not a domain the user owns.
 
-**Re-run:** `npm test` 372 tests: 371 pass, 1 skipped, 0 fail. Browser suite: see the commit.
+**Independent review** (a fresh reviewer that didn't write the code) found no correctness or money-safety defect.
+- It confirmed the walk-out check runs in the same fenced transaction as the close.
+- It confirmed the auto-close at bar close still uses the guest's tip or 25%, as the tabs spec says.
+- It confirmed the age gate leaves demo and local no-account mode alone.
+
+It raised one older gap, now fixed: the account pages counted a wrong password only after the slow hash check, so a burst of parallel guesses from a stolen cookie could all be checked. They now count first, like sign-in, and give the count back when the password was right. There is a new test, and the mutation check went red.
+
+Residual items it noted:
+- `main-h84f36` builds no longer reach TestFlight; only main does.
+- Setting `ROUNDS_REPLICATING=1` by hand defeats the storage check, but only the user sets env vars.
+- A bartender's 10-minute fix window still allows a drink served and removed within it. The event log records who removed it.
+
+**Re-run:** `npm test` 373 tests: 372 pass, 1 skipped, 0 fail. Browser suite 80/80. iPhone CI: `build` passed, `testflight` skipped off main (the status script now counts a skip as expected).
 
 ## Five break rounds (2026-12-11, user request)
 

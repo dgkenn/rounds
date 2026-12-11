@@ -24,12 +24,13 @@ done
 
 status=0
 while IFS=$'\t' read -r id name state conclusion url; do
-  echo "${SHA:0:7} build $id: $state / $conclusion  $url"
+  echo "${SHA:0:7} $name $id: $state / $conclusion  $url"
   # Annotations hold the workflow's own ::error / ::notice lines (signing errors, TestFlight upload notice).
   gh api "repos/$REPO/check-runs/$id/annotations?per_page=50" \
     --jq '.[] | "  [\(.annotation_level)] \(.title // ""): \(.message | gsub("\n"; " ") | .[0:400])"' || true
   case "$state/$conclusion" in
-    completed/success) ;;
+    # "testflight" is skipped on every branch but main.
+    completed/success|completed/skipped) ;;
     completed/*) status=1 ;;
     *) [ "$status" -eq 0 ] && status=2 ;;
   esac

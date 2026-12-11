@@ -129,6 +129,18 @@ test('wrong passwords at sign-in and on the account page share one count per acc
   assert.equal((await login('shared@example.com', guestPassword, '198.51.100.7')).status, 200);
 });
 
+// Review of the fix-all round: the account pages counted a wrong password only after the slow hash check, so a burst of
+// parallel guesses from a stolen cookie all got checked. They now count first, like sign-in.
+test('a burst of parallel wrong passwords on the account page is held to the limit', async (t) => {
+  const { call, signUp } = await start(t);
+  const cookie = await signUp('burst@example.com');
+  const answers = await Promise.all(Array.from({ length: 25 }, () =>
+    call('/api/account/password', { cookie, body: { current: 'wrong password', next: 'new password 1' } })));
+  const checked = answers.filter((answer) => answer.status === 403).length;
+  assert.ok(checked <= 10, `${checked} of 25 parallel guesses were checked`);
+  assert.equal(answers.filter((answer) => answer.status === 429).length, 25 - checked);
+});
+
 // Finding 4: a successful sign-in clears the address count, so an attacker who owns one account can reset it at will and
 // spray guesses across every account from one address, held back only by the per-account limit.
 test('signing in to an account you own does not reset the lock on your address', async (t) => {
