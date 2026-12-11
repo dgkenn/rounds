@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { centsAtRate } from '../../src/money.mjs';
 import { Client } from './http-client.mjs';
+import { defaultVenueId } from '../../src/venues.mjs';
 
-const venueId = 'small-victories';
+const venueId = defaultVenueId;
 const firstNames = ['Maya', 'Sam', 'Jordan', 'Priya', 'Leo', 'Ana', 'Theo', 'Nia', 'Omar', 'Ivy', 'Ravi', 'Zoe', 'Cal', 'June', 'Ben'];
 const lastNames = ['Chen', 'Park', 'Diaz', 'Okafor', 'Smith', 'Rossi', 'Nguyen', 'Khan', 'Murphy', 'Silva', 'Cohen', 'Ito'];
 const pick = (list, random) => list[Math.floor(random() * list.length)];

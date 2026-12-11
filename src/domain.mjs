@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { popularity, prototypeCatalog } from './catalog.mjs';
+import { popularity, starterCatalog } from './catalog.mjs';
+import { moveRenamedVenues, venueInfo, venueList, venues } from './venues.mjs';
 import { BridgeError } from './bridge/errors.mjs';
 import { addDays, businessDate, isBusinessDate, nextDate, nextLocalHour } from './bridge/business-date.mjs';
 import { createVapidKeys, isPushEndpoint, isPushKeys, sendWebPush } from './push.mjs';
@@ -14,7 +15,8 @@ import { SimulatorPayments } from './payments/simulator-provider.mjs';
 // Local rehearsal stations. The hosted app passes its own staff directory (identity.mjs) to RoundsService instead.
 const localStaff = Object.freeze({ isBartender: (venueId, id) => id === 'bartender-a' || id === 'bartender-b' });
 // Venues this build serves: id → name. The bar's QR opens the app at one of them (?venue=<id>).
-export const venues = Object.freeze({ 'small-victories': 'Small Victories' });
+// The bars on Rounds live in src/venues.mjs; re-exported here for the modules that read them from the domain.
+export { venueList, venues };
 // Pickup words: open rounds and open tabs share them, one word per guest at the bar. Short, said the same way by everyone,
 // and chosen so no two rhyme or start alike when shouted over a bar (no colours: the pickup colour is said with the word).
 // The first forty are the original list, so words already handed out keep meaning the same thing.
@@ -315,18 +317,31 @@ export class RoundsService {
       throw error;
     }
     this.#toast = toast;
-    this.#seedCatalog('small-victories');
+    // Settings kept under a renamed bar's old id move to its new one (src/venues.mjs). History stays where it was written.
+    transaction(this.#db, () => moveRenamedVenues(this.#db, ['venue_config', 'push_subscriptions', 'apns_devices']));
+    for (const venue of venueList) this.#seedCatalog(venue.id, starterCatalog(venue.menu));
   }
 
-  #seedCatalog(venueId) {
+  // A bar's first menu, until a POS menu is published. Stored with source 'prototype' (the schema's word for "not from
+  // the POS"), so a Toast publish retires it as before.
+  #seedCatalog(venueId, items) {
     transaction(this.#db, () => {
       if (this.#db.prepare('SELECT 1 FROM catalog_items WHERE venue_id = ? LIMIT 1').get(venueId)) return;
       const insert = this.#db.prepare(`INSERT INTO catalog_items(venue_id, item_id, external_id, source, position, name, description,
         category, menu_group, price, prep_seconds, prep_source, modifiers, required_modifier, enabled)
-        VALUES (?, ?, NULL, 'prototype', ?, ?, ?, ?, 'Prototype', ?, ?, 'estimated', ?, ?, 1)`);
-      prototypeCatalog.forEach((item, index) => insert.run(venueId, item.id, index, item.name, item.description ?? '', item.category,
+        VALUES (?, ?, NULL, 'prototype', ?, ?, ?, ?, 'House', ?, ?, 'estimated', ?, ?, 1)`);
+      items.forEach((item, index) => insert.run(venueId, item.id, index, item.name, item.description ?? '', item.category,
         item.price, item.prepSeconds, JSON.stringify(item.modifiers), Number(Boolean(item.requiredModifier))));
     });
+  }
+
+  #refuseKeyFromAnotherBar(table, column, venueId, key) {
+    const elsewhere = this.#db.prepare(`SELECT venue_id FROM ${table} WHERE ${column} = ? AND venue_id <> ? LIMIT 1`).get(key, venueId);
+    requireCondition(!elsewhere, 409, 'wrong_bar', 'This was started at another bar. Open that bar in Rounds to finish it.');
+  }
+
+  #hasMenu(venueId) {
+    return Boolean(this.#db.prepare('SELECT 1 FROM catalog_items WHERE venue_id = ? AND enabled = 1 LIMIT 1').get(venueId));
   }
 
   close() {
@@ -377,7 +392,7 @@ export class RoundsService {
     return { name: venues[venueId] ?? venueId,
       paused: Boolean(row?.paused), rushMode: Boolean(row?.rush_mode), posOffline: Boolean(row?.pos_offline),
       captureFailure: Boolean(row?.capture_failure), capacitySeconds: row?.capacity_seconds ?? 180, ...pricing,
-      taxBps: row?.tax_bps ?? pricing.taxBps, posRoute: row?.pos_route ?? 'simulator', timeZone: row?.time_zone ?? 'America/New_York',
+      taxBps: row?.tax_bps ?? pricing.taxBps, posRoute: row?.pos_route ?? 'simulator', timeZone: row?.time_zone ?? venueInfo(venueId)?.timeZone ?? 'America/New_York',
       closeoutHour: row?.closeout_hour ?? 4, roundsPaymentGuid: row?.rounds_payment_guid ?? null, black: this.#black ? { ...this.#black } : null,
       bigTip: this.#bigTip ? { ...this.#bigTip } : null,
       tabsEnabled: row ? Boolean(row.tabs_enabled) : true, tabHold: row?.tab_hold ?? 6000, tabCloseHour: row?.tab_close_hour ?? 2,
@@ -752,6 +767,9 @@ export class RoundsService {
     const { id, key } = transaction(this.#db, () => {
       const existing = this.#db.prepare('SELECT * FROM orders WHERE venue_id = ? AND customer_id = ? AND checkout_key = ?')
         .get(actor.venueId, actor.id, idempotencyKey);
+      // A checkout key is a random id made for one round at one bar. Seen at another bar it can only be a retry that reached
+      // the wrong bar (docs/superpowers/specs/2026-12-11-multi-bar-safety-design.md, layer 5): refused, never a second round.
+      this.#refuseKeyFromAnotherBar('orders', 'checkout_key', actor.venueId, idempotencyKey);
       if (existing) {
         requireCondition(existing.checkout_request === requestSnapshot, 409, 'idempotency_conflict', 'This checkout key belongs to a different round.');
         return { id: existing.id, key: this.#db.prepare(`SELECT key FROM payment_operations WHERE order_id = ? AND kind = 'authorize'`).get(existing.id).key };
@@ -775,7 +793,7 @@ export class RoundsService {
       // A close-out venue can only sell drinks that map to a Toast item, or the sheet could not be rung in.
       requireCondition(config.posRoute !== 'toast_closeout' || lines.every((line) => line.externalId), 422, 'item_unavailable',
         'A selected item is not on this venue’s POS menu.');
-      requireCondition(actor.venueId === 'small-victories', 422, 'item_unavailable', 'No menu is configured for this venue.');
+      requireCondition(this.#hasMenu(actor.venueId), 422, 'item_unavailable', 'No menu is configured for this venue.');
       const word = this.#freeWord(actor.venueId);
       const now = Date.now();
       const id = randomUUID();
@@ -1166,6 +1184,7 @@ export class RoundsService {
     const { id, key } = transaction(this.#db, () => {
       const existing = this.#db.prepare('SELECT * FROM tabs WHERE venue_id = ? AND customer_id = ? AND open_key = ?')
         .get(actor.venueId, actor.id, idempotencyKey);
+      this.#refuseKeyFromAnotherBar('tabs', 'open_key', actor.venueId, idempotencyKey);
       if (existing) {
         const original = JSON.parse(existing.open_request);
         requireCondition(original.customerName === customerName && original.firstName === firstName && original.lastName === lastName,
@@ -1181,7 +1200,7 @@ export class RoundsService {
         'This bar doesn’t save cards for tabs. Open the tab without saving your card.');
       const spot = this.#spot(request.spot, config);
       requireCondition(!config.paused, 409, 'venue_paused', 'Ordering is paused at this venue.');
-      requireCondition(actor.venueId === 'small-victories', 422, 'item_unavailable', 'No menu is configured for this venue.');
+      requireCondition(this.#hasMenu(actor.venueId), 422, 'item_unavailable', 'No menu is configured for this venue.');
       requireCondition(!this.#db.prepare(`SELECT 1 FROM tabs WHERE venue_id = ? AND customer_id = ? AND state IN ('opening','open')`)
         .get(actor.venueId, actor.id), 409, 'tab_already_open', 'You already have a tab open here.');
       const word = this.#freeWord(actor.venueId);

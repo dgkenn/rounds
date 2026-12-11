@@ -142,7 +142,7 @@ test('signed in, only the role and bar are logged, never the person; hosted repo
   const [signedIn, signedOut] = entries();
   assert.equal(signedIn.world, 'real');
   assert.equal(signedIn.role, 'manager');
-  assert.equal(signedIn.venueId, 'small-victories');
+  assert.equal(signedIn.venueId, 'oconnors');
   assert.equal(signedIn.status, 503);
   const logged = JSON.stringify(entries());
   for (const bad of [owner.username, token, session.body.data.actor?.id ?? '\u0000', 'userId']) assert.ok(!logged.includes(bad), `${bad} reached the log`);

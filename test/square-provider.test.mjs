@@ -10,7 +10,7 @@ import { SquarePayments } from '../src/payments/square-provider.mjs';
 import { fakeSquare } from './fake-square.mjs';
 import { hostedFetch } from './hosted-fetch.mjs';
 
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };

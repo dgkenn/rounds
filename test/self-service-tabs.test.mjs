@@ -10,7 +10,7 @@ import { RoundsService } from '../src/domain.mjs';
 import { centsAtRate } from '../src/money.mjs';
 
 // Self-service tabs and bar Preferences: docs/superpowers/specs/2026-12-11-self-service-tabs-and-preferences-design.md (S1–S7).
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const guest = { venueId, id: 'guest-a', role: 'customer' };
 const otherGuest = { venueId, id: 'guest-b', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };

@@ -103,7 +103,7 @@ test('the owner invites a bartender; the invite works once, gives only that role
   assert.match(link.link, /^http:\/\/127\.0\.0\.1:\d+\/#invite=[A-Za-z0-9_-]{43}$/);
   const joined = await call('/api/invites/accept', { cookie: sam, body: { token: link.token } });
   assert.equal(joined.status, 200);
-  assert.deepEqual([joined.body.data.role, joined.body.data.venueName], ['bartender', 'Small Victories']);
+  assert.deepEqual([joined.body.data.role, joined.body.data.venueName], ['bartender', 'O’Connor’s']);
   // Accepting again is harmless; anyone else using the same link is refused.
   assert.equal((await call('/api/invites/accept', { cookie: sam, body: { token: link.token } })).status, 200);
   const intruder = await signUp('mal@example.com', 'Mal');
@@ -159,10 +159,10 @@ test('only the owner manages staff; an invited manager can manage the bar but no
 test('the bar QR picks the venue; unknown venues are refused', async (t) => {
   const { call, session, signUp, ownerCookie, ownerManager } = await setup(t);
   const cookie = await signUp('ada@example.com');
-  assert.equal((await session(cookie, 'customer', { venueId: 'small-victories' })).body.data.actor.venueId, 'small-victories');
+  assert.equal((await session(cookie, 'customer', { venueId: 'oconnors' })).body.data.actor.venueId, 'oconnors');
   assert.equal((await session(cookie, 'customer', { venueId: 'nowhere' })).body.error.code, 'VENUE_NOT_FOUND');
   assert.equal((await call('/api/menu?venue=nowhere', { cookie })).body.error.code, 'VENUE_NOT_FOUND');
-  assert.equal((await call('/api/menu?venue=small-victories', { cookie })).status, 200);
+  assert.equal((await call('/api/menu?venue=oconnors', { cookie })).status, 200);
   const qr = await call('/api/venue-qr', { cookie: ownerCookie, token: ownerManager.token });
   assert.equal(qr.status, 200);
   assert.match(qr.body, /^<svg/);
@@ -359,12 +359,14 @@ test('oauthSettings: the app bundle ID defaults to com.roundsdrinks.app and APPL
 test('the bar directory is public, puts bars on Rounds first, and the owner can add a self-made staff account by email', async (t) => {
   const { app, call, session, signUp, ownerCookie, ownerManager } = await setup(t);
   const bars = (await call('/api/bars')).body.data;
-  assert.deepEqual(bars[0], { id: 'small-victories', name: 'Small Victories', neighborhood: 'South Boston', onRounds: true });
-  assert.ok(bars.length > 10 && bars.slice(1).every((bar) => bar.onRounds === false));
+  // Rule change 2026-12-11: the real bar became two made-up sample bars (src/venues.mjs), marked fictional.
+  assert.deepEqual(bars.slice(0, 2), [{ id: 'fitzpatricks', name: 'Fitzpatrick’s', neighborhood: 'Boston', onRounds: true, fictional: true },
+    { id: 'oconnors', name: 'O’Connor’s', neighborhood: 'Boston', onRounds: true, fictional: true }]);
+  assert.ok(bars.length > 10 && bars.slice(2).every((bar) => bar.onRounds === false));
   assert.equal(new Set(bars.map((bar) => bar.id)).size, bars.length);
   // A bar that is not on Rounds cannot be opened.
   const cookie = await signUp('kim@example.com', 'Kim Park');
-  assert.equal((await session(cookie, 'customer', { venueId: bars[1].id })).body.error.code, 'VENUE_NOT_FOUND');
+  assert.equal((await session(cookie, 'customer', { venueId: bars[2].id })).body.error.code, 'VENUE_NOT_FOUND');
   assert.equal((await session(cookie, 'bartender')).status, 403);
   const missing = await call('/api/staff/grant', { cookie: ownerCookie, token: ownerManager.token, body: { email: 'nobody@example.com', role: 'bartender' } });
   assert.equal(missing.body.error.code, 'ACCOUNT_NOT_FOUND');
@@ -388,11 +390,11 @@ test('sign-up needs the 21+ confirmation; settings change only checked fields; p
   assert.deepEqual(fresh.settings, { defaultTipBps: 2000, payMethod: null, homeVenue: null });
   assert.equal(fresh.hasPassword, true);
 
-  const saved = await call('/api/account/settings', { cookie, body: { name: '  Sam  Q. Lee ', defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'small-victories', email: 'evil@example.com' } });
+  const saved = await call('/api/account/settings', { cookie, body: { name: '  Sam  Q. Lee ', defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'oconnors', email: 'evil@example.com' } });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.data.name, 'Sam Q. Lee');
   assert.equal(saved.body.data.email, 'sam@example.com', 'email is not a setting');
-  assert.deepEqual(saved.body.data.settings, { defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'small-victories' });
+  assert.deepEqual(saved.body.data.settings, { defaultTipBps: 2500, payMethod: 'apple_pay', homeVenue: 'oconnors' });
   for (const [body, codeName] of [[{ defaultTipBps: 1234 }, 'INVALID_TIP'], [{ payMethod: 'venmo' }, 'INVALID_PAYMENT'],
     [{ homeVenue: 'bell-in-hand' }, 'INVALID_VENUE'], [{ name: '' }, 'NAME_REQUIRED']]) {
     assert.equal((await call('/api/account/settings', { cookie, body })).body.error.code, codeName);

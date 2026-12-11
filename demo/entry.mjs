@@ -3,10 +3,12 @@
 // The memory-growth build: the fixed-heap one ran out of memory after a few dozen saves.
 import initSqlJs from 'sql.js/dist/sql-asm-memory-growth.js';
 import { installSqlJs, open } from './shims/sqlite.mjs';
+import { defaultVenueId } from '../src/venues.mjs';
+import { barDrinkPicker } from '../src/demo-patron.mjs';
 
 const role = __DEMO_ROLE__;
 const label = { customer: 'Guest', bartender: 'Bartender', manager: 'Manager' }[role];
-const venueId = 'small-victories';
+const venueId = defaultVenueId;
 const serverStore = `rounds-demo-${role}-server-v1`;
 const clientStore = `rounds-demo-${role}-v1`;
 const guests = ['Maya Chen', 'Jordan Ellis', 'Priya Nair', 'Sam Okafor', 'Lena Brooks', 'Diego Ramos', 'Ava Kim', 'Theo Walsh', 'Nina Patel', 'Marcus Reed'];
@@ -138,12 +140,8 @@ setInterval(async () => {
 // ---- Sample service, so the staff pages open mid-shift ----
 const staff = (id) => ({ venueId, id, role: 'bartender' });
 const manager = { venueId, id: 'manager-local', role: 'manager' };
-// Sample guests mostly order from Popular, as the menu encourages, so tickets read like a real round.
-const simpleItems = () => {
-  const items = service.catalog(venueId).filter((item) => item.available && !item.requiredModifier);
-  const usual = items.filter((item) => item.popular);
-  return usual.length ? usual : items;
-};
+// Sample guests order like a college bar: mostly the ten usual drinks (src/demo-patron.mjs).
+const simpleItems = () => service.catalog(venueId);
 let guestIndex = Math.floor(Math.random() * guests.length);
 
 // The walk-up guest's session is kept where the bar's demo scanner looks for a guest QR.
@@ -160,7 +158,8 @@ async function guestOrder(guest, tipBps = null) {
   const items = simpleItems();
   if (!items.length) throw new Error('No drinks are switched on. Turn one on in Menu availability, then try again.');
   const count = 1 + Math.floor(Math.random() * 3);
-  const chosen = Array.from({ length: count }, (_, i) => items[(guestIndex * 7 + i * 5) % items.length]);
+  const drink = barDrinkPicker(items);
+  const chosen = Array.from({ length: count }, drink);
   const lines = [...new Map(chosen.map((item) => [item.id, { itemId: item.id, quantity: 1 }])).values()];
   const [firstName, lastName] = guests[guestIndex++ % guests.length].split(' ');
   return service.checkout(guest.actor, { items: lines, tipBps: tipBps ?? tips[guestIndex % tips.length], firstName, lastName, idempotencyKey: crypto.randomUUID() });

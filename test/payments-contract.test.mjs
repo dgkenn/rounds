@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { RoundsService } from '../src/domain.mjs';
 import { SimulatorPayments } from '../src/payments/simulator-provider.mjs';
 
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const input = (changes = {}) => ({ items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000,
   firstName: 'Jamie', lastName: 'Test', idempotencyKey: randomUUID(), ...changes });

@@ -82,7 +82,7 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
   await start();
   await page.setViewportSize({ width: 390, height: 844 });
   const { randomUUID } = await import('node:crypto');
-  await app.service.checkout({ venueId: 'small-victories', role: 'customer', id: 'guest-long' },
+  await app.service.checkout({ venueId: 'oconnors', role: 'customer', id: 'guest-long' },
     { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, firstName: 'Sam', lastName: 'W'.repeat(40), idempotencyKey: randomUUID() });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
@@ -91,7 +91,7 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
   await context.setOffline(true);
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
   await expect(page.locator('.toast')).toContainText('Nothing was sent');
-  expect(app.service.listOrders({ venueId: 'small-victories', role: 'bartender', id: 'bartender-a' })[0].ownerId).toBeNull();
+  expect(app.service.listOrders({ venueId: 'oconnors', role: 'bartender', id: 'bartender-a' })[0].ownerId).toBeNull();
   await context.setOffline(false);
   await expect(page.locator('.notice', { hasText: 'Connection unavailable' })).toHaveCount(0);
   await page.getByRole('button', { name: /^Review order / }).click();
@@ -101,7 +101,7 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-const venue = 'small-victories';
+const venue = 'oconnors';
 const managerActor = { venueId: venue, role: 'manager', id: 'manager-a' };
 async function walkUp(id, lastName) {
   const { randomUUID } = await import('node:crypto');

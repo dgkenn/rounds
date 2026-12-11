@@ -8,8 +8,8 @@ import { hashPassword } from '../src/accounts.mjs';
 import { createApplication } from '../src/server.mjs';
 
 // Venue, customer, role and demo-world isolation across every API route in src/server.mjs (docs/THREAT_MODEL.md).
-// This build serves one venue ('small-victories'). "Staff of another venue" is modelled the way the domain tests do it:
-// a session row for 'other-venue' written straight into the session store, which is what a second venue's staff would hold.
+// The tests run at 'oconnors'. "Staff of another venue" is modelled the way the domain tests do it: a session row for
+// 'other-venue' written straight into the session store (test/venues.test.mjs covers two real bars on one server).
 // Tests marked { todo: 'security finding N' } record a real gap; the number matches docs/THREAT_MODEL.md.
 
 const owner = { username: 'owner-test', password: 'correct horse 42' };
@@ -285,7 +285,7 @@ test('role matrix: guests do no staff work, bartenders no manager work, staff no
   // The demo-only sample patron does not exist outside demo mode.
   refused(await call('/api/demo/patron', { ...here.manager, body: {} }), [404], 'demo patron');
   // A client cannot pick its own role or venue with extra fields.
-  refused(await call('/api/config', { ...here.bartender, body: { paused: true, role: 'manager', venueId: 'small-victories' } }), [403], 'role forgery');
+  refused(await call('/api/config', { ...here.bartender, body: { paused: true, role: 'manager', venueId: 'oconnors' } }), [403], 'role forgery');
   assert.deepEqual(await snapshot(call, here.manager, f), before);
 });
 

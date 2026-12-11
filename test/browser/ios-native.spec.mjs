@@ -134,7 +134,7 @@ test('notification taps and universal links only ever open pages of this site', 
   await expect(page.getByRole('heading', { name: 'My orders' })).toBeVisible();
   await expect(page.getByText('No orders yet')).toBeVisible();
   // A universal link (the bar's QR) arrives as an https link to this host and opens that page.
-  await page.evaluate((url) => window.__fire('App.appUrlOpen', { url: `${url}/?venue=small-victories#tab` }), address);
+  await page.evaluate((url) => window.__fire('App.appUrlOpen', { url: `${url}/?venue=oconnors#tab` }), address);
   await expect(page).toHaveURL(`${address}/`);
   // Opening the app clears the icon's badge.
   expect((await calls(page, 'RoundsDevice', 'clearBadge')).length).toBeGreaterThan(0);

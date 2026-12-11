@@ -45,7 +45,7 @@ async function phone(role, dsf = DSF) {
     });
   }, { css });
   const page = await context.newPage();
-  await page.goto(`${url}/?venue=small-victories`); await page.evaluate(() => document.fonts.ready);
+  await page.goto(`${url}/?venue=oconnors`); await page.evaluate(() => document.fonts.ready);
   return page;
 }
 

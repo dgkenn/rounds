@@ -324,7 +324,7 @@ test('push: a guest keeps at most five devices, and only browser push services a
     browser.generateKeys();
     return { p256dh: browser.getPublicKey().toString('base64url'), auth: Buffer.alloc(16, 7).toString('base64url') };
   };
-  const guest = { id: 'guest-1', role: 'customer', venueId: 'small-victories' };
+  const guest = { id: 'guest-1', role: 'customer', venueId: 'oconnors' };
   for (let device = 0; device < 8; device += 1) service.subscribePush(guest, { endpoint: `https://fcm.googleapis.com/fcm/send/device-${device}`, keys: keys() });
   for (const endpoint of ['https://127.0.0.1/x', 'https://metadata.google.internal/x', 'http://fcm.googleapis.com/x', 'https://fcm.googleapis.com.evil.test/x', 'https://[::1]/x']) {
     assert.throws(() => service.subscribePush(guest, { endpoint, keys: keys() }), (error) => error.code === 'invalid_subscription', endpoint);

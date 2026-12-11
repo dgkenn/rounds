@@ -32,6 +32,6 @@ test('a push only ever links to a page of this site, and order notices keep thei
   assert.equal(sw.shown.at(-1).tag, 'rounds-tab');
   // A notification shown by an older worker can still carry any address: tapping it stays on this site.
   await sw.click({ url: '//evil.example/x' });
-  await sw.click({ url: '/?venue=small-victories#tab' });
-  assert.deepEqual(sw.opened, ['https://rounds.example/', 'https://rounds.example/?venue=small-victories#tab']);
+  await sw.click({ url: '/?venue=oconnors#tab' });
+  assert.deepEqual(sw.opened, ['https://rounds.example/', 'https://rounds.example/?venue=oconnors#tab']);
 });

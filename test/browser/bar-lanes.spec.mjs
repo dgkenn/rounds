@@ -7,7 +7,7 @@ import { createApplication } from '../../src/server.mjs';
 
 // The bartender screen for wet hands (docs/superpowers/specs/2026-12-11-bartender-ui-design.md): lanes, a bottom bar on
 // phones, one main button per round, and every tap target at least 56 px tall.
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const manager = { venueId, id: 'manager-a', role: 'manager' };
 const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
 let app, address, directory;

@@ -88,6 +88,22 @@ export class Identity {
     }
   }
 
+  // A bar renamed in src/venues.mjs: staff and invites move to the new id (moveTables), and so does each guest's saved home bar.
+  moveRenamedVenues(renamed, moveTables) {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      moveTables(this.#db);
+      for (const [from, to] of Object.entries(renamed)) {
+        this.#db.prepare(`UPDATE users SET settings = json_set(settings, '$.homeVenue', ?) WHERE json_valid(settings)
+          AND json_extract(settings, '$.homeVenue') = ?`).run(to, from);
+      }
+      this.#db.exec('COMMIT');
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   // Expired sign-ins and unfinished Google/Apple sign-in starts (security finding 11). Called at start-up and by the worker.
   sweep(now = Date.now()) {
     this.#db.prepare('DELETE FROM user_sessions WHERE expires_at < ?').run(now);

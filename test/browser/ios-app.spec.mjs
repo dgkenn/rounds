@@ -53,7 +53,7 @@ async function inApp(browser, { cancel = false } = {}) {
 test('in the iPhone app, sign-in offers the native Apple sheet and email, not Google, and Apple signs the guest in', async ({ browser }) => {
   const page = await inApp(browser);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await expect(page.getByRole('button', { name: 'Continue with Apple' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Continue with Google' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Continue with Apple' })).toHaveCount(0);
@@ -85,7 +85,7 @@ test('in the iPhone app, sign-in offers the native Apple sheet and email, not Go
 
 test('in the iPhone app, cancelling the Apple sheet leaves the sign-in screen as it was', async ({ browser }) => {
   const page = await inApp(browser, { cancel: true });
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await page.getByRole('button', { name: 'Continue with Apple' }).click();
   await expect(page.getByRole('button', { name: 'Continue with Apple' })).toBeEnabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
@@ -94,7 +94,7 @@ test('in the iPhone app, cancelling the Apple sheet leaves the sign-in screen as
 
 test('in a browser, nothing changes: Google and Apple are web links and Apple Pay is offered', async ({ browser }) => {
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Continue with Apple' })).toHaveAttribute('href', /\/auth\/apple\/start/);
   await expect(page.locator('html')).not.toHaveClass(/in-app/);

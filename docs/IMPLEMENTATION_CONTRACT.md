@@ -6,7 +6,7 @@ Use Node 24 ES modules, built-in `node:sqlite`, `node:test`, and a browser ES mo
 
 ## Backend module
 
-`src/domain.mjs` exports `RoundsService` and `DomainError` (with `status`, `code`, `message`). Constructor accepts `{dbPath, providerPath}`. It exposes `close()` and async `tick({force=false}={})` for recovery and outbox processing. Public methods below take actor `{id,role,venueId}` and enforce authorization themselves (roles customer, bartender, manager). `venueId` is `small-victories` for the UI. The provider simulator persists independently from the app database for lost-response/restart tests.
+`src/domain.mjs` exports `RoundsService` and `DomainError` (with `status`, `code`, `message`). Constructor accepts `{dbPath, providerPath}`. It exposes `close()` and async `tick({force=false}={})` for recovery and outbox processing. Public methods below take actor `{id,role,venueId}` and enforce authorization themselves (roles customer, bartender, manager). `venueId` is a bar id from `src/venues.mjs` (`oconnors`, `fitzpatricks`). The provider simulator persists independently from the app database for lost-response/restart tests.
 
 - `catalog(venueId)` returns item array, each `{id,name,description,category,price,prepSeconds,available,modifiers:[],requiredModifier:boolean}`. Import supplied menu; keep food/proposed items disabled for this milestone and mark descriptions/prices as prototype data. `config(venueId)` returns `{name,paused,rushMode,posOffline,captureFailure,capacitySeconds,taxBps,customerFee,merchantFee}`.
 - `listOrders(actor)` and `getOrder(actor,id)` return orders scoped to venue and (for customer) customer id. Never return claimToken to staff. Customer sees their own claimToken only.

@@ -71,7 +71,7 @@ async function setup(t) {
   };
   const session = async (role, staffId) => (await call('/api/session', null, { role, staffId })).body.data.token;
   const rows = (sql, ...args) => roundsDbs()[0].prepare(sql).all(...args);
-  const effects = (orderId) => app.service.simulator.effects('small-victories').filter((effect) => effect.orderId === orderId);
+  const effects = (orderId) => app.service.simulator.effects('oconnors').filter((effect) => effect.orderId === orderId);
   return { app, call, session, disk, rows, effects, dataDir, close };
 }
 
@@ -119,7 +119,7 @@ for (const [table, when] of [['orders', null], ['order_lines', null], ['payment_
     assert.deepEqual(rows('SELECT COUNT(*) AS n FROM order_lines')[0].n, 0);
     assert.deepEqual(rows('SELECT COUNT(*) AS n FROM payment_operations')[0].n, 0);
     assert.deepEqual(rows('SELECT COUNT(*) AS n FROM events WHERE order_id IS NOT NULL')[0].n, 0);
-    assert.equal(context.app.service.simulator.effects('small-victories').length, 0, 'the card was never touched');
+    assert.equal(context.app.service.simulator.effects('oconnors').length, 0, 'the card was never touched');
 
     disk.space();
     const placed = await call('/api/orders', guest, input);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { catalog } from '../../catalog.mjs';
+import { venues, defaultVenueId } from '../../venues.mjs';
 import { connect, connectReadOnly, transaction } from '../../db.mjs';
 import { centsAtRate } from '../../money.mjs';
 import { fromToastDate, isBusinessDate, nextDate, toToastDate } from '../business-date.mjs';
@@ -9,6 +10,7 @@ import { buildToastMenu, fixtureGuid } from './fixtures.mjs';
 // It never contacts Toast and must never share the app database.
 export const SIMULATED_ROUNDS_PAYMENT_GUID = fixtureGuid('payment:rounds');
 export const SIMULATED_TOAST_CREDENTIALS = Object.freeze({ clientId: 'simulated-client', clientSecret: 'simulated-secret',
+  // The seed string is historical; the guid is opaque and already stored with simulator state, so it stays.
   restaurantGuid: fixtureGuid('restaurant:small-victories'), host: 'https://simulated-toast.invalid' });
 export const entryMistakes = Object.freeze(['none', 'wrong_quantity', 'missing_item', 'wrong_tip', 'duplicate', 'next_day', 'voided']);
 const otherPaymentTypes = [{ guid: SIMULATED_ROUNDS_PAYMENT_GUID, entityType: 'AlternatePaymentType', name: 'Rounds' },
@@ -169,7 +171,7 @@ export class ToastSimulator {
     if (url.pathname === `/restaurants/v1/restaurants/${SIMULATED_TOAST_CREDENTIALS.restaurantGuid}`) {
       if (this.deniedScopes.has('restaurants:read')) return respond(403, { message: 'Missing scope' });
       return respond(200, { guid: SIMULATED_TOAST_CREDENTIALS.restaurantGuid,
-        general: { name: 'Small Victories (simulated)', timeZone: 'America/New_York', closeoutHour: 4, currencyCode: 'USD' } });
+        general: { name: `${venues[defaultVenueId]} (simulated)`, timeZone: 'America/New_York', closeoutHour: 4, currencyCode: 'USD' } });
     }
     if (url.pathname === '/config/v2/alternatePaymentTypes') {
       if (this.deniedScopes.has('config:read')) return respond(403, { message: 'Missing scope' });

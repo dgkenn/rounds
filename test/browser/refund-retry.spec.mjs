@@ -9,7 +9,7 @@ test('a lost partial refund response and a throttled retry reuse one request acr
   const app = await createApplication({ dataDir: directory });
   try {
     const address = await app.listen(0);
-    const venueId = 'small-victories';
+    const venueId = 'oconnors';
     const customer = { venueId, role: 'customer', id: 'review-guest' };
     const bartender = { venueId, role: 'bartender', id: 'bartender-a' };
     const order = await app.service.checkout(customer, {

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { RoundsService } from '../src/domain.mjs';
 
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const otherBartender = { ...bartender, id: 'bartender-b' };

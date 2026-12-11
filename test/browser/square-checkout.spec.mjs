@@ -88,7 +88,7 @@ test('with Square on, the guest types a card into Square’s field, the round is
   const [payment] = square.payments.values();
   expect(payment.source_id).toBe('cnon:card-nonce-ok');
   expect(payment.status).toBe('APPROVED');
-  const [order] = app.service.listOrders({ venueId: 'small-victories', id: 'manager-a', role: 'manager' }).filter((o) => o.id === payment.reference_id);
+  const [order] = app.service.listOrders({ venueId: 'oconnors', id: 'manager-a', role: 'manager' }).filter((o) => o.id === payment.reference_id);
   expect(payment.total_money.amount).toBe(order.money.total);
   expect(errors).toEqual([]);
 });

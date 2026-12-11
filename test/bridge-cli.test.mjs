@@ -11,7 +11,7 @@ import { RoundsService } from '../src/domain.mjs';
 import { ToastSimulator } from '../src/bridge/toast/simulator.mjs';
 
 const cli = resolve(dirname(fileURLToPath(import.meta.url)), '../src/bridge/cli.mjs');
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const manager = { venueId, role: 'manager', id: 'manager-demo' };
 
 function baseEnv(dataDir, extra = {}) {

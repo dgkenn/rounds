@@ -17,7 +17,7 @@ test.afterEach(async () => { await app?.close(); if (directory) await rm(directo
 
 test('demo mode skips sign-in, switches between guest, bartender and manager, and exits back to sign-in', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
   await page.getByRole('button', { name: 'Try demo mode' }).click();
   // Like a guest who just picked a bar: rounds in the app, or a tab at the bar.
@@ -60,7 +60,7 @@ test('the bar picker offers demo mode too', async ({ page }) => {
 test('in the demo, the bartender scan finds a guest even with no camera and nobody waiting, and the scan is the biggest thing on the screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await page.getByRole('button', { name: 'Try demo mode' }).click();
   await page.getByRole('button', { name: /Start a tab/ }).click();
   await expect(page.getByRole('button', { name: /Open a tab/ })).toBeVisible();
@@ -112,7 +112,7 @@ test('the sign lights in the order of the videos and holds lit, with nothing lef
 // The server forgets demo sessions on every deploy, restart and sleep. A browser holding an old demo token must open a fresh
 // demo session, not bounce to the sign-in screen (it used to loop there: each "Try demo mode" reused the dead token).
 test('a demo token the server has forgotten opens a fresh demo session instead of bouncing to sign-in', async ({ page }) => {
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await page.getByRole('button', { name: 'Try demo mode' }).click();
   await page.getByRole('button', { name: /Order rounds in the app/ }).click();
   await expect(page.locator('.mode-pill')).toHaveText('Demo');

@@ -13,7 +13,7 @@ const dir = process.argv[2], workers = Number(process.argv[3] || 2);
 const W = 1920, H = 1080, FPS = 30;
 const SHOTS = { a1: 5.0, a2: 4.6, a5: 2.2 };
 const want = (process.env.SHOTS || Object.keys(SHOTS).join(',')).split(',');
-const qrSvg = await QRCode.toString('https://roundsdrinks.onrender.com/?venue=small-victories', { type: 'svg', margin: 2, errorCorrectionLevel: 'Q' });
+const qrSvg = await QRCode.toString('https://roundsdrinks.onrender.com/?venue=oconnors', { type: 'svg', margin: 2, errorCorrectionLevel: 'Q' });
 
 const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#0B1226;overflow:hidden}canvas{display:block}</style>
 <script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script></head><body>

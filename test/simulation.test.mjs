@@ -11,7 +11,7 @@ test('seeded service sequences preserve payment, ledger, refund and POS invarian
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed % max;
   };
-  const venueId = 'small-victories';
+  const venueId = 'oconnors';
   const guest = { venueId, id: 'seed-guest', role: 'customer' };
   const manager = { venueId, id: 'seed-manager', role: 'manager' };
   const staff = ['bartender-a', 'bartender-b'].map((id) => ({ venueId, id, role: 'bartender' }));

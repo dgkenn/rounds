@@ -35,7 +35,7 @@ test('a forced error and an unhandled rejection reach the server log, scrubbed, 
     expect(line).not.toContain('abcdefghijklmnopqrstuvwxyz123456');
   }
   const [error, rejection] = logged();
-  expect(error).toMatchObject({ world: 'local', kind: 'error', platform: 'web', shell: false, role: 'customer', venueId: 'small-victories' });
+  expect(error).toMatchObject({ world: 'local', kind: 'error', platform: 'web', shell: false, role: 'customer', venueId: 'oconnors' });
   expect(error.message).toContain('TypeError: forced failure for [email] with token=[removed]');
   expect(error.where).toBe('customer/menu');
   expect(error.cache).toMatch(/^rounds-shell-v\d+$/);

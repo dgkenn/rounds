@@ -249,8 +249,15 @@ const prohibited = () => !state.online || !state.revalidated || !state.session |
 // Demo mode: every view without an account, in the server's separate simulated demo world. Kept for this tab only.
 const demoStored = () => { try { return sessionStorage.getItem('rounds:demo') === 'on'; } catch { return false; } };
 const hosted = () => Boolean(state.account?.required) && !state.demo;
-const sessionKey = (role = state.role, staff = state.staff) => state.demo ? `demo-session:${role}${role === 'bartender' ? `:${staff}` : ''}` : hosted()
-  ? `session:${state.account.userId}:${state.venueId}:${role}` : `session:${role}${role === 'bartender' ? `:${staff}` : ''}`;
+// Everything saved on the device is per bar: a session, a menu, a basket or a pending payment never follows the guest
+// or the bartender to another bar.
+const sessionKey = (role = state.role, staff = state.staff) => state.demo ? `demo-session:${state.venueId}:${role}${role === 'bartender' ? `:${staff}` : ''}` : hosted()
+  ? `session:${state.account.userId}:${state.venueId}:${role}` : `session:${state.venueId}:${role}${role === 'bartender' ? `:${staff}` : ''}`;
+const catalogKey = () => `catalog:${state.venueId}`;
+// The bars come from the server (src/venues.mjs); the first is the default where no bar was picked.
+// Offline (no bar list from the server) it is the bar this device last opened, so a reload reopens it with its saved work.
+const firstBar = () => Object.keys(state.options?.venues ?? {})[0] ?? remembered('last-venue', null);
+const barName = () => state.options?.venues?.[state.venueId] ?? 'this bar';
 // Roles this account may open at this venue. The server enforces the same rule; this only hides what would be refused.
 function allowedRoles() {
   if (!hosted()) return Object.keys(roles);
@@ -263,7 +270,7 @@ function remembered(key, fallback) {
 function remember(key, value) {
   try { if (value === null) localStorage.removeItem(`rounds:${key}`); else localStorage.setItem(`rounds:${key}`, value); } catch { /* Optional. */ }
 }
-const accountKey = (purpose, actor = state.session?.actor) => `${purpose}:${actor?.role}:${actor?.id}`;
+const accountKey = (purpose, actor = state.session?.actor) => `${purpose}:${actor?.venueId}:${actor?.role}:${actor?.id}`;
 const normalizedBasket = previous => ({ ...basketDefault, ...previous });
 
 function preference(key, fallback) {
@@ -309,6 +316,9 @@ const conditionalCopies = new Map();
 async function request(path, { method = 'GET', body, token = state.session?.token, format = 'json', conditional = false } = {}) {
   const headers = { Accept: format === 'blob' ? 'image/svg+xml' : 'application/json' };
   if (token) headers['X-Rounds-Session'] = token;
+  // The bar this page is showing. The server refuses a session for any other bar, so a page and a session that disagree
+  // (a bar switch mid-request, a stale tab) can never order, claim or charge at the wrong bar.
+  if (token && state.venueId) headers['X-Rounds-Venue'] = state.venueId;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const copyKey = `${path} ${token ?? ''}`;
   const copy = conditional ? conditionalCopies.get(copyKey) : null;
@@ -324,6 +334,7 @@ async function request(path, { method = 'GET', body, token = state.session?.toke
   if (format === 'blob' && response.ok) return response.blob();
   const payload = await response.json().catch(() => null);
   if (response.status >= 500) reportError('request', `${method} ${reportPath(path)} answered ${response.status}${payload?.error?.code ? ` ${payload.error.code}` : ''}`, { status: response.status, requestId: payload?.error?.requestId });
+  if (payload?.error?.code === 'WRONG_BAR') wrongBar();
   if (!response.ok || !payload || !Object.hasOwn(payload, 'data')) throw new ApiError(response.status, payload?.error);
   if (conditional) {
     const tag = response.headers.get('ETag');
@@ -334,6 +345,17 @@ async function request(path, { method = 'GET', body, token = state.session?.toke
     }
   }
   return payload.data;
+}
+
+// The server said this page's session is for a different bar than the one on screen (layer 2 of the multi-bar safety
+// design). Nothing was done. Drop that session and reopen this bar's workspace, a couple of times at most per load.
+let wrongBarResets = 0;
+function wrongBar() {
+  reportError('check', `wrong bar: a session for another bar was refused at ${state.venueId}`);
+  if (++wrongBarResets > 2) return;
+  const key = sessionKey();
+  state.session = null;
+  write(key, null).finally(() => loadWorkspace());
 }
 
 let toastTimer;
@@ -556,7 +578,7 @@ async function getSession(role, staff) {
   async function loadOrCreate() {
     const savedSession = await read(key);
     if (savedSession || !navigator.onLine) return savedSession;
-    const body = hosted() ? { role, venueId: state.venueId } : role === 'bartender' ? { role, staffId: staff } : { role };
+    const body = hosted() ? { role, venueId: state.venueId } : role === 'bartender' ? { role, staffId: staff, venueId: state.venueId } : { role, venueId: state.venueId };
     const session = await request(state.demo ? '/demo/session' : '/session', { method: 'POST', body, token: null });
     await write(key, session);
     return session;
@@ -567,6 +589,7 @@ async function getSession(role, staff) {
 let workspaceVersion = 0;
 async function loadWorkspace() {
   const version = ++workspaceVersion;
+  if (state.venueId) remember('last-venue', state.venueId);
   if (!allowedRoles().includes(state.role)) { state.role = 'customer'; savePreference('role', 'customer'); }
   const { role, staff } = state;
   state.loading = true;
@@ -583,9 +606,13 @@ async function loadWorkspace() {
   render();
   try {
     const key = sessionKey(role, staff);
-    const [savedSession, menu] = await Promise.all([read(key), read('catalog')]);
+    const [savedSession, menu] = await Promise.all([read(key), read(catalogKey())]);
     if (version !== workspaceVersion) return;
+    // Another bar's menu is never shown here, not even for a moment while this bar's loads.
     if (menu) [state.menu, state.config] = [menu.items, menu.config];
+    else if (state.menuVenue !== state.venueId) [state.menu, state.config] = [[], null];
+    state.menuVenue = state.venueId;
+    state.menuCached = Boolean(menu);
     state.session = savedSession;
     if (savedSession) await restoreWorkspace(version, savedSession.actor);
     if (version !== workspaceVersion) return;
@@ -668,7 +695,8 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     if (dashboard) changes.dashboard = dashboard;
     const needsUpdate = key => JSON.stringify(state[key]) !== JSON.stringify(changes[key]);
     const saves = [];
-    if (needsUpdate('menu') || needsUpdate('config')) saves.push(write('catalog', catalog));
+    if (!state.menuCached || needsUpdate('menu') || needsUpdate('config')) saves.push(write(catalogKey(), catalog));
+    state.menuCached = true;
     if (needsUpdate('orders')) saves.push(write(accountKey('orders', actor), orders));
     if (dashboard && needsUpdate('dashboard')) saves.push(write(accountKey('dashboard', actor), dashboard));
     if (actor.role === 'customer') changes.basket = normalizedBasket(await read(accountKey('basket', actor)));
@@ -1046,7 +1074,7 @@ function barPicker() {
   const open = bars.filter(bar => bar.onRounds);
   const later = bars.filter(bar => !bar.onRounds);
   const row = bar => bar.onRounds
-    ? `<li>${option(`<span class="bar-name">${escape(bar.name)}</span><span class="bar-hood">${escape(bar.neighborhood)}</span>`, 'pick-bar', bar.id, { className: `bar-option${bar.id === state.venueId ? ' selected' : ''}` })}</li>`
+    ? `<li>${option(`<span class="bar-name">${escape(bar.name)}</span><span class="bar-hood">${escape(bar.fictional ? `${bar.neighborhood} · sample bar` : bar.neighborhood)}</span>`, 'pick-bar', bar.id, { className: `bar-option${bar.id === state.venueId ? ' selected' : ''}` })}</li>`
     : `<li><div class="bar-option is-off" aria-disabled="true"><span class="bar-name">${escape(bar.name)}</span><span class="bar-hood">${escape(bar.neighborhood)}</span><span class="bar-later">Not on Rounds yet</span></div></li>`;
   return `<section class="bar-picker" aria-labelledby="bar-picker-title">
     <h1 id="bar-picker-title">Where are you drinking?</h1>
@@ -1071,7 +1099,7 @@ function pickBar(id) {
   // Next the guest says how they're drinking tonight: rounds in the app, or a tab at the bar.
   state.chooseStart = true;
   state.customerView = 'menu';
-  if (state.account || !state.options?.required) loadWorkspace(); else start({ picked: true });
+  if (state.demo || state.account || !state.options?.required) loadWorkspace(); else start({ picked: true });
 }
 
 function showSignIn(message = '') {
@@ -1130,7 +1158,7 @@ function demoLabels(on) {
 let demoRenewals = 0;
 async function renewDemo() {
   if (++demoRenewals > 3) { state.loading = false; render(); return toast('The demo couldn’t start. Reload the page to try again.', 'warning'); }
-  await Promise.all(['customer', 'manager', 'bartender:bartender-a', 'bartender:bartender-b'].map(role => write(`demo-session:${role}`, null)));
+  await Promise.all(['customer', 'manager', 'bartender:bartender-a', 'bartender:bartender-b'].map(role => write(`demo-session:${state.venueId}:${role}`, null)));
   loadWorkspace();
 }
 
@@ -1138,7 +1166,7 @@ function enterDemo() {
   workspaceVersion += 1;
   const first = !demoStored();
   try { sessionStorage.setItem('rounds:demo', 'on'); } catch { /* Lasts until reload. */ }
-  Object.assign(state, { demo: true, chooseStart: first, customerView: 'menu', signIn: false, pickBar: false, accountPage: false, signInError: '', venueId: 'small-victories', directory: [], staffAdmin: null, inviteLink: null,
+  Object.assign(state, { demo: true, chooseStart: first, customerView: 'menu', signIn: false, pickBar: false, accountPage: false, signInError: '', venueId: state.venueId ?? firstBar(), directory: [], staffAdmin: null, inviteLink: null,
     realPayOptions: state.realPayOptions ?? state.payOptions, payOptions: { provider: 'simulator', methods: ['simulated'] } });
   demoLabels(true);
   loadWorkspace();
@@ -1196,12 +1224,14 @@ function takeLinks() {
   if (hash === '#orders') { state.customerView = 'orders'; clean = true; }
   if (hash.startsWith('#sign-in-error=')) { state.signInError = signInErrors[hash.slice(15)] ?? signInErrors.failed; clean = true; }
   // A seat or table code (manager → Preferences): opens straight on Start a tab, and the tab remembers the seat.
+  // A seat belongs to one bar: it is kept with that bar's id and used only there, and a seat link that doesn't name its bar
+  // is ignored rather than guessed (multi-bar safety design, layer 3).
   const spot = params.get('spot');
   if (spot !== null) {
-    if (/^(bar|table)-[1-9][0-9]?$/.test(spot)) {
-      state.spot = spot;
+    if (/^(bar|table)-[1-9][0-9]?$/.test(spot) && venue) {
+      state.spot = `${venue}|${spot}`;
       state.customerView = 'tab';
-      try { sessionStorage.setItem('rounds:spot', spot); } catch { /* Kept in memory instead. */ }
+      try { sessionStorage.setItem('rounds:spot', state.spot); } catch { /* Kept in memory instead. */ }
     }
     params.delete('spot');
     clean = true;
@@ -1248,13 +1278,18 @@ async function start({ picked = false, fresh = false } = {}) {
     if (squareOn()) showPaymentMode();
     state.bars = Array.isArray(bars) ? bars : [];
     // A reset link opens its form first, before any bar picker. A confirmation link goes straight to sign-in too.
-    if ((state.resetToken || state.verifyToken) && options?.signUp) state.venueId ??= 'small-victories';
+    if ((state.resetToken || state.verifyToken) && options?.signUp) state.venueId ??= firstBar();
     if (state.resetToken && options?.signUp) return showSignIn();
     const signedOut = account instanceof Error && account.code === 'SIGN_IN_REQUIRED';
     // Signed out (the sign-in ended with the browser, or expired): the last person's workspace goes too (finding 14).
     if (signedOut) await forgetWorkspace();
     state.account = account instanceof Error ? null : account;
     applyAccountSettings();
+    // A bar that was renamed (an old saved choice or link) opens under its new id.
+    if (state.venueId && Object.hasOwn(state.options?.renamedVenues ?? {}, state.venueId)) {
+      state.venueId = state.options.renamedVenues[state.venueId];
+      if (remembered('venue')) remember('venue', state.venueId);
+    }
     if (state.venueId && state.options?.venues && !Object.hasOwn(state.options.venues, state.venueId)) {
       toast('That bar is not on Rounds yet. Pick one from the list.', 'warning');
       state.venueId = null;
@@ -1265,7 +1300,7 @@ async function start({ picked = false, fresh = false } = {}) {
     if (!state.venueId) state.venueId = state.account?.settings?.homeVenue ?? Object.keys(state.account?.roles ?? {})[0] ?? (state.invite ? Object.keys(state.options?.venues ?? {})[0] : null) ?? null;
     if (state.venueId) savePreference('venue', state.venueId);
     if (!state.venueId && state.options?.required && state.bars.length) { state.pickBar = true; render(); return; }
-    state.venueId ??= 'small-victories';
+    state.venueId ??= firstBar();
     if (signedOut) return showSignIn(state.signInError);
   } else if (!state.account) return showSignIn(state.signInError);
   state.signInError = '';
@@ -1284,12 +1319,18 @@ function subnav(actions, name) {
 
 // Right after picking a bar: order rounds in the app, or start a tab and order face to face. Skipped when the bar runs
 // no tabs, or the guest already has a tab or a round going.
-const showStartChoice = () => state.chooseStart && !state.spot && tabsOn() && !liveTab() && !state.basket.items.length
+// The seat the guest scanned, if it is at the bar on screen.
+function spotHere() {
+  const [venue, spot] = String(state.spot ?? '').split('|');
+  const here = state.options?.renamedVenues?.[venue] ?? venue;
+  return spot && here === state.venueId ? spot : null;
+}
+const showStartChoice = () => state.chooseStart && !spotHere() && tabsOn() && !liveTab() && !state.basket.items.length
   && !state.orders.some(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
 
 function startChoice() {
   const bar = state.bars.find(entry => entry.id === state.venueId);
-  const place = bar ? bar.name : 'Small Victories';
+  const place = bar?.name ?? barName();
   const card = (action, value, title, lead, points) => option(`<span class="start-title">${title}</span><span class="start-lead">${lead}</span><span class="start-points">${points.map(point => `<span>${point}</span>`).join('')}</span>`, action, value, { className: 'start-option' });
   return `<section class="start-choice" aria-labelledby="start-title">
     <p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)}</p>
@@ -1309,8 +1350,8 @@ function customerWorkspace() {
   const liveCount = state.orders.filter(order => !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment)).length;
   const links = customerLinks(liveCount);
   const bar = state.bars.find(entry => entry.id === state.venueId);
-  const place = bar ? `${bar.name}, ${bar.neighborhood}` : 'Small Victories, South Boston';
-  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar"><p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)} ${state.demo ? '' : option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p><h1>What are we drinking?</h1></header>`;
+  const place = bar ? `${bar.name}, ${bar.neighborhood}` : barName();
+  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar"><p class="venue-name">${escape(state.demo ? `${place} (demo)` : place)} ${option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p><h1>What are we drinking?</h1></header>`;
   return `${header}
     ${links}${ordersSelected ? customerOrders() : `<div class="customer-layout">${menuPanel()}${basketPanel()}</div>`}`;
 }
@@ -1338,7 +1379,7 @@ function popularRows(row) {
 function menuPanel() {
   const categories = [...(hasPopular() ? ['Popular'] : []), 'All', ...new Set(state.menu.map(item => item.category))];
   const selected = currentCategory();
-  return `<section class="menu-section" aria-labelledby="menu-title"><div class="menu-heading"><div><h2 id="menu-title" class="sr-only">Drink menu</h2><p>${state.menu.some(item => item.source === 'toast') ? 'Toast menu' : 'Prototype menu'}</p></div><div class="search-field">${icon('search')}<input id="menu-search" type="search" value="${escape(state.search)}" placeholder="Search names or ingredients" aria-label="Search names or ingredients" autocomplete="off"></div></div>
+  return `<section class="menu-section" aria-labelledby="menu-title"><div class="menu-heading"><div><h2 id="menu-title" class="sr-only">Drink menu</h2><p>${state.menu.some(item => item.source === 'toast') ? 'Toast menu' : 'House menu'}</p></div><div class="search-field">${icon('search')}<input id="menu-search" type="search" value="${escape(state.search)}" placeholder="Search names or ingredients" aria-label="Search names or ingredients" autocomplete="off"></div></div>
     <div class="category-strip" aria-label="Menu categories">${categories.map(category => option(escape(category), 'category', category, { className: `category${selected === category ? ' selected' : ''}`, pressed: selected === category })).join('')}</div>
     <div class="menu-grid" id="menu-grid">${menuRows()}</div></section>`;
 }
@@ -1966,7 +2007,7 @@ function extraAction(path, body, success, after) {
     const result = await request(`/${path}`, { method: 'POST', body });
     if (Array.isArray(result)) {
       state.menu = result;
-      await write('catalog', { items: result, config: state.config, mode: 'simulation' });
+      await write(catalogKey(), { items: result, config: state.config, mode: 'simulation' });
     }
     after?.(result);
     await loadExtras({ redraw: false });
@@ -2038,7 +2079,7 @@ function menuSourcePanel() {
     ].join('')}</ul><p class="fine-print">Publishing replaces the Rounds menu with Toast’s names and prices. New items start switched off; turn on the drinks Rounds should sell.</p>
     <div class="button-row">${option('Publish menu changes', 'publish-import', pending.id, { className: 'btn btn-primary', disabled: off })}</div></div>` : '';
   const items = toastMenu ? `<div class="search-field">${icon('search')}<input id="source-search" type="search" value="${escape(state.sourceSearch)}" placeholder="Find a Toast item" aria-label="Find a Toast item" autocomplete="off"></div><div class="availability-list" id="source-items">${sourceRows()}</div>` : '';
-  return `<section class="panel">${panelHeading('Menu source', chip(toastMenu ? 'Toast menu' : 'Prototype menu', toastMenu ? 'success' : ''))}<div class="panel-body stack">${mismatch}
+  return `<section class="panel">${panelHeading('Menu source', chip(toastMenu ? 'Toast menu' : 'House menu', toastMenu ? 'success' : ''))}<div class="panel-body stack">${mismatch}
     <p class="fine-print">Last import: ${escape(timestamp(source.lastImportAt))}. Last published: ${escape(timestamp(source.lastPublishedAt))}. Rounds only reads the Toast menu; it never changes Toast.</p>
     <div class="button-row">${option('Import from Toast', 'import-menu', '', { className: `btn${pending ? '' : ' btn-primary'}`, disabled: off })}</div>${review}${items}</div></section>`;
 }
@@ -2295,7 +2336,7 @@ function checkoutPage() {
   const total = cartEstimate().total;
   const bar = state.bars.find(entry => entry.id === state.venueId);
   return `<section class="checkout-page" role="region" aria-labelledby="checkout-title">
-    <div class="checkout-top">${option(`<span aria-hidden="true">‹</span> Keep ordering`, 'leave-checkout', '', { className: 'btn btn-quiet back-button' })}<div><h1 id="checkout-title" tabindex="-1">Checkout</h1><p class="muted">${escape(bar?.name ?? 'Small Victories')}. Your round stays saved if you go back.</p></div></div>
+    <div class="checkout-top">${option(`<span aria-hidden="true">‹</span> Keep ordering`, 'leave-checkout', '', { className: 'btn btn-quiet back-button' })}<div><h1 id="checkout-title" tabindex="-1">Checkout</h1><p class="muted">${escape(bar?.name ?? barName())}. Your round stays saved if you go back.</p></div></div>
     <div class="checkout-grid">
       <div class="account-card stack" id="checkout-summary">${checkoutSummary()}</div>
       <form id="checkout-form" class="account-card stack" novalidate>${payPicker()}
@@ -2885,10 +2926,10 @@ async function managerAction(path, body, success) {
     const result = await request(`/${path}`, { method: 'POST', body });
     if (path === 'menu/availability') {
       state.menu = result;
-      await write('catalog', { items: result, config: state.config, mode: 'simulation' });
+      await write(catalogKey(), { items: result, config: state.config, mode: 'simulation' });
     } else if (path === 'config') {
       state.config = result;
-      await write('catalog', { items: state.menu, config: result, mode: 'simulation' });
+      await write(catalogKey(), { items: state.menu, config: result, mode: 'simulation' });
     } else if (result?.metrics) {
       state.dashboard = result;
       await write(accountKey('dashboard'), result);
@@ -2897,18 +2938,25 @@ async function managerAction(path, body, success) {
   }, success);
 }
 
-// A pickup QR holds a link to this app, "https://<host>/#claim=<order id>.<token>", so any camera app (an iPad's included)
-// opens the order on the bar device. The older "rounds:claim:<id>:<token>" text is still read.
+// A pickup QR holds a link to this app, "https://<host>/#claim=<order id>.<token>.<bar>", so any camera app (an iPad's
+// included) opens the order on the bar device. The bar is there so a code from another bar is turned away by name before
+// anything is looked up (docs/superpowers/specs/2026-12-11-multi-bar-safety-design.md, layer 4). Codes made before the bar
+// was added, and the older "rounds:claim:<id>:<token>" text, are still read; the server's own bar check still applies.
 const claimText = /^rounds:claim:(?:([0-9a-f-]{36}):)?([A-Za-z0-9_-]{16,})$/;
-const claimLink = /^https?:\/\/[^\s#]+#claim=([0-9a-f-]{36})\.([A-Za-z0-9_-]{16,})$/;
+const claimLink = /^https?:\/\/[^\s#]+#claim=([0-9a-f-]{36})\.([A-Za-z0-9_-]{16,})(?:\.([a-z0-9-]{1,40}))?$/;
 const tabText = /^rounds:tab:([0-9a-f-]{36}):([A-Za-z0-9_-]{16,})$/;
-const tabLink = /^https?:\/\/[^\s#]+#tab=([0-9a-f-]{36})\.([A-Za-z0-9_-]{16,})$/;
+const tabLink = /^https?:\/\/[^\s#]+#tab=([0-9a-f-]{36})\.([A-Za-z0-9_-]{16,})(?:\.([a-z0-9-]{1,40}))?$/;
 function parseScan(raw) {
   const text = String(raw ?? '').trim();
   const tab = tabText.exec(text) ?? tabLink.exec(text);
-  if (tab) return { tab: tab[1], token: tab[2] };
+  if (tab) return { tab: tab[1], token: tab[2], venue: tab[3] ?? null };
   const match = claimText.exec(text) ?? claimLink.exec(text);
-  return match ? { id: match[1] ?? '', token: match[2] } : null;
+  return match ? { id: match[1] ?? '', token: match[2], venue: match[3] ?? null } : null;
+}
+// The bar a scanned code belongs to, if it is not this one.
+function otherBarOf(scan) {
+  const venue = scan.venue ? state.options?.renamedVenues?.[scan.venue] ?? scan.venue : null;
+  return venue && state.venueId && venue !== state.venueId ? venue : null;
 }
 
 // A guest's tab QR opens their tab on the bar device, ready to ring drinks on.
@@ -2933,6 +2981,14 @@ function scanMiss(order) {
 async function applyScan(raw) {
   const scan = parseScan(raw);
   if (!scan) return false;
+  const elsewhere = otherBarOf(scan);
+  if (elsewhere) {
+    // Never claimed, charged or rung up here: the guest is at the wrong bar, or this device is.
+    cue('scan-miss');
+    const there = state.options?.venues?.[elsewhere] ?? 'another bar';
+    toast(`Wrong bar: this ${scan.tab ? 'tab' : 'round'} is for ${there}, not ${barName()}. Nothing was charged here.`, 'warning');
+    return true;
+  }
   cue('scan');
   if (scan.tab) { await openScannedTab(scan.tab); return true; }
   let order = scan.id ? waitingOrders().find(entry => entry.id === scan.id) : undefined;
@@ -3311,7 +3367,7 @@ function customerTab() {
   if (!tab || tab.state === 'declined') {
     return `<section class="panel tab-start">${panelHeading('Start a tab')}<div class="panel-body stack">
       ${tab?.state === 'declined' ? '<p class="inline-warning">Your card didn’t take the hold, so nothing was charged. Try another card.</p>' : ''}
-      ${state.spot ? `<p class="inline-success">You’re at <strong>${escape(spotLabel(state.spot))}</strong>. Open a tab here; nobody needs to set it up for you.</p>` : ''}
+      ${spotHere() ? `<p class="inline-success">You’re at <strong>${escape(spotLabel(spotHere()))}</strong>. Open a tab here; nobody needs to set it up for you.</p>` : ''}
       <p class="tab-lead">${selfOrder() ? 'Open a tab once, then order from your phone or tell the bartender. Drinks go on when they’re poured, and you watch the total here.' : 'Rather order face to face? Open a tab once, then just tell the bartender what you want. They ring it in and you watch the total here.'}</p>
       <ul class="tab-points"><li>A hold is placed on your card. You pay only for what you drink.</li><li>When you’re done, pick a tip here and close out with your bartender.</li><li>Still open after last call? It closes by itself with a ${tabCapBps() / 100}% tip.</li></ul>
       ${option('Open a tab', 'open-tab', '', { className: 'btn btn-primary wide', disabled: prohibited() || !tabsOn() || Boolean(state.config?.paused) })}
@@ -3403,7 +3459,7 @@ function tabHoldDialog({ title, amount, raise }) {
       tab => tab.raise?.state === 'succeeded' ? 'Done. Your bartender can keep pouring.' : tab.raise?.state === 'failed' ? { text: 'Your card didn’t approve a bigger hold.', type: 'warning' } : { text: 'Still checking the bigger hold with your card.', type: 'warning' });
     return perform(async () => {
       const tab = saveTab(await request('/tabs', { method: 'POST', body: { firstName: String(form.get('firstName') ?? '').trim(), lastName: String(form.get('lastName') ?? '').trim(), idempotencyKey: crypto.randomUUID(), payment,
-        ...(savingCard() && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}), ...(state.spot ? { spot: state.spot } : {}) } }));
+        ...(savingCard() && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}), ...(spotHere() ? { spot: spotHere() } : {}) } }));
       state.customerView = 'tab';
       enableAppPush({ ask: true });
       return tab;
@@ -3537,7 +3593,7 @@ function orderOnTab(value) {
     tabOrderKeys.set(slot, idempotencyKey);
     await perform(async () => {
       try {
-        const tab = saveTab(await request(`/tabs/${encodeURIComponent(tabId)}/order`, { method: 'POST', body: { itemId, modifier, idempotencyKey, ...(state.spot ? { spot: state.spot } : {}) } }));
+        const tab = saveTab(await request(`/tabs/${encodeURIComponent(tabId)}/order`, { method: 'POST', body: { itemId, modifier, idempotencyKey, ...(spotHere() ? { spot: spotHere() } : {}) } }));
         tabOrderKeys.delete(slot);
         return tab;
       } catch (error) {

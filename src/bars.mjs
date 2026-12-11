@@ -1,9 +1,9 @@
-import { venues } from './domain.mjs';
+import { venueList, venues } from './domain.mjs';
 
 // The bar picker's directory: bars on Rounds first (they open the app), then other Boston bars, shown greyed out as
 // "not on Rounds yet". The second list is for discovery only: those bars have no relationship with Rounds, and nothing
 // is ordered from them. Keep names and neighborhoods current; remove a bar that closes.
-const neighborhoods = Object.freeze({ 'small-victories': 'South Boston' });
+// Bars on Rounds come from src/venues.mjs; a made-up one is marked so the picker can say so.
 
 const otherBars = Object.freeze([
   ['bell-in-hand', 'Bell in Hand Tavern', 'Faneuil Hall'],
@@ -32,7 +32,8 @@ const otherBars = Object.freeze([
 ]);
 
 export function barDirectory() {
-  const onRounds = Object.entries(venues).map(([id, name]) => ({ id, name, neighborhood: neighborhoods[id] ?? 'Boston', onRounds: true }));
+  const onRounds = venueList.map(({ id, name, neighborhood, fictional }) => ({ id, name, neighborhood: neighborhood ?? 'Boston', onRounds: true,
+    ...(fictional && { fictional: true }) }));
   const others = otherBars.filter(([id]) => !Object.hasOwn(venues, id))
     .map(([id, name, neighborhood]) => ({ id, name, neighborhood, onRounds: false }));
   const byName = (a, b) => a.name.replace(/^The /, '').localeCompare(b.name.replace(/^The /, ''));

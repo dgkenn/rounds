@@ -2,6 +2,7 @@
 // following the routes in src/server.mjs. There is no network boundary here, so this is never a security model.
 import QRCode from 'qrcode';
 import { RoundsService, guestConfig } from '../src/domain.mjs';
+import { defaultVenueId, venues } from '../src/venues.mjs';
 import { demoPatron } from '../src/demo-patron.mjs';
 import { SessionStore } from '../src/sessions.mjs';
 import { businessDate } from '../src/bridge/business-date.mjs';
@@ -41,14 +42,14 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
       return { status: 202, data: { received: report.errors.length } };
     }
     if (method === 'GET' && path === '/api/account') return { data: { username: null, required: false } };
-    if (method === 'GET' && path === '/api/sign-in-options') return { data: { required: false, signUp: false, google: false, apple: false, venues: { 'small-victories': 'The Demo Bar' } } };
+    if (method === 'GET' && path === '/api/sign-in-options') return { data: { required: false, signUp: false, google: false, apple: false, venues: { [defaultVenueId]: venues[defaultVenueId] } } };
     // Owner sign-in is never on in the demo, as on a local server without it.
     if (method === 'POST' && path === '/api/login') throw fail(404, 'NOT_FOUND', 'Sign-in is not set up on this server.');
     if (method === 'POST' && path === '/api/logout') return { data: { username: null, required: false } };
     if (method === 'GET' && path === '/api/menu') {
-      const config = service.config('small-victories');
+      const config = service.config(defaultVenueId);
       const staff = ['bartender', 'manager'].includes(sessions.get(token)?.role);
-      return { data: { items: service.catalog('small-victories'), config: staff ? config : guestConfig(config), mode } };
+      return { data: { items: service.catalog(defaultVenueId), config: staff ? config : guestConfig(config), mode } };
     }
     if (method === 'POST' && path === '/api/session') {
       const session = sessions.create(body.role, body.staffId);
@@ -124,7 +125,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
         const tab = service.getTab(actor, id);
         if (!tab.claimToken) throw fail(409, 'QR_UNAVAILABLE', 'This tab is not open.');
         const page = /^https?:$/.test(globalThis.location?.protocol ?? '') ? `${location.origin}${location.pathname}` : null;
-        const text = page ? `${page}#tab=${tab.id}.${tab.claimToken}` : `rounds:tab:${tab.id}:${tab.claimToken}`;
+        const text = page ? `${page}#tab=${tab.id}.${tab.claimToken}.${actor.venueId}` : `rounds:tab:${tab.id}:${tab.claimToken}`;
         return { svg: await QRCode.toString(text, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' }) };
       }
       if (method === 'POST' && action && action !== 'qr') return { data: await service[tabActions[action]](actor, id, body) };
@@ -139,7 +140,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
         if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
         // Same shape as the server: a link back to this page where the page has a web address, the plain claim text otherwise.
         const page = /^https?:$/.test(globalThis.location?.protocol ?? '') ? `${location.origin}${location.pathname}` : null;
-        const text = page ? `${page}#claim=${order.id}.${order.claimToken}` : `rounds:claim:${order.id}:${order.claimToken}`;
+        const text = page ? `${page}#claim=${order.id}.${order.claimToken}.${actor.venueId}` : `rounds:claim:${order.id}:${order.claimToken}`;
         return { svg: await QRCode.toString(text, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' }) };
       }
       if (method === 'POST' && action && action !== 'qr') return { data: await service[orderActions[action]](actor, id, body) };

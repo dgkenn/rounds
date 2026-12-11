@@ -11,7 +11,7 @@ import { RoundsService } from '../../src/domain.mjs';
 import { SquarePayments, squareSettings } from '../../src/payments/square-provider.mjs';
 
 const settings = squareSettings();
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const manager = { venueId, id: 'manager-a', role: 'manager' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const guest = () => ({ venueId, id: `guest-${randomUUID()}`, role: 'customer' });

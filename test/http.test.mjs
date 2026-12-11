@@ -206,13 +206,14 @@ test('closing the server does not wait for a browser connection that never sent 
   assert.ok(Date.now() - started < 3000, `close took ${Date.now() - started} ms`);
 });
 
-test('the pickup QR carries the order id with the claim token so a scan opens the right order', async t => {
+test('the pickup QR carries the order id, the claim token and the bar, so a scan opens the right order at the right bar', async t => {
   const { request, session, url } = await setup(t);
   const guest = await session('customer');
   const order = (await request('/api/orders', guest.token, orderInput())).body.data;
   const svg = await (await fetch(`${url}/api/orders/${order.id}/qr`, { headers: { 'X-Rounds-Session': guest.token } })).text();
   // A link back to this server, with the order id and claim token in the fragment (never sent to a server), full quiet zone, quartile ECC.
-  const expected = await QRCode.toString(`${url}/#claim=${order.id}.${order.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
+  // Rule change 2026-12-11: the bar's id follows, so another bar's device turns the code away by name (multi-bar safety, layer 4).
+  const expected = await QRCode.toString(`${url}/#claim=${order.id}.${order.claimToken}.oconnors`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
   assert.equal(svg, expected);
 });
 

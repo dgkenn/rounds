@@ -7,6 +7,7 @@ import { RoundsService } from '../domain.mjs';
 import { openToast, toastSettings } from '../server.mjs';
 import { capabilityMatrix } from './capabilities.mjs';
 import { isBusinessDate } from './business-date.mjs';
+import { currentVenueId, defaultVenueId } from '../venues.mjs';
 
 const usage = `Usage: npm run bridge -- <command>
   health                         Toast mode and capability summary
@@ -19,7 +20,7 @@ const usage = `Usage: npm run bridge -- <command>
 class UsageError extends Error {}
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const venueId = process.env.ROUNDS_VENUE_ID || 'small-victories';
+const venueId = currentVenueId(process.env.ROUNDS_VENUE_ID || defaultVenueId);
 const actor = Object.freeze({ venueId, role: 'manager', id: 'bridge-cli' });
 
 function parse(argv) {

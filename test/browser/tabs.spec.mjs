@@ -13,7 +13,7 @@ let app, address, directory;
 test.beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'rounds-browser-tabs-'));
   app = await createApplication({ dataDir: directory, workerInterval: 1000 });
-  app.service.updateConfig({ venueId: 'small-victories', id: 'manager-a', role: 'manager' }, { tabCloseHour: farLastCall() });
+  app.service.updateConfig({ venueId: 'oconnors', id: 'manager-a', role: 'manager' }, { tabCloseHour: farLastCall() });
   address = await app.listen(0);
 });
 test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
@@ -130,7 +130,7 @@ test('a guest who walks out is asked first, then closed at 25% after 15 minutes;
 });
 
 test('a drink whose answer was lost is retried with the same key, so the tab gets one drink, not two', async ({ page }) => {
-  await app.service.openTab({ venueId: 'small-victories', id: 'guest-lost', role: 'customer' }, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: crypto.randomUUID() });
+  await app.service.openTab({ venueId: 'oconnors', id: 'guest-lost', role: 'customer' }, { firstName: 'Maya', lastName: 'Chen', idempotencyKey: crypto.randomUUID() });
   const bodies = [];
   await page.route(/\/api\/tabs\/[^/]+\/drinks$/, async route => {
     bodies.push(route.request().postDataJSON());
@@ -154,7 +154,7 @@ test('a drink whose answer was lost is retried with the same key, so the tab get
   await page.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
   await expect.poll(() => bodies.length).toBe(2);
   expect(bodies[1].idempotencyKey).toBe(bodies[0].idempotencyKey);
-  const [tab] = app.service.listTabs({ venueId: 'small-victories', id: 'manager-a', role: 'manager' });
+  const [tab] = app.service.listTabs({ venueId: 'oconnors', id: 'manager-a', role: 'manager' });
   expect(tab.lines.filter(line => !line.removed)).toHaveLength(1);
 });
 

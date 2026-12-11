@@ -33,7 +33,7 @@ const capturedStates = new Set(['capture_confirmed', 'partially_refunded', 'full
 
 // The server as Render runs it, minus Litestream: no Square, Toast, owner or email settings reach it.
 async function startServer(t, dataDir, { clockOffsetMs = 0 } = {}) {
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME, ROUNDS_DATA_DIR: dataDir, PORT: '0', HOST: '127.0.0.1',
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, ROUNDS_TEST_MENU: 'fixture', ROUNDS_DATA_DIR: dataDir, PORT: '0', HOST: '127.0.0.1',
     ...(clockOffsetMs ? { ROUNDS_TEST_CLOCK_OFFSET_MS: String(clockOffsetMs) } : {}) };
   const child = spawn(process.execPath, [...(clockOffsetMs ? ['--import', clockHelper] : []), serverPath], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise((accept) => child.once('exit', (code, signal) => accept({ code, signal })));

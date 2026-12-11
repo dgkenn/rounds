@@ -13,7 +13,7 @@ import { nextLocalHour } from '../src/bridge/business-date.mjs';
 import { encryptPayload, isPushEndpoint, sendWebPush, vapidHeader, createVapidKeys } from '../src/push.mjs';
 
 // Bar tabs: docs/superpowers/specs/2026-12-10-bar-tabs-design.md (invariants T1–T11).
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const guest = { venueId, id: 'guest-a', role: 'customer' };
 const otherGuest = { venueId, id: 'guest-b', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };

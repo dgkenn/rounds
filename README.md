@@ -84,6 +84,15 @@ npm run test:browser
 
 Engineering rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 
+## Bars
+
+The bars on Rounds are listed in `src/venues.mjs`. Today both are made up: **O’Connor’s** (the default and the demo bar) and
+**Fitzpatrick’s**, in Boston, each starting from the generic college-bar house menu in `src/house-menu.mjs` until it imports
+its POS menu. To add a bar, add one entry there (a new, never-reused id); sessions, menus, settings, staff, QR codes, Square
+connections, the bar picker and demo mode all key off that id. Nothing filed under one bar can reach another: the layers
+are in `docs/superpowers/specs/2026-12-11-multi-bar-safety-design.md`. The tests use the prototype menu as a fixture
+(`ROUNDS_TEST_MENU=fixture`, set automatically under `node --test` and in `playwright.config.mjs`).
+
 ## Stand-alone demo pages (simulation only)
 
 `npm run demo:build` writes three single-file pages to `demo/dist/`: `guest.html`, `bartender.html` and `manager.html`. Each page runs the real app and the real `RoundsService` in the browser. SQLite comes from sql.js (pure JavaScript, no WebAssembly), and the payment, POS and Toast simulators come along. Nothing reaches a network.
@@ -92,7 +101,7 @@ Engineering rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 - Each page is locked to one role and keeps its own data in that browser's IndexedDB. The three pages do not share orders.
 - The bartender and manager pages open mid-shift with sample orders, and have a **New guest order** button. The manager page also has the venue on the Toast close-out route, with a menu imported from simulated Toast.
 - **Reset demo** (tap twice) wipes the page's data.
-- The venue shows as "The Demo Bar". The build fails if any text it replaces in the app has changed.
+- The pages are set at O’Connor’s (a made-up bar, the first in `src/venues.mjs`) with its house menu. The build fails if any text it replaces in the app has changed.
 - `demo/browser-api.mjs` mirrors the routes in `src/server.mjs`. There is no server boundary in these pages, so they say nothing about access control. Keep the two in step when routes change.
 
 ## Hosting the demo on Render (simulation only)
@@ -104,7 +113,7 @@ The app can answer on one public address behind Render's HTTPS proxy, but only w
 3. Render environment variables: `ROUNDS_OWNER_USERNAME` and `ROUNDS_OWNER_PASSWORD_HASH`, copied from `.env`. Render sets `RENDER_EXTERNAL_HOSTNAME` itself, and the app uses it as its public host. Sign-in lockouts count the last `X-Forwarded-For` entry as the client. If another proxy is added in front (two append to the header), set `ROUNDS_PROXY_HOPS=2`; if a trusted edge sets one client-address header, set `ROUNDS_CLIENT_IP_HEADER` to its name instead. How to check which is right: `docs/THREAT_MODEL.md`, finding 16.
 4. Durable storage. Render's free instances have no persistent disk, so without this every deploy, restart or sleep wipes orders and sign-ins. [Litestream](https://litestream.io) (open source) streams the five SQLite files in `data/` to an S3-compatible bucket about once a second and restores them when a new instance starts (`deploy/start.sh`, `deploy/litestream.yml`). With a free Cloudflare R2 bucket, set `LITESTREAM_BUCKET`, `LITESTREAM_ENDPOINT` (`https://<account id>.r2.cloudflarestorage.com`), `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY` from an R2 API token with Object Read & Write on that bucket only. Use the token's **Access Key ID** and **Secret Access Key** (64 hex characters), not its "token value" (which starts `cf…_`). A start-up error "S3 ... StatusCode: 401 ... Unauthorized" means the pair does not match: the Secret Access Key is the SHA-256 of the token value, and the Access Key ID is that token's ID. Without `LITESTREAM_BUCKET` the container logs a warning and runs without it. Limits: writes in the last second before a hard crash can be lost, and the four files are restored independently, so after a crash the simulated provider's file can be a second ahead of or behind the order database. A capture the order database never recorded would be left orphaned. That is tolerable for this simulation and must be solved (one database, or reconciliation against the provider) before any live payments. Only one instance may run against a bucket at a time.
 5. Accounts. With the owner sign-in set, everyone signs in:
-   - **Guests** create an account with email and password, or use **Continue with Google** / **Continue with Apple** when those are set up. The bar QR (Manager → Staff & bar QR → Download QR) opens `https://<host>/?venue=small-victories`, so the sign-in screen says which bar they are ordering at. A guest account can only use the Customer screens; its orders follow it to any device it signs in on.
+   - **Guests** create an account with email and password, or use **Continue with Google** / **Continue with Apple** when those are set up. The bar QR (Manager → Staff & bar QR → Download QR) opens `https://<host>/?venue=oconnors` (each bar its own; older `small-victories` codes open O’Connor’s), so the sign-in screen says which bar they are ordering at. A guest account can only use the Customer screens; its orders follow it to any device it signs in on.
    - **Staff** are invited by the owner: Manager → Staff & bar QR → name and role → **Create invite link**, then send the link (it works once, for 7 days). The person opens it, signs in or creates an account, and joins as a bartender or manager. Only the owner can invite or remove staff; removal takes effect on the person's next request. The owner signs in with the username from step 3 and manages every venue.
    - **Google** (free): in Google Cloud Console create an OAuth client of type *Web application*, add the authorized redirect URI `https://<host>/auth/google/callback`, and set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on Render.
    - **Apple** (needs a paid Apple Developer account): create a Services ID with Sign in with Apple, add the domain `<host>` and return URL `https://<host>/auth/apple/callback`, create a Sign in with Apple key, and set `APPLE_SERVICES_ID`, `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` (the whole `.p8` file) on Render.

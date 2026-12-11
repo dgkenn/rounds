@@ -12,7 +12,7 @@ import { RoundsService } from '../src/domain.mjs';
 import { SimulatorPayments } from '../src/payments/simulator-provider.mjs';
 import { SquarePayments } from '../src/payments/square-provider.mjs';
 
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const otherCustomer = { venueId, id: 'guest-b', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };

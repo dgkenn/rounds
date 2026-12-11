@@ -8,7 +8,7 @@ import { createApplication } from '../../src/server.mjs';
 // a seat code, opens a tab with no staff help, orders from their phone; the bartender pours or turns requests down; only poured
 // drinks are charged. A manager sets how the bar runs in Preferences.
 const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
-const manager = { venueId: 'small-victories', id: 'manager-a', role: 'manager' };
+const manager = { venueId: 'oconnors', id: 'manager-a', role: 'manager' };
 let app, address, directory;
 test.beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'rounds-browser-self-'));
@@ -30,7 +30,7 @@ test('scan a seat code, open a tab, order from the phone; the bartender pours on
     await page.goto(`${address}${path}`);
     return page;
   };
-  const guest = await phone('/?venue=small-victories&spot=bar-7');
+  const guest = await phone('/?venue=oconnors&spot=bar-7');
   await expect(guest.getByText('You’re at Bar 7.', { exact: false })).toBeVisible();
   expect(new URL(guest.url()).search).toBe('');
   await guest.getByRole('button', { name: 'Open a tab', exact: true }).click();
@@ -96,7 +96,7 @@ test('a manager sets Preferences: IDs at the door, no phone ordering, tabs only'
   await shot(page, 'self-3-preferences');
   await page.getByRole('button', { name: 'Save preferences' }).click();
   await expect(page.getByText('Preferences saved.')).toBeVisible();
-  const config = app.service.config('small-victories');
+  const config = app.service.config('oconnors');
   expect({ idCheck: config.idCheck, tabSelfOrder: config.tabSelfOrder, roundsEnabled: config.roundsEnabled, tables: config.tables })
     .toEqual({ idCheck: 'door', tabSelfOrder: false, roundsEnabled: false, tables: 6 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

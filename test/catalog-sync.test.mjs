@@ -11,7 +11,7 @@ import { ToastClient } from '../src/bridge/toast/client.mjs';
 import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
 import { SIMULATED_ROUNDS_PAYMENT_GUID, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../src/bridge/toast/simulator.mjs';
 
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };

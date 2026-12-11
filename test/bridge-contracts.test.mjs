@@ -42,7 +42,7 @@ test('simulator payment adapter delegates', (t) => {
   const adapter = createSimulatorPaymentAdapter(simulator);
   assert.equal(adapter.provider, 'simulator');
   const key = randomUUID();
-  const params = { venueId: 'small-victories', orderId: randomUUID(), currency: 'USD', amount: 1000, expiresAt: Date.now() + 60_000 };
+  const params = { venueId: 'oconnors', orderId: randomUUID(), currency: 'USD', amount: 1000, expiresAt: Date.now() + 60_000 };
   const result = adapter.authorize(key, params);
   assert.equal(result.state, 'confirmed');
   assert.deepEqual(adapter.lookup(key), simulator.lookup(key));

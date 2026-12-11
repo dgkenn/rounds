@@ -11,7 +11,7 @@ import { RoundsService } from '../src/domain.mjs';
 // they opened the tab with; when a drink won't fit, a bigger hold is placed on that card by itself and the drink goes on
 // only once the new hold is confirmed. The card is removed when the tab ends. T1 (the whole tab at 25% fits in the
 // confirmed hold) is unchanged.
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const guest = { venueId, id: 'guest-a', role: 'customer' };
 const otherGuest = { venueId, id: 'guest-b', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };

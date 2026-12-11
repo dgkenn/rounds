@@ -11,7 +11,7 @@ import { ApnsClient, apnsJwt, apnsSettings, deviceGone, isDeviceToken, worthRetr
 import { createApplication } from '../src/server.mjs';
 
 // The iPhone app's notifications: docs/superpowers/specs/2026-12-10-iphone-native-features-design.md.
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const guest = { venueId, id: 'guest-a', role: 'customer' };
 const otherGuest = { venueId, id: 'guest-b', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };

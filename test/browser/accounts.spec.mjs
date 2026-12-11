@@ -24,8 +24,8 @@ const noSideScroll = page => page.evaluate(() => document.documentElement.scroll
 test('a guest from the bar QR signs up with email and sees only the guest app', async ({ browser }) => {
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${address}/?venue=small-victories`);
-  await expect(page.getByText('Ordering at', { exact: false })).toContainText('Small Victories');
+  await page.goto(`${address}/?venue=oconnors`);
+  await expect(page.getByText('Ordering at', { exact: false })).toContainText('O’Connor’s');
   await expect(page).toHaveURL(`${address}/`);
   // Google and Apple follow the "Remember me" box, like the email form.
   await expect(page.getByRole('link', { name: 'Continue with Google' })).toHaveAttribute('href', '/auth/google/start?remember=0');
@@ -68,13 +68,13 @@ test('a guest from the bar QR signs up with email and sees only the guest app', 
 test('the owner invites a bartender by link; the bartender joins with their own account and loses access when removed', async ({ browser }) => {
   const ownerPage = await (await browser.newContext({ viewport: { width: 1366, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] })).newPage();
   const errors = []; ownerPage.on('pageerror', error => errors.push(error.message));
-  await ownerPage.goto(`${address}/?venue=small-victories`);
+  await ownerPage.goto(`${address}/?venue=oconnors`);
   await ownerPage.getByLabel('Email or username').fill(owner.username);
   await ownerPage.getByLabel('Password').fill(owner.password);
   await ownerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
   await ownerPage.getByRole('button', { name: 'Manager', exact: true }).click();
   await ownerPage.getByRole('button', { name: 'Staff & bar QR' }).click();
-  await expect(ownerPage.getByRole('img', { name: 'QR code that opens Rounds at Small Victories' })).toBeVisible();
+  await expect(ownerPage.getByRole('img', { name: 'QR code that opens Rounds at O’Connor’s' })).toBeVisible();
   await expect(ownerPage.getByText('No staff yet')).toBeVisible();
   await ownerPage.getByLabel('Name', { exact: true }).fill('Sam');
   await ownerPage.locator('#invite-role').selectOption('bartender');
@@ -95,7 +95,7 @@ test('the owner invites a bartender by link; the bartender joins with their own 
   await samPage.getByLabel('Password').fill('sam password 77');
   await samPage.getByLabel('I’m 21 or older', { exact: false }).check();
   await samPage.getByRole('button', { name: 'Create account' }).click();
-  await expect(samPage.getByText('You joined Small Victories as a bartender.')).toBeVisible();
+  await expect(samPage.getByText('You joined O’Connor’s as a bartender.')).toBeVisible();
   await expect(samPage.getByRole('heading', { name: 'Sam Reyes’s queue' })).toBeVisible();
   await expect(samPage.getByRole('button', { name: 'Manager', exact: true })).toHaveCount(0);
   await expect(samPage.getByRole('button', { name: 'Bartender A' })).toHaveCount(0);
@@ -119,17 +119,18 @@ test('without the bar QR, guests pick their bar from the Boston list; only bars 
   await page.goto(address);
   await expect(page.getByRole('heading', { name: 'Where are you drinking?' })).toBeVisible();
   const lists = page.locator('.bar-list');
-  await expect(lists.first().getByRole('button')).toHaveText(/Small Victories/);
+  // Rule change 2026-12-11: two made-up sample bars are on Rounds (src/venues.mjs).
+  await expect(lists.first().getByRole('button')).toHaveText([/Fitzpatrick’s.*sample bar/, /O’Connor’s.*sample bar/]);
   // Other Boston bars are listed but cannot be chosen.
   await expect(page.getByText('Warren Tavern')).toBeVisible();
   await expect(page.getByRole('button', { name: /Warren Tavern/ })).toHaveCount(0);
   await page.getByLabel('Search bars').fill('fenway');
   await expect(page.getByText('Bleacher Bar')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Small Victories/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /O’Connor’s/ })).toHaveCount(0);
   await page.getByLabel('Search bars').fill('');
   await expect(page.getByLabel('Remember this bar on this device')).toBeChecked();
-  await page.getByRole('button', { name: /Small Victories/ }).click();
-  await expect(page.getByText('Ordering at', { exact: false })).toContainText('Small Victories');
+  await page.getByRole('button', { name: /O’Connor’s/ }).click();
+  await expect(page.getByText('Ordering at', { exact: false })).toContainText('O’Connor’s');
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
   await page.getByRole('button', { name: 'Change', exact: true }).click();
@@ -139,7 +140,7 @@ test('without the bar QR, guests pick their bar from the Boston list; only bars 
 
 test('a staff member who made their own account is added by the owner by email', async ({ browser }) => {
   const kim = await (await browser.newContext()).newPage();
-  await kim.goto(`${address}/?venue=small-victories`);
+  await kim.goto(`${address}/?venue=oconnors`);
   await kim.getByRole('button', { name: 'Create an account' }).click();
   await expect(kim.getByText('Work at a bar on Rounds?', { exact: false })).toBeVisible();
   await kim.getByLabel('Your name').fill('Kim Park');
@@ -154,7 +155,7 @@ test('a staff member who made their own account is added by the owner by email',
   await expect(kim.getByText('Your email is confirmed.')).toBeVisible();
 
   const ownerPage = await (await browser.newContext({ viewport: { width: 1366, height: 900 } })).newPage();
-  await ownerPage.goto(`${address}/?venue=small-victories`);
+  await ownerPage.goto(`${address}/?venue=oconnors`);
   await ownerPage.getByLabel('Email or username').fill(owner.username);
   await ownerPage.getByLabel('Password').fill(owner.password);
   await ownerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -173,7 +174,7 @@ test('a staff member who made their own account is added by the owner by email',
 
 test('a staff list that arrives while the owner is typing does not wipe the email field', async ({ browser }) => {
   const ownerPage = await (await browser.newContext({ viewport: { width: 1366, height: 900 } })).newPage();
-  await ownerPage.goto(`${address}/?venue=small-victories`);
+  await ownerPage.goto(`${address}/?venue=oconnors`);
   await ownerPage.getByLabel('Email or username').fill(owner.username);
   await ownerPage.getByLabel('Password').fill(owner.password);
   await ownerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -198,7 +199,7 @@ test('a staff list that arrives while the owner is typing does not wipe the emai
 test('a guest edits settings: the default tip starts the next round, the bar is remembered, and checkout shows how to pay', async ({ browser }) => {
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByLabel('Your name').fill('Lee Chen');
   await page.getByLabel('Email').fill('lee@example.com');
@@ -213,7 +214,7 @@ test('a guest edits settings: the default tip starts the next round, the bar is 
   await page.getByRole('radio', { name: '25%' }).check();
   await page.getByRole('radio', { name: 'Apple Pay' }).check();
   await expect(page.locator('input[name="payMethod"][value="venmo"]')).toBeDisabled();
-  await page.getByLabel('Your bar').selectOption('small-victories');
+  await page.getByLabel('Your bar').selectOption('oconnors');
   await page.getByRole('button', { name: 'Save settings' }).click();
   await expect(page.getByText('Settings saved.')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Lee C.' })).toBeVisible();
@@ -237,6 +238,6 @@ test('a guest edits settings: the default tip starts the next round, the bar is 
   await page.getByLabel('Email or username').fill('lee@example.com');
   await page.getByLabel('Password').fill('lee password 55');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByText('Small Victories', { exact: false }).first()).toBeVisible();
+  await expect(page.getByText('O’Connor’s', { exact: false }).first()).toBeVisible();
   expect(errors).toEqual([]);
 });

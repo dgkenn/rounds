@@ -12,7 +12,7 @@ import { createApplication } from '../src/server.mjs';
 // Monitoring (plan item 6): a token-protected status for an uptime monitor, and an alert loop that tells an operator about
 // money trouble once when it starts, every six hours while it lasts, and once when it clears. No guest names, guest ids,
 // card data or secrets ever leave in a status or an alert.
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };

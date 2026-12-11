@@ -13,7 +13,7 @@ test('forgetPerson removes every push subscription of that account and nobody el
   const svc = new RoundsService({ dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite'), push: { fetchImpl: async () => ({ status: 201 }), subject: 'https://rounds.example' } });
   t.after(() => { svc.close(); rmSync(folder, { recursive: true, force: true }); });
   const keys = () => ({ p256dh: createECDH('prime256v1').generateKeys().toString('base64url'), auth: Buffer.alloc(16, 7).toString('base64url') });
-  const venueId = 'small-victories';
+  const venueId = 'oconnors';
   svc.subscribePush({ venueId, id: 'user-ada', role: 'customer' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/ada-phone', keys: keys() });
   svc.subscribePush({ venueId, id: 'user-ada', role: 'manager' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/ada-ipad', keys: keys() });
   svc.subscribePush({ venueId, id: 'user-bo', role: 'customer' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/bo-phone', keys: keys() });

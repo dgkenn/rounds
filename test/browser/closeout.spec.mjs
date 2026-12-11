@@ -15,13 +15,13 @@ test.afterEach(async () => { await app?.close(); if (directory) await rm(directo
 
 test('manager imports the Toast menu, closes out with a mistake, corrects it and verifies', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  const venueId = 'small-victories';
+  const venueId = 'oconnors';
   await page.goto(address);
   await page.getByRole('button', { name: 'Manager', exact: true }).click();
 
   // Menu source: import, review, publish, then offer one drink.
   await page.getByRole('button', { name: 'Menu availability', exact: true }).click();
-  await expect(page.getByText('Prototype menu', { exact: true })).toBeVisible();
+  await expect(page.getByText('House menu', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Import from Toast', exact: true }).click();
   await expect(page.getByText(/added/i).first()).toBeVisible();
   await page.getByRole('button', { name: 'Publish menu changes', exact: true }).click();
@@ -86,7 +86,7 @@ test('manager imports the Toast menu, closes out with a mistake, corrects it and
 
 test('an empty night can be closed with nothing to ring in', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  const manager = { venueId: 'small-victories', role: 'manager', id: 'manager-demo' };
+  const manager = { venueId: 'oconnors', role: 'manager', id: 'manager-demo' };
   const { id } = await app.service.importMenu(manager);
   app.service.publishMenuImport(manager, id);
   await page.goto(address);

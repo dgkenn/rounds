@@ -5,10 +5,13 @@ import { build } from 'esbuild';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultVenueId, venues } from '../src/venues.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const shim = (name) => resolve(root, 'demo/shims', name);
-const venue = 'The Demo Bar';
+// The demo pages are set at the first bar in src/venues.mjs (a made-up one), with its house menu: a browser has no
+// `process`, so src/catalog.mjs never picks the test fixture menu here.
+const venue = venues[defaultVenueId];
 
 // Exact-text replacements. A missing anchor fails the build, so an app change cannot silently break a demo page.
 function replaceExact(source, file, pairs) {
@@ -20,18 +23,6 @@ function replaceExact(source, file, pairs) {
   return out;
 }
 
-async function catalogSource() {
-  const prototype = await readFile(resolve(root, 'reference/rounds-v4.html'), 'utf8');
-  const menu = prototype.match(/^const MENU=(.*);\r?$/m)[1];
-  JSON.parse(menu);
-  const source = await readFile(resolve(root, 'src/catalog.mjs'), 'utf8');
-  return replaceExact(source, 'catalog.mjs', [
-    ["import { readFileSync } from 'node:fs';\n", ''],
-    ["const prototype = readFileSync(new URL('../reference/rounds-v4.html', import.meta.url), 'utf8');\nconst menu = JSON.parse(prototype.match(/^const MENU=(.*);\\r?$/m)[1]);",
-      `const menu = ${menu};`],
-  ]);
-}
-
 const demoPlugin = (role) => ({
   name: 'rounds-demo',
   setup(b) {
@@ -39,15 +30,11 @@ const demoPlugin = (role) => ({
       fs: 'empty.mjs', path: 'empty.mjs', crypto: 'empty.mjs' };
     b.onResolve({ filter: /^(node:(sqlite|crypto|fs|path)|fs|path|crypto)$/ }, (args) => ({ path: shim(map[args.path]) }));
     b.onResolve({ filter: /^\.\/push\.mjs$/ }, () => ({ path: shim('push.mjs') }));
-    b.onLoad({ filter: /src[\\/]catalog\.mjs$/ }, async () => ({ contents: await catalogSource(), loader: 'js' }));
-    b.onLoad({ filter: /src[\\/]domain\.mjs$/ }, async (args) => ({ loader: 'js', resolveDir: dirname(args.path),
-      contents: replaceExact(await readFile(args.path, 'utf8'), 'domain.mjs', [["export const venues = Object.freeze({ 'small-victories': 'Small Victories' });", `export const venues = Object.freeze({ 'small-victories': '${venue}' });`]]) }));
     b.onLoad({ filter: /public[\\/]storage\.js$/ }, async (args) => ({ loader: 'js',
       contents: replaceExact(await readFile(args.path, 'utf8'), 'storage.js', [["'rounds-local-v1'", `'rounds-demo-${role}-v1'`]]) }));
     b.onLoad({ filter: /public[\\/]app\.js$/ }, async (args) => ({ loader: 'js', resolveDir: dirname(args.path),
       contents: replaceExact(await readFile(args.path, 'utf8'), 'app.js', [
         ["const initialRole = preference('role', 'customer');", `const initialRole = '${role}';`],
-        ['Small Victories, South Boston', venue],
         ['No camera? Read the QR on this browser’s Customer tab.', 'No camera? Read the newest waiting guest’s pickup QR.'],
         ['No guest QR in view. Place an order on the Customer tab first.', 'No guest QR in view. Tap New guest order at the top first.'],
         ["if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(error => reportError('error', error, { where: 'service worker' }));", ''],
@@ -95,13 +82,13 @@ async function page(role) {
   const icon = `data:image/svg+xml;base64,${(await readFile(resolve(root, 'public/icon.svg'))).toString('base64')}`;
   const title = `Rounds demo: ${titles[role]}`;
   const html = replaceExact(await readFile(resolve(root, 'public/index.html'), 'utf8'), 'index.html', [
-    ['<meta name="description" content="Rounds local service demo for Small Victories.">', '<meta name="description" content="Rounds demo with simulated payments.">'],
+    ['<meta name="description" content="Rounds: order drinks at the bar from your phone.">', '<meta name="description" content="Rounds demo with simulated payments.">'],
     ['<link rel="icon" href="/icon.svg" type="image/svg+xml">', `<link rel="icon" href="${icon}" type="image/svg+xml">`],
     ['<link rel="manifest" href="/manifest.webmanifest">\n', ''],
     ['<link rel="stylesheet" href="/styles.css">', `<style>${css}${demoCss}</style>`],
-    ['<title>Rounds at Small Victories</title>', `<title>${title}</title>\n    <meta name="claude:search" content="${search[role]}">`],
+    ['<title>Rounds</title>', `<title>${title}</title>\n    <meta name="claude:search" content="${search[role]}">`],
     ['<a class="brand" href="/" aria-label="Rounds home">', '<a class="brand" href="#workspace" aria-label="Rounds">'],
-    ['<span>Rounds at Small Victories</span>', `<span>Rounds at ${venue} (demo)</span>`],
+    ['<span>Rounds</span>', `<span>Rounds at ${venue} (demo)</span>`],
     ['<script type="module" src="/app.js"></script>', `<script type="module">${script}</script>`],
   ]);
   const file = resolve(root, 'demo/dist', `${{ customer: 'guest', bartender: 'bartender', manager: 'manager' }[role]}.html`);

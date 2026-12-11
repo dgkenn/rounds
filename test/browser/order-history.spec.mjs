@@ -7,7 +7,7 @@ import { createApplication } from '../../src/server.mjs';
 
 // The staff order list covers tonight (docs/LOAD_TEST.md, item 1). A manager still reaches older orders on request, and a
 // refund this device started stays retryable with its original key even once its order is older than tonight.
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const bartender = { venueId, role: 'bartender', id: 'bartender-a' };
 const guest = n => ({ venueId, role: 'customer', id: `history-guest-${n}` });
 

@@ -12,7 +12,7 @@ import { hostedFetch } from './hosted-fetch.mjs';
 
 // Square's side of the money: webhooks (refunds and chargebacks made outside Rounds) and the audit that compares each
 // payment with Square's own record. Neither may ever move money or change an order's payment state.
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const customer = { venueId, id: 'guest-a', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };

@@ -519,6 +519,32 @@ export function openRoundsDb(path) {
     DROP TRIGGER IF EXISTS immutable_order_tab;
     CREATE TRIGGER immutable_order_tab BEFORE UPDATE OF tab_id ON orders
       BEGIN SELECT RAISE(ABORT, 'order snapshot is immutable'); END;
+    -- One bar per record (docs/superpowers/specs/2026-12-11-multi-bar-safety-design.md, layer 8). Whatever the code above
+    -- does, the database refuses a row whose bar differs from the order, tab or close-out it belongs to.
+    DROP TRIGGER IF EXISTS one_bar_event;
+    CREATE TRIGGER one_bar_event BEFORE INSERT ON events
+      WHEN NEW.order_id IS NOT NULL AND (SELECT venue_id FROM orders WHERE id = NEW.order_id) IS NOT NEW.venue_id
+      BEGIN SELECT RAISE(ABORT, 'record belongs to another bar'); END;
+    DROP TRIGGER IF EXISTS one_bar_payment;
+    CREATE TRIGGER one_bar_payment BEFORE INSERT ON payment_operations
+      WHEN json_extract(NEW.params, '$.venueId') IS NOT (SELECT venue_id FROM orders WHERE id = NEW.order_id)
+      BEGIN SELECT RAISE(ABORT, 'record belongs to another bar'); END;
+    DROP TRIGGER IF EXISTS one_bar_tab_operation;
+    CREATE TRIGGER one_bar_tab_operation BEFORE INSERT ON tab_operations
+      WHEN json_extract(NEW.params, '$.venueId') IS NOT (SELECT venue_id FROM tabs WHERE id = NEW.tab_id)
+      BEGIN SELECT RAISE(ABORT, 'record belongs to another bar'); END;
+    DROP TRIGGER IF EXISTS one_bar_tab_order;
+    CREATE TRIGGER one_bar_tab_order BEFORE INSERT ON orders
+      WHEN NEW.tab_id IS NOT NULL AND (SELECT venue_id FROM tabs WHERE id = NEW.tab_id) IS NOT NEW.venue_id
+      BEGIN SELECT RAISE(ABORT, 'record belongs to another bar'); END;
+    DROP TRIGGER IF EXISTS one_bar_pos_request;
+    CREATE TRIGGER one_bar_pos_request BEFORE INSERT ON outbox
+      WHEN json_extract(NEW.params, '$.venueId') IS NOT (SELECT venue_id FROM orders WHERE id = NEW.order_id)
+      BEGIN SELECT RAISE(ABORT, 'record belongs to another bar'); END;
+    DROP TRIGGER IF EXISTS one_bar_closeout_member;
+    CREATE TRIGGER one_bar_closeout_member BEFORE INSERT ON closeout_members
+      WHEN (SELECT venue_id FROM closeouts WHERE id = NEW.closeout_id) IS NOT NEW.venue_id
+      BEGIN SELECT RAISE(ABORT, 'record belongs to another bar'); END;
     DROP TRIGGER IF EXISTS immutable_operation_date;
     CREATE TRIGGER immutable_operation_date BEFORE UPDATE OF business_date ON payment_operations
       WHEN OLD.business_date IS NOT NULL AND NEW.business_date IS NOT OLD.business_date

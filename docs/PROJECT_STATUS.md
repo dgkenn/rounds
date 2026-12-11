@@ -2,6 +2,63 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Two made-up bars, a house menu and multi-bar safety (2026-12-11, user request)
+
+The user asked to replace the real bar the prototype used (Small Victories) with a fake one, "Boston O’Connor’s", plus a
+second, "Fitzpatrick’s"; to load them with a generic menu; to make adding bars easy; to hunt for bar-switching glitches;
+and then: "a drink ordered at bar 1 must never be registered at bar 2 … several redundant features".
+
+**Registry (`src/venues.mjs`).** One list of bars (id, name, neighborhood, time zone, starter menu, `fictional`). Everything
+else keys off it: domain catalog seeding, sessions, the bar picker (`src/bars.mjs`, sample bars marked), sign-in options,
+demo mode (now switchable between the two bars), the stand-alone demo pages, the Toast simulator's name, the CLI and the load
+scenario. `renamedVenues` maps `small-victories` → `oconnors`: old links, QR codes, saved choices and settings open
+O’Connor’s, and at start the server moves staff, invites, sessions, guests' home bar, bar settings, push and app devices and
+Square connections to the new id. Orders, tabs, events and close-outs are immutable and stay under the id they were written
+with (the live site holds simulation data only; anything open there under the old id stays under it).
+
+**House menu (`src/house-menu.mjs`).** A generic Boston college-bar menu in integer cents; the first ten items are the
+"usuals". The prototype's menu (which names a real bar's drinks) is now only a test fixture, picked by
+`ROUNDS_TEST_MENU=fixture`, which `node --test` (via `NODE_TEST_CONTEXT`) and `playwright.config.mjs` set; the crash test
+passes it to its child server. Labels say "House menu" instead of "Prototype menu".
+
+**Demo guests (`src/demo-patron.mjs` `barDrinkPicker`).** About 80% of demo drinks are the ten usuals, weighted so the top
+one sells ~10× the tenth, so a crowd scanned in the demo shows big same-drink batches. Used by the demo world's sample
+patrons and the stand-alone demo pages.
+
+**Glitches found and fixed while hunting.**
+- A signed-in guest's basket (and pending checkout state) was saved per person, not per bar: a round built at one bar showed
+  up in the other bar's checkout. Device storage is now per bar (`accountKey`, `sessionKey`, `catalogKey`).
+- Local and demo sessions and the cached menu were shared by every bar; after a switch the previous bar's menu showed until
+  the new one loaded, and a matching menu was never cached for the new bar.
+- A scanned seat code was remembered without its bar and could be attached to a tab at the other bar.
+- A checkout or tab key reused at another bar would have been treated as new (a second order and hold).
+- `domain.mjs` had two `flushNotices` methods (the earlier one was silently replaced). Fixed in a7fe388.
+
+**Multi-bar safety layers** (`docs/superpowers/specs/2026-12-11-multi-bar-safety-design.md`). Server-scoped sessions (existing);
+the page names its bar on every request and a session for another bar is refused (`WRONG_BAR`); per-bar device storage and
+seats; pickup and tab QR codes carry their bar and another bar's code is refused by name before lookup; a key used at one bar
+is refused at another; payments run from the order's recorded bar and a Square location can't be shared (existing);
+database triggers refuse events, payment operations, POS requests, tab operations, tab orders and close-out lines filed under
+a bar other than their record's.
+
+**Tests.** `test/venues.test.mjs` (10): registry, house menu sanity, both bars seeded and ordering with the real starter menu
+(worker with `ROUNDS_TEST_MENU=house`), legacy id, two bars isolated over HTTP (menu, 86, pause, orders, claim, cancel,
+dashboard), the rename migration, layers 2, 5 and 8, and the demo drink mix. `test/browser/bar-switching.spec.mjs` (3): basket,
+sessions and menu stay with their bar (local and signed in), and another bar's pickup code is refused by name with nothing
+charged. Mutation checks, each fails its test: layer 2 off (1 fail), layer 5 orders off and tabs off (1 each), the payment
+trigger's condition off (1), the wrong-bar scan check off (1), the per-bar basket key reverted (signed-in test fails: the
+basket showed at Fitzpatrick’s).
+
+**Rule changes in tests (stated, not to go green).** Fixture venue id `small-victories` → `oconnors` and its name in every
+test; the bar directory now has two sample bars, so the first not-on-Rounds bar is `bars[2]`; the pickup QR text now ends
+with the bar id; the menu label is "House menu".
+
+**Runs (2026-12-11, Linux cloud container, Node 24.23.0).** `npm test`: 420 tests, 419 pass, 1 skipped (no Litestream binary), 0 fail. Full browser suite (Chromium): 92 tests, 89 passed and 3 failed on the first run (the bar-list assertion, a rule change; and an offline reload that found no bar without the server's list, fixed by remembering the device's last bar); those specs plus bar-switching re-run: 16/16 passed. Demo build: 0 warnings.
+
+**Not verified / limits.** The simulated Toast is one restaurant for every bar: before live POS writes each bar needs its own
+POS connection (live POS writes stay off). Hosted sessions still fall back to the default bar when a request names none
+(layer 2 catches a mismatch). Notification deep links don't yet carry the bar. Not seen on a real iPhone.
+
 ## Logo in Safari, and diagnostics Claude can read alone (2026-12-11, user request)
 
 The user saw no neon glow and a beer that stopped part-way on the website (iPhone Safari). The goal for diagnostics: a cloud session finds any fault from one command, with no manual digging by the user.

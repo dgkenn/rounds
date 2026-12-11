@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { moveRenamedVenues } from '../venues.mjs';
 
 // Each bar connects its own Square account (Square OAuth, code flow). Guests' payments are then made on the bar's account and
 // location, and Rounds' service fee is split off by Square as an application fee to the account that owns the Rounds app.
@@ -70,6 +71,8 @@ export class SquareConnections {
     const has = (table, column) => this.#db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column);
     if (!has('square_oauth_states', 'browser_hash')) this.#db.exec('ALTER TABLE square_oauth_states ADD COLUMN browser_hash TEXT');
     if (!has('square_connections', 'past_locations')) this.#db.exec(`ALTER TABLE square_connections ADD COLUMN past_locations TEXT NOT NULL DEFAULT '[]'`);
+    // A bar renamed in src/venues.mjs keeps its Square connection (src/venues.mjs).
+    moveRenamedVenues(this.#db, ['square_connections', 'square_oauth_states']);
   }
 
   close() { this.#db.close(); }

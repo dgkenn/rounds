@@ -12,7 +12,7 @@ import { createApplication } from '../src/server.mjs';
 import { createDemoApi } from '../demo/browser-api.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const guest = (n) => ({ venueId, id: `guest-${n}`, role: 'customer' });
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };

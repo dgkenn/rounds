@@ -26,7 +26,7 @@ test('forgot password: the emailed link opens a new-password form, every device 
   const oldDevice = await signUp('ada@example.com', 'old password 1');
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await page.getByRole('button', { name: 'Forgot password?' }).click();
   await expect(page.getByRole('heading', { name: 'Reset your password' })).toBeVisible();
   await page.getByLabel('Email').fill('ada@example.com');
@@ -62,7 +62,7 @@ test('forgot password: the emailed link opens a new-password form, every device 
 test('a new account confirms its email from the link, which only works while signed in to that account', async ({ browser }) => {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${address}/?venue=small-victories`);
+  await page.goto(`${address}/?venue=oconnors`);
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByLabel('Your name').fill('Ada Okafor');
   await page.getByLabel('Email').fill('ada@example.com');

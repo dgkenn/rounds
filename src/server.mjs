@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { demoPatron } from './demo-patron.mjs';
 import { rawBody, verifySquareSignature } from './square-webhooks.mjs';
 import { RoundsService, guestConfig, venues } from './domain.mjs';
+import { currentVenueId, defaultVenueId, moveRenamedVenues, renamedVenues } from './venues.mjs';
 import { createAlerts } from './alerts.mjs';
 import { SessionStore } from './sessions.mjs';
 import { Throttle, readCookie } from './accounts.mjs';
@@ -181,6 +182,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const diagnostics = new DiagnosticsStore(resolve(dataDir, 'diagnostics.sqlite'), { clock, ...diagnosticsLimits });
   const startedAt = new Date(clock()).toISOString();
   const identity = owner ? new Identity(sessions.db, { owner, venues }) : null;
+  // Staff, invites and saved home bars kept under a renamed bar's old id move to the new one (src/venues.mjs).
+  if (identity) identity.moveRenamedVenues(renamedVenues, (db) => moveRenamedVenues(db, ['staff', 'invites']));
   // Each bar's own Square account (square-connect.mjs), when the Square app's secret is set. Square sends the manager back to the
   // public host after they approve; tests pass square.redirectUrl.
   const squareReturn = square?.redirectUrl ?? (publicHost ? `https://${publicHost}/api/square/oauth/callback` : null);
@@ -276,9 +279,20 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     ? `Email <a href="mailto:${encodeURIComponent(supportEmail).replace('%40', '@')}">${supportEmail.replace(/[&<>"']/g, '')}</a>.`
     : 'Ask the staff at your bar, who can reach the Rounds team.';
   const venueOrDefault = (value) => {
-    if (value === undefined || value === null || value === '') return 'small-victories';
-    if (typeof value !== 'string' || !Object.hasOwn(venues, value)) throw fail(404, 'VENUE_NOT_FOUND', 'That bar is not on Rounds.');
-    return value;
+    if (value === undefined || value === null || value === '') return defaultVenueId;
+    // An old link or QR code that names a renamed bar opens the bar under its new id.
+    const id = currentVenueId(value);
+    if (typeof id !== 'string' || !Object.hasOwn(venues, id)) throw fail(404, 'VENUE_NOT_FOUND', 'That bar is not on Rounds.');
+    return id;
+  };
+  // Layer 2 of docs/superpowers/specs/2026-12-11-multi-bar-safety-design.md: the page names the bar it shows (X-Rounds-Venue);
+  // a session for a different bar is refused before anything is read or written. Pages from before the header still work.
+  const checkShownBar = (req, sessionVenue) => {
+    const shown = req.headers['x-rounds-venue'];
+    if (shown === undefined) return;
+    if (currentVenueId(String(shown)) !== sessionVenue) {
+      throw fail(409, 'WRONG_BAR', 'This page and your session are for different bars. Reload to continue at the bar you picked.');
+    }
   };
   const limits = new Map();
   const reportLimiter = createReportLimiter();
@@ -504,7 +518,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           return json(200, { data: { ...identity.profile(userId), required: true } });
         };
         if (req.method === 'GET' && path === '/api/sign-in-options') {
-          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), appleNative: Boolean(providers.apple?.finishNative), demo: Boolean(demoWorld), venues,
+          return json(200, { data: { required: Boolean(identity), signUp: Boolean(identity), google: Boolean(providers.google), apple: Boolean(providers.apple), appleNative: Boolean(providers.apple?.finishNative), demo: Boolean(demoWorld), venues, renamedVenues,
             email: Boolean(identity) && mailer.configured, outbox: Boolean(identity && mailer.outbox) } });
         }
         if (req.method === 'GET' && path === '/api/payment-options') return json(200, { data: connections ? { ...paymentOptions, locations: barLocations() } : paymentOptions });
@@ -585,11 +599,12 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         // Demo mode: a demo session needs no account, and reaches only the demo world (see demoWorld above).
         if (demoWorld && req.method === 'POST' && path === '/api/demo/session') {
           const body = await bodyOf(req);
-          const session = demoWorld.sessions.create(body.role, body.staffId);
+          const session = demoWorld.sessions.create(body.role, body.staffId, null, venueOrDefault(body.venueId));
           if (!session) throw fail(400, 'INVALID_ROLE', 'Choose a supported demo role.');
           return json(201, { data: { ...session, mode: 'demo' } });
         }
         if (demoWorking) {
+          checkShownBar(req, demoWorking.venueId);
           if (req.method === 'GET' && path === '/api/menu') {
             const config = demoWorld.service.config(demoWorking.venueId);
             return tagged({ data: { items: demoWorld.service.catalog(demoWorking.venueId), config: demoWorking.role === 'customer' ? guestConfig(config) : config, mode: 'demo' } });
@@ -662,6 +677,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         }
         if (req.method === 'GET' && path === '/api/menu') {
           const session = known ? sessions.get(known) : null;
+          if (session) checkShownBar(req, session.venueId);
           const venueId = session?.venueId ?? venueOrDefault(url.searchParams.get('venue'));
           const config = service.config(venueId);
           // Staff settings only for a session its account may still use (security finding 3): a removed bartender reads the guest view.
@@ -677,7 +693,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             if (!['customer', 'bartender', 'manager'].includes(body.role)) throw fail(400, 'INVALID_ROLE', 'Choose a supported role.');
             if (!identity.canAct(signedIn, body.role, venueId)) throw fail(403, 'ROLE_NOT_ALLOWED', `Your account is not ${body.role === 'manager' ? 'a manager' : 'staff'} at ${venues[venueId]}. Ask the owner for an invite.`);
             session = sessions.create(body.role, null, { userId: signedIn, venueId });
-          } else session = sessions.create(body.role, body.staffId);
+          } else session = sessions.create(body.role, body.staffId, null, venueOrDefault(body.venueId));
           if (!session) throw fail(400, 'INVALID_ROLE', 'Choose a supported local role.');
           return json(201, { data: session });
         }
@@ -688,6 +704,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           : working && (!identity || (working.userId === signedIn && identity.canAct(signedIn, working.role, working.venueId)))
             ? { id: working.id, role: working.role, venueId: working.venueId } : null;
         if (!actor) throw fail(401, 'SESSION_REQUIRED', 'Your session has ended. Reopen this workspace.');
+        checkShownBar(req, actor.venueId);
         const requireOwner = () => {
           if (demoWorking || !identity || signedIn !== ownerId || actor.role !== 'manager') throw fail(403, 'OWNER_REQUIRED', 'Only the owner can manage staff.');
         };
@@ -836,7 +853,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'A tab code belongs to the guest.');
             const tab = svc.getTab(actor, id);
             if (!tab.claimToken) throw fail(409, 'QR_UNAVAILABLE', 'This tab is not open.');
-            const svg = await QRCode.toString(`${siteOrigin}/#tab=${tab.id}.${tab.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
+            const svg = await QRCode.toString(`${siteOrigin}/#tab=${tab.id}.${tab.claimToken}.${actor.venueId}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
             res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
             return res.end(svg);
           }
@@ -852,7 +869,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
             // A link to this app, so a bar device's own camera app can open the order. The code is in the fragment: browsers never send it.
             // Full four-module quiet zone and quartile error correction: scans through glare, cracks and a dim screen.
-            const svg = await QRCode.toString(`${siteOrigin}/#claim=${order.id}.${order.claimToken}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
+            const svg = await QRCode.toString(`${siteOrigin}/#claim=${order.id}.${order.claimToken}.${actor.venueId}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });
             res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
             return res.end(svg);
           }

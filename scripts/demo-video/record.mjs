@@ -52,7 +52,7 @@ async function phone(role) {
     });
   }, { css: brandCss, svg: sign.svg, role });
   const page = await context.newPage();
-  await page.goto(`${url}/?venue=small-victories`);
+  await page.goto(`${url}/?venue=oconnors`);
   await page.evaluate(() => document.fonts.ready);
   return page;
 }

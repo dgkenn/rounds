@@ -31,7 +31,7 @@ test('manager marks a drink unavailable and the customer menu blocks it', async 
 
 test('bartender holds a captured order for an absent guest and resumes it without new payment effects', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  const venueId = 'small-victories';
+  const venueId = 'oconnors';
   const customer = { venueId, role: 'customer', id: 'absent-guest' };
   const order = await app.service.checkout(customer, { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 0, customerName: 'Riley', idempotencyKey: 'absent-guest-checkout' });
   await page.goto(address);
@@ -93,5 +93,5 @@ test('a lost checkout response and a throttled retry reuse one authorization req
   expect(bodies[0].idempotencyKey).toBeTruthy();
   expect(bodies[1]).toEqual(bodies[0]);
   expect(bodies[2]).toEqual(bodies[0]);
-  expect(app.service.simulator.effects('small-victories').filter(effect => effect.kind === 'authorize')).toHaveLength(1);
+  expect(app.service.simulator.effects('oconnors').filter(effect => effect.kind === 'authorize')).toHaveLength(1);
 });

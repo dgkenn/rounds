@@ -13,7 +13,7 @@ async function start(options = {}) {
 }
 test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); app = undefined; directory = undefined; });
 
-const venueId = 'small-victories';
+const venueId = 'oconnors';
 const guestOrder = (id, lastName, tipBps) => app.service.checkout({ venueId, role: 'customer', id },
   { items: [{ itemId: 'm0', quantity: 1 }], tipBps, firstName: 'Sam', lastName, idempotencyKey: randomUUID() });
 

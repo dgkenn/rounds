@@ -32,7 +32,7 @@ async function phone(role = 'g') {
     document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('style'); s.textContent = hide; document.head.appendChild(s); });
   }, hide);
   const page = await context.newPage();
-  await page.goto(`${url}/?venue=small-victories`); await page.evaluate(() => document.fonts.ready);
+  await page.goto(`${url}/?venue=oconnors`); await page.evaluate(() => document.fonts.ready);
   return page;
 }
 const pick = (page, name) => page.evaluate(name => [...document.querySelectorAll('#roles button')].find(el => el.textContent.trim() === name).click(), name);
