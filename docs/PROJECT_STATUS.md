@@ -37,6 +37,8 @@ Without a Mac there is no Safari inspector for the iPhone app's web view, so the
 - The route-list guard in `test/tenant-isolation.test.mjs` failed on the new route as designed. The route was added to its list with the reason it is safe.
 - **Mutation checks.** With email scrubbing turned off, 4 tests failed. Logging the user id and dropping the demo tag failed 2. Both were restored.
 
+**Runs (2026-12-11, Linux cloud container, Node 24.23.0).** `npm test`: 405 tests, 404 pass, 1 skipped, 0 fail. Full browser suite: 87/87 passed.
+
 **Not verified.** Not seen on a real iPhone (that needs a TestFlight build). Native crashes (the app process dying) and TestFlight tester feedback are not covered: they need an App Store Connect fetch job. There is no SQLite store or manager screen for reports yet; they live only in Render's logs, which keep a limited history on the current plan.
 
 ## Bartender screen for speed and wet hands (2026-12-11, user request)
