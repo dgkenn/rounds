@@ -1,6 +1,6 @@
 # Browser check: this commit on a local server
 
-Taken 2026-12-11T22:58:27.355Z at 712e34d.
+Taken 2026-12-11T23:13:58.125Z at 9cf8230.
 
 ## webkit-iphone (webkit 27.2)
 
@@ -25,3 +25,11 @@ Logo: parts lit 12/12, lit share 0.728, font loaded, animations none
 - no problems
 
 Screenshots: chromium-phone-logo-400ms.png, chromium-phone-logo-1600ms.png, chromium-phone-logo-5000ms.png, chromium-phone-home.png, chromium-phone-bartender.png, chromium-phone-manager.png
+
+## webkit-iphone-app-launch (webkit 27.2)
+
+Launch: launch screen hidden at 172 ms (font in), lit by the 250 ms frame
+
+- no problems
+
+Screenshots: webkit-iphone-app-launch-250ms.png, webkit-iphone-app-launch-600ms.png, webkit-iphone-app-launch-1000ms.png, webkit-iphone-app-launch-1400ms.png, webkit-iphone-app-launch-1900ms.png, webkit-iphone-app-launch-2500ms.png, webkit-iphone-app-launch-3200ms.png, webkit-iphone-app-launch-4000ms.png
