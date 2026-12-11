@@ -1243,7 +1243,6 @@ export class RoundsService {
     const notice = this.#notifyGuest(venueId, customerId, payload).catch(() => {}).finally(() => this.#notices.delete(notice));
     this.#notices.add(notice);
   }
-  async flushNotices() { await Promise.allSettled([...this.#notices]); }
 
   // Staff ring a drink on a tab (charged). A guest can't: their own drinks go on as requests (orderTabLine).
   addTabLine(actor, id, request) {
@@ -2023,9 +2022,11 @@ export class RoundsService {
   }
 
   // Sends what is due. Called after a queued notice commits and on each worker tick (retries). One run at a time.
+  // Also waits for the direct notices (#notifyLater). There used to be two methods of this name; the later one silently
+  // replaced the earlier, so those were never waited for.
   flushNotices() {
     this.#noticeRun ??= this.#sendNotices().finally(() => { this.#noticeRun = null; });
-    return this.#noticeRun;
+    return Promise.all([this.#noticeRun, Promise.allSettled([...this.#notices])]).then(() => undefined);
   }
 
   async #sendNotices() {
