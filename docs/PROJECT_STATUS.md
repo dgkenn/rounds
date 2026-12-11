@@ -2,6 +2,38 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Bartender screen for speed and wet hands (2026-12-11, user request)
+
+Design: [2026-12-11-bartender-ui-design.md](superpowers/specs/2026-12-11-bartender-ui-design.md). Front end only: no server rule, route or money path changed.
+
+**What changed.**
+- **Lanes.** The bartender screen is three lanes:
+  - **New:** the big Scan, guests' drink requests, rounds to claim;
+  - **Making:** my rounds;
+  - **Tabs.**
+- **Phone and iPad portrait (under 900 px).** One lane at a time, with a bar at the bottom: New, Scan, Making, Tabs, each with a count. 900 px and up shows New as a column beside Making or Tabs.
+- **The lane follows the work.** After a claim it goes to Making. After the last hand-off it goes back to New. A scanned tab opens Tabs. A missed scan opens the code search in New.
+- **One main button per round.**
+  - Each drink is a full-width row: tap it when it's made, tap again to undo.
+  - The round then shows **All made** (marks the rest, one prepare call per drink on the version the last call returned), and then **Hand off**.
+  - Report issue and Transfer moved under **More**.
+- **Whole rows are buttons.** A waiting round's row opens the claim confirm; a tab's row opens the tab. Requests have two big buttons, **Can't make it** and **Poured**. Inside a tab, drinks are a grid of big tiles.
+- **Sizes.** Every bartender target is at least 56 px tall; the main buttons and the check rows are 64 px. On phones, confirm dialogs open as bottom sheets.
+- **Kept.** The ID box, the confirm before a capture, the hand-off check, the scan as the biggest thing in New (≥100 px), and every aria label tests and screen readers use.
+
+**Tests.**
+- New `test/browser/bar-lanes.spec.mjs` covers 390, 820 and 1280 px:
+  - measures every button, search box and check row on the bartender screen and in open sheets (none under 56 px);
+  - checks the bar is pinned to the bottom and the sheet opens at the bottom;
+  - checks the lane switches after a claim and after a hand-off;
+  - checks All made, then Hand off, and that the server shows the round served with every drink prepared;
+  - checks there is no sideways scroll.
+- `service-exceptions.spec` opens More before Report issue. That is a navigation change only; its assertions are unchanged.
+- The size check failed first on two 52 px buttons (By round/By drink and More); they were fixed to 56 px.
+- An earlier rule (the scan is the biggest thing on a phone, ≥100 px, in `demo-mode.spec`) failed while Scan lived only in the bottom bar. The big scan was put back at the top of New rather than changing that test.
+
+**Not verified.** Not tried on a real wet phone at a bar. No change to swipe gestures, sounds per lane, or a locked bar mode (left for later in the design).
+
 ## Self-service tabs and bar Preferences (2026-12-11, user request)
 
 Design: [2026-12-11-self-service-tabs-and-preferences-design.md](superpowers/specs/2026-12-11-self-service-tabs-and-preferences-design.md) (invariants S1–S7, the brainstormed preferences, and what was left for later).

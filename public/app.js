@@ -82,7 +82,7 @@ const state = {
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
   directory: [], staffAdmin: null, inviteLink: null, venueQr: '', spotQr: null,
-  customerView: 'menu', managerView: 'overview', barView: 'tickets', category: 'Popular', search: '',
+  customerView: 'menu', managerView: 'overview', barView: null, makeBy: 'round', ticketMore: '', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabOrderSearch: '', tabChecked: new Set(), pushKey: null, spot: null,
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -577,6 +577,7 @@ function restoreTypedFields(fields) {
 }
 
 function render() {
+  document.body.classList.toggle('bar-mode', state.role === 'bartender' && !state.pickBar && !state.signIn && !state.accountPage);
   const typed = typedFields();
   const focus = document.activeElement;
   const focusId = focus?.id;
@@ -1234,6 +1235,12 @@ function identity(order, className = '') {
   return `<div class="identity c-${known} ${className}" aria-label="${escape(`${order.color} ${order.number}, ${order.word}`)}"><span>${escape(human(color))}</span><strong>${escape(order.number)}</strong><span>${escape(say(order.word))}</span></div>`;
 }
 
+const identitySpan = order => identity(order).replace(/^<div/, '<span').replace(/<\/div>$/, '</span>');
+const guestSpan = (order, detail) => {
+  const [lead, second] = order.lastName ? [order.lastName, order.firstName] : [order.firstName || order.customerName, ''];
+  return `<span class="guest-card"><span class="guest-last">${escape(lead)}</span>${second ? `<span class="guest-first">${escape(second)}</span>` : ''}<span class="guest-detail">${escape(say(order.color))} ${escape(order.number)}, ${escape(say(order.word))}${detail ? ` · ${detail}` : ''}</span></span>`;
+};
+
 // The bartender asks "what's the last name on the order?", so the last name leads.
 function guestCard(order, extra = '') {
   const [lead, second] = order.lastName ? [order.lastName, order.firstName] : [order.firstName || order.customerName, ''];
@@ -1342,20 +1349,52 @@ function metric(label, value, accent = '') {
   return `<div class="metric${accent ? ` metric-${accent}` : ''}"><span>${label}</span><strong>${escape(value)}</strong></div>`;
 }
 
+// Bartender lanes, built for speed and wet hands: New (rounds to claim and guests' drink requests), Making (my rounds) and
+// Tabs. A phone shows one lane at a time with a bar at the bottom, Scan in the middle. 900 px and up shows New beside the
+// other two. Only what is on screen is drawn, so the screen redraws when it crosses that width.
+const wideBar = window.matchMedia?.('(min-width: 900px)');
+const barWide = () => Boolean(wideBar?.matches);
+wideBar?.addEventListener?.('change', () => { if (state.role === 'bartender') render(); });
+const tabsLane = () => tabsOn() || state.tabs.length > 0;
+const openRequests = () => state.tabs.filter(tab => tab.state === 'open').reduce((sum, tab) => sum + tabRequests(tab).length, 0);
+const scannerReady = () => (Boolean(navigator.mediaDevices?.getUserMedia) && window.isSecureContext !== false) || state.demo;
+
+function barLane(mine) {
+  const chosen = state.barView === 'tabs' && !tabsLane() ? null : state.barView;
+  const lane = ['new', 'making', 'tabs'].includes(chosen) ? chosen : mine.length ? 'making' : 'new';
+  // Wide screens always show New, so the main column shows Making instead.
+  return barWide() && lane === 'new' ? 'making' : lane;
+}
+
+function laneBar(lane, counts) {
+  const item = (key, label, number) => `<button type="button" class="lane${lane === key ? ' selected' : ''}" data-action="bar-view" data-value="${key}" aria-pressed="${lane === key}"><span class="lane-label">${label}</span>${number ? `<span class="lane-count">${number}</span>` : ''}</button>`;
+  const scan = scannerReady() ? option(`${icon('scan')}<span>Scan</span>`, 'scan', '', { className: 'lane lane-scan', disabled: prohibited(), ariaLabel: 'Scan QR code' }) : '';
+  const items = barWide()
+    ? [item('making', 'Making', counts.making), tabsLane() ? item('tabs', 'Tabs', counts.tabs) : '']
+    : [item('new', 'New', counts.new), scan, item('making', 'Making', counts.making), tabsLane() ? item('tabs', 'Tabs', counts.tabs) : ''];
+  if (barWide() && !tabsLane()) return '';
+  return `<nav class="lane-bar" aria-label="Bar lanes">${items.join('')}</nav>`;
+}
+
 function bartenderWorkspace() {
   const mine = state.orders.filter(order => order.ownerId === state.session?.actor.id && !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
   const captured = mine.filter(order => order.payment.state === 'capture_confirmed' && ['preparing', 'ready'].includes(order.fulfillment));
   const held = mine.filter(order => !captured.includes(order));
-  const remaining = captured.flatMap(order => order.items).filter(item => !item.prepared).reduce((sum, item) => sum + item.quantity, 0);
-  const tabs = subnav([
-    ['By order', 'bar-view', 'tickets', state.barView === 'tickets'],
-    [`By drink${remaining ? ` <span class="tab-count">${remaining}</span>` : ''}`, 'bar-view', 'drinks', state.barView === 'drinks'],
-    ...(tabsOn() || state.tabs.length ? [[`Tabs${state.tabs.some(tab => tab.state === 'open') ? ` <span class="tab-count">${state.tabs.filter(tab => tab.state === 'open').length}</span>` : ''}`, 'bar-view', 'tabs', state.barView === 'tabs']] : []),
-  ], 'Production views');
+  const lane = barLane(mine);
+  const counts = { new: waitingOrders().length + openRequests(), making: captured.length, tabs: state.tabs.filter(tab => tab.state === 'open').length };
   const staffSwitch = `<div class="station-switch" aria-label="Demo bartender">${['bartender-a', 'bartender-b'].map(id => option(escape(staffName(id)), 'staff', id, { className: `category${state.staff === id ? ' selected' : ''}`, disabled: state.busy, pressed: state.staff === id })).join('')}</div>`;
+  const making = () => {
+    const by = captured.length ? `<div class="make-by" role="group" aria-label="Show drinks">${[['round', 'By round'], ['drink', 'By drink']].map(([key, label]) => option(label, 'make-by', key, { className: `make-by-button${state.makeBy === key ? ' selected' : ''}`, pressed: state.makeBy === key })).join('')}</div>` : '';
+    const list = state.makeBy === 'drink' && captured.length ? groupedDrinks(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.');
+    return `${by}${list}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}`;
+  };
+  const main = lane === 'tabs' ? tabsBoard() : making();
+  const label = lane === 'tabs' ? 'Tabs' : 'Making';
+  const board = barWide()
+    ? `<div class="bar-board is-wide"><section class="bar-main stack" aria-label="${label}">${laneBar(lane, counts)}${main}</section>${claimPanel()}</div>`
+    : `<div class="bar-board is-phone">${lane === 'new' ? claimPanel() : `<section class="bar-main stack" aria-label="${label}">${main}</section>`}${laneBar(lane, counts)}</div>`;
   return `<h1 class="sr-only">Service board</h1>
-    <div class="workspace-heading"><div><h2>${escape(hosted() ? state.account.name : staffName(state.staff))}’s queue</h2><p>${hosted() ? 'Orders you have claimed' : 'Orders assigned to this station'}</p></div>${hosted() ? '' : staffSwitch}</div>
-    <div class="service-layout${captured.length || held.length ? ' has-queue' : ''}"><section class="panel production">${panelHeading(state.barView === 'tabs' ? 'Tabs' : 'Production', state.barView === 'tabs' ? chip(count(state.tabs.filter(tab => tab.state === 'open').length, 'open tab')) : chip(count(captured.length, 'order')))}${tabs}<div class="panel-body stack">${state.barView === 'tabs' ? tabsBoard() : state.barView === 'drinks' ? groupedDrinks(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.')}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}</div></section>${claimPanel()}</div>`;
+    <div class="bar-station"><h2>${escape(hosted() ? state.account.name : staffName(state.staff))}’s queue</h2>${hosted() ? '' : staffSwitch}</div>${board}`;
 }
 
 // Preferences: a bar can keep hand-offs to managers.
@@ -1385,15 +1424,14 @@ const bigTipChip = order => (order.bigTip === true ? '<span class="chip chip-big
 function claimPanel() {
   // Any browser with a camera can scan: the built-in QR reader where there is one, the bundled decoder elsewhere (iPhone, iPad).
   // Without camera access in the page (plain http, an embedded frame), the device's camera app opens the pickup link here.
-  const scannerSupported = Boolean(navigator.mediaDevices?.getUserMedia) && window.isSecureContext !== false;
-  // The scan is the bartender's main move, so it is the biggest thing here. In demo mode it always finds a guest.
-  const scanner = scannerSupported || state.demo
-    ? option(`<span class="scan-hero-frame" aria-hidden="true">${icon('scan')}</span><span class="scan-hero-copy"><span class="scan-hero-label">Scan guest QR</span><span class="scan-hero-note">${state.demo ? 'Demo: point it anywhere and it picks a guest' : 'Pickup code or tab'}</span></span>`, 'scan', '', { className: 'scan-hero', disabled: prohibited(), ariaLabel: 'Scan pickup QR' })
-    : '<p class="fine-print scan-hint">Scan pickup QRs with this device’s Camera app; the order opens here. Or type the code below.</p>';
+  // The scan is the bartender's main move, so it is the biggest thing in New; the bottom bar repeats it on a phone.
+  const scanner = !scannerReady() ? '<p class="fine-print scan-hint">Scan pickup QRs with this device’s Camera app; the order opens here. Or type the code below.</p>'
+    : option(`<span class="scan-hero-frame" aria-hidden="true">${icon('scan')}</span><span class="scan-hero-copy"><span class="scan-hero-label">Scan guest QR</span><span class="scan-hero-note">${state.demo ? 'Demo: point it anywhere and it picks a guest' : 'Pickup code or tab'}</span></span>`, 'scan', '', { className: 'scan-hero', disabled: prohibited(), ariaLabel: 'Scan pickup QR' });
   // Local rehearsal on one browser: read the QR showing on this browser's Customer tab, no camera needed.
-  const demo = hosted() || state.demo ? '' : `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><p class="fine-print">No camera? Read the QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-small btn-quiet', disabled: prohibited() || Boolean(state.config?.paused) })}<p class="fine-print" id="demo-scan-note" role="status"></p></section>`;
-  const scanned = state.scanToken ? `<p class="inline-success">Pickup QR detected. Select the order that matches the guest’s word and number.</p>${option('Use manual matching', 'clear-scan', '', { className: 'btn btn-small' })}` : '';
-  return `<aside class="panel claim" aria-label="Find an order">${panelHeading('Find an order', chip(count(waitingOrders().length, 'waiting order')))}<div class="panel-body stack">${scanner}${scanned}<div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by word, color, number or last name" placeholder="Or type the code word or last name" autocomplete="off"></div>${demo}<div id="waiting-orders" class="waiting-orders">${claimRows()}</div></div></aside>`;
+  const demo = hosted() || state.demo ? '' : `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><p class="fine-print">No camera? Read the QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-quiet', disabled: prohibited() || Boolean(state.config?.paused) })}<p class="fine-print" id="demo-scan-note" role="status"></p></section>`;
+  const scanned = state.scanToken ? `<p class="inline-success">Pickup QR detected. Select the order that matches the guest’s word and number.</p>${option('Use manual matching', 'clear-scan', '', { className: 'btn' })}` : '';
+  const waiting = waitingOrders().length;
+  return `<aside class="claim stack" aria-label="Find an order">${scanner}${scanned}${requestQueue()}<div class="lane-heading"><h3>Rounds to claim</h3>${waiting ? `<span class="lane-total">${waiting}</span>` : ''}</div><div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by word, color, number or last name" placeholder="Code word or last name" autocomplete="off"></div>${demo}<div id="waiting-orders" class="waiting-orders">${claimRows()}</div></aside>`;
 }
 
 // One edit apart (a typo, a dropped or doubled letter): "tigr", "tigger" and "tiger" all find TIGER.
@@ -1417,18 +1455,31 @@ function claimRows() {
   const words = search.split(/\s+/u).filter(Boolean);
   const matches = waitingOrders().filter(order => words.every(word => lookupMatch(order, word)));
   if (!matches.length) return empty(search ? 'No matching orders' : 'No orders waiting', search ? 'Check the code or last name with the guest.' : 'Authorized orders appear here when guests check out.');
-  return matches.map(order => `<div class="claim-row${order.bigTip === true ? ' is-big-tip' : ''}">${identity(order)}<div class="claim-guest">${guestCard(order, `, ${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</div>${option('Review', 'claim', order.id, { className: 'btn btn-small', disabled: prohibited() || Boolean(state.config?.paused), ariaLabel: `Review order ${order.word} ${order.number}` })}</div>`).join('');
+  return matches.map(order => option(`${identitySpan(order)}<span class="claim-guest">${guestSpan(order, `${count(order.items.reduce((sum, line) => sum + line.quantity, 0), 'drink')}`)}${bigTipChip(order)}</span><span class="row-go">Claim</span>`, 'claim', order.id, { className: `claim-row${order.bigTip === true ? ' is-big-tip' : ''}`, disabled: prohibited() || Boolean(state.config?.paused), ariaLabel: `Review order ${order.word} ${order.number}` })).join('');
 }
 
 function ticket(order) {
   const ready = order.fulfillment === 'ready';
-  const prepared = order.items.filter(line => line.prepared).length;
-  return `<article class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))}, ${escape(timestamp(order.createdAt))}</p>${bigTipChip(order)}</div>${chip(ready ? 'Ready' : `${prepared}/${order.items.length} prepared`, ready ? 'success' : '')}</div>
-    <div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div><div class="button-row ticket-actions">${option('Report issue', 'issue', order.id, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Report issue for order ${order.word} ${order.number}` })}${canTransfer() ? option('Transfer', 'transfer', order.id, { className: 'btn btn-small', disabled: prohibited() }) : ''}${option('Hand off', 'serve', order.id, { className: 'btn btn-small btn-primary', disabled: prohibited() || !ready || !order.items.every(line => line.prepared) })}</div></article>`;
+  const made = order.items.every(line => line.prepared);
+  const left = order.items.filter(line => !line.prepared).reduce((sum, line) => sum + line.quantity, 0);
+  const label = `${order.word} ${order.number}`;
+  const more = state.ticketMore === order.id;
+  const next = made
+    ? option('Hand off', 'serve', order.id, { className: 'btn btn-primary btn-xl', disabled: prohibited() || !ready })
+    : option(`All made${left > 1 ? ` (${left})` : ''}`, 'prepare-all', order.id, { className: 'btn btn-xl', disabled: prohibited(), ariaLabel: `Mark every drink made for order ${label}` });
+  const extra = more ? `<div class="ticket-more">${option('Report issue', 'issue', order.id, { className: 'btn btn-quiet', disabled: prohibited(), ariaLabel: `Report issue for order ${label}` })}${canTransfer() ? option('Transfer', 'transfer', order.id, { className: 'btn', disabled: prohibited() }) : ''}</div>` : '';
+  return `<article class="ticket c-${colorClass(order)}${ready ? ' ticket-ready' : ''}"><div class="ticket-heading">${identity(order)}<div><h3>${escape(order.customerName)}</h3><p>${escape(say(order.word))} · ${ready ? 'Ready to hand off' : `${count(left, 'drink')} to make`}</p>${bigTipChip(order)}</div><button type="button" class="btn btn-quiet more-button" data-action="ticket-more" data-value="${escape(order.id)}" aria-expanded="${more}" aria-label="More for order ${escape(label)}">More</button></div>
+    ${extra}<div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div>${next}</article>`;
+}
+
+// A drink is one big row: tap it when it's made, tap again to undo.
+function prepLine(order, line, text, ariaLabel) {
+  return `<button type="button" class="prep-line${line.prepared ? ' is-done' : ''}" data-action="prepare" data-value="${escape(`${order.id}/${line.id}`)}" aria-pressed="${Boolean(line.prepared)}" aria-label="${escape(ariaLabel)}"${prohibited() ? ' disabled' : ''}><span class="prep-tick" aria-hidden="true">${line.prepared ? icon('check') : ''}</span><span class="prep-name">${text}</span></button>`;
 }
 
 function lineTask(order, line) {
-  return `<div class="prep-row"><div><strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div>${option(line.prepared ? `${icon('check')} Prepared` : 'Mark prepared', 'prepare', `${order.id}/${line.id}`, { className: `btn btn-small${line.prepared ? ' btn-done' : ''}`, disabled: prohibited(), pressed: line.prepared, ariaLabel: `${line.prepared ? 'Undo preparation of' : 'Mark prepared'} ${line.name} for order ${order.word} ${order.number}` })}</div>`;
+  const text = `<strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}</strong>${line.modifier ? `<small>${escape(line.modifier)}</small>` : ''}`;
+  return prepLine(order, line, text, `${line.prepared ? 'Undo preparation of' : 'Mark prepared'} ${line.name} for order ${order.word} ${order.number}`);
 }
 
 function groupedDrinks(orders) {
@@ -1442,7 +1493,7 @@ function groupedDrinks(orders) {
     }
   }
   const list = [...groups.values()].map(group => `<article class="ticket"><div class="drink-group-head"><div><h3>${escape(group.name)}</h3>${group.modifier ? `<p>${escape(group.modifier)}</p>` : ''}</div>${chip(count(group.lines.reduce((sum, { line }) => sum + line.quantity, 0), 'drink'))}</div>
-    ${group.lines.map(({ order, line }) => `<div class="prep-row"><span>${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</span>${option('Mark prepared', 'prepare', `${order.id}/${line.id}`, { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Mark ${line.name} prepared for order ${order.word} ${order.number}` })}</div>`).join('')}</article>`).join('');
+    ${group.lines.map(({ order, line }) => prepLine(order, line, `<strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><small>${escape(order.customerName)}</small>`, `Mark ${line.name} prepared for order ${order.word} ${order.number}`)).join('')}</article>`).join('');
   const ready = orders.filter(order => order.fulfillment === 'ready');
   return `${list || empty('No drinks to prepare', 'Ready orders remain visible for handoff.')}${ready.length ? `<section class="held-queue"><h3>Ready for handoff</h3>${ready.map(ticket).join('')}</section>` : ''}`;
 }
@@ -2359,6 +2410,8 @@ function mutateOrder(order, action, body, message) {
     if (action === 'claim') cue(result.payment.state === 'capture_confirmed' ? 'captured' : 'capture-failed');
     else if (action === 'prepare') cue('tick');
     else if (action === 'serve') cue('served');
+    if (action === 'claim') state.barView = 'making';
+    if (action === 'serve') state.barView = null;
     if (action === 'claim') {
       state.scanToken = '';
       state.scanOrder = '';
@@ -2366,6 +2419,21 @@ function mutateOrder(order, action, body, message) {
     }
     return result;
   }, message);
+}
+
+// "All made": mark every open drink in one tap, one request per drink, each on the version the last one returned.
+function prepareAll(id) {
+  const first = findOrder(id);
+  if (!first || prohibited()) return;
+  return perform(async () => {
+    let order = first;
+    for (const line of first.items.filter(entry => !entry.prepared)) {
+      order = await request(`/orders/${encodeURIComponent(id)}/prepare`, { method: 'POST', body: { version: order.version, itemId: line.id, prepared: true } });
+      await saveOrder(order);
+    }
+    cue('tick');
+    return order;
+  }, 'All made. Hand it off.');
 }
 
 function orderDialog(order, action) {
@@ -2553,6 +2621,7 @@ async function applyScan(raw) {
   if (order) orderDialog(order, 'claim');
   else {
     if (scan.id) { cue('scan-miss'); toast(scanMiss(findOrder(scan.id)), 'warning'); }
+    if (!$('#lookup')) { state.barView = 'new'; render(); }
     $('#lookup')?.focus();
   }
   return true;
@@ -2671,6 +2740,7 @@ async function jsQrReader() {
 // Close the scanner and put the cursor in the code search. The dialog hands focus back to its opener when it closes,
 // so the search is focused after that.
 function toCodeSearch() {
+  if (!$('#lookup')) { state.barView = 'new'; render(); }
   if (dialog.open) {
     dialog.addEventListener('close', () => $('#lookup')?.focus(), { once: true });
     dialog.close();
@@ -3032,13 +3102,13 @@ function tabRows() {
   const words = search.split(/\s+/u).filter(Boolean);
   const open = state.tabs.filter(tab => ['opening', 'open'].includes(tab.state) && words.every(word => lookupMatch(tab, word)));
   if (!open.length) return empty(search ? 'No matching tabs' : 'No open tabs', search ? 'Check the word or last name with the guest.' : 'Guests open tabs from their phone; they show up here.');
-  return open.map(tab => `<div class="claim-row">${identity(tab)}<div class="claim-guest">${guestCard(tab, `${tab.spot ? `, ${spotLabel(tab.spot)}` : ''}, ${count(tab.drinks, 'drink')}${tab.drinks ? `, ${money(tab.money.total)}` : ''}`)}<div class="chip-row">${tab.requests ? chip(count(tab.requests, 'request'), 'warning') : ''}${tab.state === 'opening' ? chip('Card checking', 'warning') : ''}${tab.tipChosen ? chip('Ready to close', 'success') : ''}${tab.closingNotice ? chip('Last call', 'warning') : ''}</div></div>${option('Open', 'tab-pick', tab.id, { className: 'btn btn-small', disabled: tab.state !== 'open', ariaLabel: `Open tab ${tab.word} ${tab.number}` })}</div>`).join('');
+  return open.map(tab => option(`${identitySpan(tab)}<span class="claim-guest">${guestSpan(tab, `${tab.spot ? `${spotLabel(tab.spot)} · ` : ''}${count(tab.drinks, 'drink')}${tab.drinks ? ` · ${money(tab.money.total)}` : ''}`)}<span class="chip-row">${tab.requests ? chip(count(tab.requests, 'request'), 'warning') : ''}${tab.state === 'opening' ? chip('Card checking', 'warning') : ''}${tab.tipChosen ? chip('Ready to close', 'success') : ''}${tab.closingNotice ? chip('Last call', 'warning') : ''}</span></span><span class="row-go">Open</span>`, 'tab-pick', tab.id, { className: 'claim-row tab-row', disabled: tab.state !== 'open', ariaLabel: `Open tab ${tab.word} ${tab.number}` })).join('');
 }
 
 // Self-service tabs: every guest's drink requests, oldest first, with Poured and Can't make it.
 function requestRow(tab, line) {
   const who = `${tab.firstName ?? tab.customerName}${tab.spot ? ` · ${spotLabel(tab.spot)}` : ''}`;
-  return `<div class="claim-row request-row">${identity(tab)}<div class="claim-guest"><strong>${escape(line.name)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</strong><p>${escape(who)} · ${escape(clock(line.addedAt))}</p></div><div class="button-row">${option('Can’t make it', 'tab-decline', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Can’t make ${line.name} for ${who}` })}${option('Poured', 'tab-pour', `${tab.id}/${line.id}`, { className: 'btn btn-small btn-primary', disabled: prohibited(), ariaLabel: `Poured ${line.name} for ${who}` })}</div></div>`;
+  return `<div class="request-row">${identity(tab)}<div class="claim-guest"><strong>${escape(line.name)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</strong><p>${escape(who)} · ${escape(clock(line.addedAt))}</p></div><div class="request-actions">${option('Can’t make it', 'tab-decline', `${tab.id}/${line.id}`, { className: 'btn btn-quiet', disabled: prohibited(), ariaLabel: `Can’t make ${line.name} for ${who}` })}${option('Poured', 'tab-pour', `${tab.id}/${line.id}`, { className: 'btn btn-primary', disabled: prohibited(), ariaLabel: `Poured ${line.name} for ${who}` })}</div></div>`;
 }
 
 function requestQueue() {
@@ -3050,7 +3120,7 @@ function requestQueue() {
 function tabsBoard() {
   const tab = findTab(state.openTab);
   if (tab) return tabDetail(tab);
-  return `${requestQueue()}<div class="search-field">${icon('search')}<input id="tab-lookup" type="search" value="${escape(state.tabLookup)}" aria-label="Find a tab by word, number or last name" placeholder="Word or last name" autocomplete="off"></div><div id="tab-rows" class="waiting-orders">${tabRows()}</div>`;
+  return `${barWide() ? '' : requestQueue()}<div class="search-field">${icon('search')}<input id="tab-lookup" type="search" value="${escape(state.tabLookup)}" aria-label="Find a tab by word, number or last name" placeholder="Word or last name" autocomplete="off"></div><div id="tab-rows" class="waiting-orders">${tabRows()}</div>`;
 }
 
 function tabDrinkRows(tab) {
@@ -3062,13 +3132,14 @@ function tabDrinkRows(tab) {
   if (!items.length) return empty('No matching drinks', 'Try another name.');
   // An estimate for the button only; the server decides with exact cents.
   const fits = price => Math.round(price * (1 + (state.config?.taxBps ?? 0) / 10000 + tabCapBps() / 10000)) <= tab.headroom;
-  return items.map(item => `<div class="prep-row"><div><strong>${escape(item.name)}</strong><p>${money(item.price)}</p></div>${fits(item.price)
-    ? option('Add', 'tab-add', `${tab.id}/${item.id}`, { className: 'btn btn-small', disabled: prohibited() || !checked, ariaLabel: `Add ${item.name} to the tab` })
+  const tile = (item, note, className, ariaLabel, disabled) => option(`<strong>${escape(item.name)}</strong><span>${note}</span>`, 'tab-add', `${tab.id}/${item.id}`, { className: `pour-tile${className}`, disabled, ariaLabel });
+  return `<div class="pour-grid">${items.map(item => fits(item.price)
+    ? tile(item, money(item.price), '', `Add ${item.name} to the tab`, prohibited() || !checked)
     // The guest's saved card adds room first; the drink goes on once the bigger hold is confirmed.
-    : tab.autoRoom ? option('Add', 'tab-add', `${tab.id}/${item.id}`, { className: 'btn btn-small', disabled: prohibited() || !checked, ariaLabel: `Add ${item.name} to the tab, adding room on the guest’s saved card` })
-    : tab.roomRequested && tab.raise?.state !== 'failed' ? chip('Waiting for guest', 'warning')
+    : tab.autoRoom ? tile(item, money(item.price), '', `Add ${item.name} to the tab, adding room on the guest’s saved card`, prohibited() || !checked)
+    : tab.roomRequested && tab.raise?.state !== 'failed' ? `<div class="pour-tile is-waiting"><strong>${escape(item.name)}</strong>${chip('Waiting for guest', 'warning')}</div>`
     // Doesn't fit: trying it anyway is how the guest gets asked. The server refuses the drink and pings their phone.
-    : option('Ask guest for room', 'tab-add', `${tab.id}/${item.id}`, { className: 'btn btn-small btn-quiet', disabled: prohibited() || !checked, ariaLabel: `Ask the guest for room for ${item.name}` })}</div>`).join('');
+    : tile(item, 'Ask guest for room', ' is-ask', `Ask the guest for room for ${item.name}`, prohibited() || !checked)).join('')}</div>`;
 }
 
 function tabDetail(tab) {
@@ -3189,7 +3260,10 @@ const actionHandlers = {
   'start-with': view => { state.chooseStart = false; state.customerView = view === 'tab' ? 'tab' : 'menu'; render(); window.scrollTo(0, 0); },
   'leave-checkout': () => leaveCheckout(),
   'manager-view': view => { state.managerView = view; render(); loadExtras(); },
-  'bar-view': view => { state.barView = view; render(); },
+  'bar-view': view => { state.barView = view; render(); window.scrollTo({ top: 0 }); },
+  'make-by': by => { state.makeBy = by; render(); },
+  'ticket-more': id => { state.ticketMore = state.ticketMore === id ? '' : id; render(); },
+  'prepare-all': id => prepareAll(id),
   'choose-order': id => { state.currentOrder = id; render(); },
   category: category => { state.category = category; render(); },
   add: addItem,

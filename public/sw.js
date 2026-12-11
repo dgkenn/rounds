@@ -1,4 +1,4 @@
-const CACHE = 'rounds-shell-v33';
+const CACHE = 'rounds-shell-v34';
 const SHELL = ['/', '/index.html', '/app.js', '/storage.js', '/styles.css', '/vendor/jsQR.js', '/manifest.webmanifest', '/icon.svg', '/fonts/big-shoulders-display-latin-800-normal.woff2', '/fonts/instrument-sans-latin-400-normal.woff2', '/fonts/instrument-sans-latin-600-normal.woff2', '/fonts/pacifico-latin-400-normal.woff2'];
 
 self.addEventListener('install', event => {
