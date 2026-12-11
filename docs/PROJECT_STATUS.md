@@ -2,6 +2,20 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Every undo lives in History (2026-12-11, user request)
+
+- No undo button on the Making screen any more, so a stray tap during a rush can't undo work.
+  - After a hand-off the toast says "Handed off. Wrong guest? Undo it in History for 2 minutes."
+  - After a batch is marked made: "2 Espresso Martini made. Wrong? Undo it in History for 2 minutes."
+- **History** now shows a "Just marked made" box at the top, with **Undo** for each batch for 2 minutes. Hand-off undo stays on each round's row, as before.
+- A drink already made no longer un-makes on a second tap in By customer. The tap says "Already made. To undo it, open History." Each round being made has **Not made…** in History, which lists its made drinks; tapping one puts it back on the list.
+- Rule changes recorded:
+  - `bar-history.spec` no longer uses the undo bar.
+  - `bar-batch.spec` undoes from History.
+  - `bar-lanes.spec` expects the new hand-off toast.
+- New test: a second tap doesn't un-make a drink; History does.
+- Mutation check: restoring the tap toggle fails the new test.
+
 ## Marquee lights on big tips at checkout (2026-12-11, user request)
 
 - The 25% and 30% tip buttons, a typed tip of 25% or more, and the Big tip note now wear chasing marquee bulbs, like the big tipper's pickup code. 18%, 20% and No tip don't.

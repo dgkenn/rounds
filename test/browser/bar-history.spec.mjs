@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApplication } from '../../src/server.mjs';
 
-// History and undo (owner decisions 2026-12-11): a hand-off can be undone for 2 minutes, from the undo bar or History;
-// the manager sees every undo and sets each bartender's permissions.
+// History and undo (owner decisions 2026-12-11): a hand-off can be undone for 2 minutes, in History only (rule change,
+// user, 2026-12-11: no undo button beside the busy buttons); the manager sees every undo and sets each bartender's permissions.
 const venueId = 'oconnors';
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 let app, address, directory;
@@ -31,7 +31,7 @@ async function handOff(page) {
   await page.getByRole('button', { name: 'Mark handed off', exact: true }).click();
 }
 
-test('the wrong guest got it: Undo on the bar, or in History for 2 minutes, puts the round back in Ready', async ({ browser }) => {
+test('the wrong guest got it: Undo in History for 2 minutes puts the round back in Ready', async ({ browser }) => {
   const first = await readyRound('Okafor');
   const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -40,17 +40,9 @@ test('the wrong guest got it: Undo on the bar, or in History for 2 minutes, puts
   await page.getByRole('button', { name: /^Making/ }).click();
   await handOff(page);
   await expect.poll(() => fulfillment(first.id)).toBe('served');
-  // The undo bar names the round and the guest.
-  const undo = page.getByRole('button', { name: `Undo: Handed off ${first.color} ${first.number} to Okafor` });
-  await expect(undo).toBeVisible();
-  await undo.click();
-  await expect.poll(() => fulfillment(first.id)).toBe('ready');
-  await expect(page.getByText('Hand-off undone. The round is back in Ready.')).toBeVisible();
-
-  // Hand it off again, then undo it from History instead.
-  await page.getByRole('button', { name: /^Making/ }).click();
-  await handOff(page);
-  await expect.poll(() => fulfillment(first.id)).toBe('served');
+  // No undo on the busy screen: the toast says where it is.
+  await expect(page.getByText('Handed off. Wrong guest? Undo it in History for 2 minutes.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0);
   await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
   const row = page.locator('.history-row', { hasText: 'Okafor' });
   await expect(row).toContainText('Handed off');
@@ -60,6 +52,7 @@ test('the wrong guest got it: Undo on the bar, or in History for 2 minutes, puts
   await fromHistory.click();
   await expect.poll(() => fulfillment(first.id)).toBe('ready');
   await expect(row).toContainText('Ready');
+  await expect(page.getByText('Hand-off undone. The round is back in Ready.')).toBeVisible();
 
   // The timeline says who did what.
   await row.getByRole('button', { name: `Details for order ${first.word} ${first.number}` }).click();
@@ -100,4 +93,25 @@ test('the manager sets a bartender’s refund permission and limits, and sees ev
   await bar.getByLabel('Amount in USD').fill('6.00');
   await bar.getByRole('button', { name: /refund/i }).last().click();
   await expect(bar.locator('.toast')).toContainText('Your refund limit is $5.00 per order');
+});
+
+test('a made drink is not un-made by a second tap on the Making screen; History marks it not made', async ({ page }) => {
+  const placed = await app.service.checkout({ venueId, role: 'customer', id: 'guest-Okafor' }, { items: [{ itemId: 'm0', quantity: 1 }, { itemId: 'common0', quantity: 1 }], tipBps: 2000, firstName: 'Sam', lastName: 'Okafor', idempotencyKey: randomUUID() });
+  const order = await app.service.claim(bartender, placed.id, { version: placed.version, eligible: true, claimToken: placed.claimToken });
+  const prepared = () => app.service.getOrder({ venueId, role: 'manager', id: 'manager-a' }, order.id).items.map(line => line.prepared);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await page.getByRole('button', { name: /^Making/ }).click();
+  await page.getByRole('button', { name: 'By customer', exact: true }).click();
+  await page.getByRole('button', { name: /^Mark prepared THE Espresso Marini/ }).click();
+  await expect.poll(prepared).toEqual([true, false]);
+  // A stray second tap says where undo is, and changes nothing.
+  await page.getByRole('button', { name: /^Made: THE Espresso Marini/ }).click();
+  await expect(page.getByText('Already made. To undo it, open History.')).toBeVisible();
+  expect(await prepared()).toEqual([true, false]);
+  await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
+  await page.getByRole('button', { name: `Mark drinks not made for order ${order.word} ${order.number}` }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Mark THE Espresso Marini not made' }).click();
+  await expect.poll(prepared).toEqual([false, false]);
 });

@@ -847,9 +847,6 @@ button.claim-row.is-big-tip { box-shadow: inset 4px 0 0 #F2B33D; padding-left: 1
 .batch-stepper output strong { font-size: 2rem; font-variant-numeric: tabular-nums; }
 .batch-sheet .btn-xl { min-height: 72px; }
 /* Undo after Made: bottom of the screen, above the lane bar, for 8 seconds. */
-.undo-bar { position: fixed; z-index: 8; left: 50%; bottom: calc(150px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: min(560px, calc(100% - 24px)); padding: 8px 8px 8px 16px; border-radius: var(--r-sheet); background: var(--bartop-raised); border: 1px solid var(--edge); box-shadow: 0 6px 24px #0008; font-weight: 700; }
-.undo-bar span { flex: 1; }
-.undo-bar .btn { min-height: 48px; min-width: 88px; }
 .bar-board .ticket { padding: 14px; gap: 12px; }
 .bar-board .ticket .identity { width: 72px; min-height: 72px; }
 .bar-board .ticket-heading p { font-size: .95rem; }
@@ -1066,3 +1063,8 @@ dialog.scanner-screen::backdrop { background: #000; }
   .qr-full img { width: 100%; max-height: 70dvh; object-fit: contain; }
 }
 .qr-full-bar { margin: 0; font: 800 clamp(1.6rem, 7vw, 2.4rem)/1.05 var(--display); color: #0E1630; overflow-wrap: anywhere; }
+
+/* History: drinks just marked made, with Undo, above tonight's rounds. */
+.history-recent { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--bartop-raised); }
+.history-recent h3 { font-size: 1rem; }
+.history-recent .list-row:last-child { border-bottom: 0; padding-bottom: 0; }

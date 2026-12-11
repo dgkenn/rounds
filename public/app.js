@@ -1746,7 +1746,7 @@ function bartenderWorkspace() {
   const board = barWide()
     ? `<div class="bar-board is-wide"><section class="bar-main stack" aria-label="${label}">${laneBar(lane, counts)}${main}</section>${claimPanel()}</div>`
     : `<div class="bar-board is-phone">${lane === 'new' ? claimPanel() : `<section class="bar-main stack" aria-label="${label}">${main}</section>`}${laneBar(lane, counts)}</div>`;
-  return `<h1 class="sr-only">Service board</h1>${undoBar()}
+  return `<h1 class="sr-only">Service board</h1>
     <div class="bar-station"><h2>${escape(hosted() ? state.account.name : staffName(state.staff))}’s queue</h2>${hosted() ? '' : staffSwitch}</div>${board}`;
 }
 
@@ -1830,14 +1830,14 @@ function ticket(order) {
     ${extra}<div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div>${next}</article>`;
 }
 
-// A drink is one big row: tap it when it's made, tap again to undo.
+// A drink is one big row: tap it when it's made. Undo is in History.
 function prepLine(order, line, text, ariaLabel) {
   return `<button type="button" class="prep-line${line.prepared ? ' is-done' : ''}" data-action="prepare" data-value="${escape(`${order.id}/${line.id}`)}" aria-pressed="${Boolean(line.prepared)}" aria-label="${escape(ariaLabel)}"${prohibited() ? ' disabled' : ''}><span class="prep-tick" aria-hidden="true">${line.prepared ? icon('check') : ''}</span><span class="prep-name">${text}</span></button>`;
 }
 
 function lineTask(order, line) {
   const text = `<strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}</strong>${line.modifier ? `<small>${escape(line.modifier)}</small>` : ''}`;
-  return prepLine(order, line, text, `${line.prepared ? 'Undo preparation of' : 'Mark prepared'} ${line.name} for order ${order.word} ${order.number}`);
+  return prepLine(order, line, text, `${line.prepared ? 'Made:' : 'Mark prepared'} ${line.name} for order ${order.word} ${order.number}`);
 }
 
 // History: tonight's rounds from the list the device already has (18 hours). Mine by default; the whole bar with the
@@ -1863,7 +1863,9 @@ function historyBoard() {
     const guest = order.lastName || (order.customerName !== 'Guest' ? order.customerName : '');
     const undoable = canUndoHandoff(order);
     const refundable = state.grants.refund && ['capture_confirmed', 'partially_refunded'].includes(order.payment.state) && !order.fromTab;
+    const madeLines = ['preparing', 'ready'].includes(order.fulfillment) && order.ownerId === me ? order.items.filter(line => line.prepared) : [];
     const actions = [
+      madeLines.length ? option('Not made…', 'unmake-pick', order.id, { className: 'btn btn-quiet', disabled: prohibited(), ariaLabel: `Mark drinks not made for order ${label}` }) : '',
       undoable ? option(`Undo hand-off · ${mmss(undoLeft(order))} left`, 'unserve', order.id, { className: 'btn btn-primary', disabled: prohibited(), ariaLabel: `Undo hand-off of order ${label}` }) : '',
       option('Details', 'history-detail', order.id, { className: 'btn btn-quiet', ariaLabel: `Details for order ${label}` }),
       refundable ? option('Refund', 'refund', order.id, { className: 'btn btn-quiet', disabled: prohibited(), ariaLabel: `Refund order ${label}` }) : '',
@@ -1871,10 +1873,12 @@ function historyBoard() {
     return `<article class="history-row"><div class="history-head">${identity(order)}<div><p class="history-time">${escape(clock(Number(order.closedAt ?? order.createdAt)))}${whole && order.ownerId !== me ? ` · ${escape(staffName(order.ownerId))}` : ''}</p><h3>${escape(guest || say(order.word))}</h3><p>${escape(historyWhat(order))} · ${money(order.money.total)}</p><div class="chip-row">${paymentChip(order)}</div></div></div><div class="history-actions">${actions}</div></article>`;
   }).join('');
   // The "left" countdown on an undo button ticks while one is on screen.
+  const made = liveMade();
+  const recent = made.length ? `<section class="history-recent" aria-label="Just marked made"><h3>Just marked made</h3>${made.map(entry => `<div class="list-row"><div><strong>${escape(entry.text)}</strong><p class="fine-print">${escape(clock(entry.at))} · ${escape(mmss(undoWindowMs - (Date.now() - entry.at)))} left to undo</p></div>${option('Undo', 'undo-made', entry.key, { className: 'btn btn-primary', disabled: prohibited(), ariaLabel: `Undo: ${entry.text}` })}</div>`).join('')}</section>` : '';
   clearTimeout(historyTimer);
-  if (rows.some(canUndoHandoff)) historyTimer = setTimeout(() => { if (state.barView === 'history') render(); }, 1000);
+  if (made.length || rows.some(canUndoHandoff)) historyTimer = setTimeout(() => { if (state.barView === 'history') render(); }, 1000);
   const eightySix = state.grants.eighty_six ? `<details class="panel-details"><summary>86 a drink</summary>${availabilityPanel()}</details>` : '';
-  return `${scope}${list || empty('Nothing yet tonight', 'Rounds you claim show here, with what happened to each.')}${eightySix}`;
+  return `${scope}${recent}${list || empty('Nothing yet tonight', 'Rounds you claim show here, with what happened to each.')}${eightySix}`;
 }
 
 function undoHandoff(id) {
@@ -2023,7 +2027,7 @@ async function makeBatch() {
         }
       }
     } finally {
-      if (done.length) { cue('tick'); offerUndo(`${done.length} ${name} made`, () => unmake(done)); }
+      if (done.length) { cue('tick'); recordMade(`${done.length} ${name} made`, done); }
     }
   });
   if (!batch) return;
@@ -2035,20 +2039,22 @@ async function makeBatch() {
   redrawBatch();
 }
 
-// After "Made" or a hand-off, an undo bar for 8 s. Undo is a new action with its own event; history is kept.
-let undo = null;
-let undoTimer;
-function offerUndo(text, run) {
-  clearTimeout(undoTimer);
-  undo = { text, run };
-  undoTimer = setTimeout(() => { undo = null; render(); }, 8000);
+// Every undo lives in History (user, 2026-12-11), away from the buttons a busy bartender taps, so a stray tap can't undo
+// work. A batch marked made is listed there for 2 minutes, like a hand-off; undo is a new action with its own event.
+let recentMade = [];
+let madeCount = 0;
+function recordMade(text, lines) {
+  madeCount += 1;
+  recentMade = [{ key: String(madeCount), text, lines, at: Date.now() }, ...recentMade].slice(0, 10);
+  toast(`${text}. Wrong? Undo it in History for 2 minutes.`);
 }
-const undoBar = () => undo ? `<div class="undo-bar" role="status"><span>${escape(undo.text)}</span>${option('Undo', 'undo-made', '', { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Undo: ${undo.text}` })}</div>` : '';
-function undoLast() {
-  const run = undo?.run;
-  undo = null;
-  clearTimeout(undoTimer);
-  return run ? run() : render();
+const liveMade = () => recentMade.filter(entry => Date.now() - entry.at < undoWindowMs
+  && entry.lines.some(({ orderId, lineId }) => { const order = findOrder(orderId); return ['preparing', 'ready'].includes(order?.fulfillment) && order.items.find(item => item.id === lineId)?.prepared; }));
+function undoMade(key) {
+  const entry = liveMade().find(item => item.key === key);
+  if (!entry) { render(); return; }
+  recentMade = recentMade.filter(item => item.key !== key);
+  return unmake(entry.lines);
 }
 // "Not made" for exactly these drinks.
 function unmake(lines) {
@@ -3548,11 +3554,7 @@ function mutateOrder(order, action, body, message) {
     else if (action === 'prepare') cue('tick');
     else if (action === 'serve') cue('served');
     if (action === 'claim') state.barView = 'making';
-    if (action === 'serve') {
-      state.barView = null;
-      const who = result.lastName || (result.customerName !== 'Guest' ? result.customerName : '');
-      offerUndo(`Handed off ${result.color} ${result.number}${who ? ` to ${who}` : ''}`, () => undoHandoff(result.id));
-    }
+    if (action === 'serve') state.barView = null;
     if (action === 'claim') {
       state.scanToken = '';
       state.scanOrder = '';
@@ -3596,7 +3598,7 @@ function orderDialog(order, action) {
     const needScan = claim && state.config?.pickupScan && !scanToken;
     openDialog(claim ? (doorCheck() ? 'Claim' : 'Check eligibility & claim') : 'Confirm handoff', `<form class="stack">${heading}<ul class="dialog-items">${itemList}</ul>${warning}${idBox}${needScan ? '<p class="inline-warning">This bar claims rounds by scanning. Scan the guest’s pickup QR to claim this round.</p>' : ''}<p class="fine-print">${claim ? `Claiming ${squareOn() ? `captures the guest’s held payment${liveOn() ? ' (real money)' : ' (Square sandbox)'}` : 'attempts a simulated capture'}. Prepare the order after the capture is confirmed.` : 'Confirm that you are handing these prepared drinks to the matching guest.'}</p><button class="btn btn-primary"${needScan ? ' disabled' : ''}>${claim ? (squareOn() ? 'Claim & capture payment' : 'Claim & capture demo payment') : 'Mark handed off'}</button></form>`, form => {
       dialog.close();
-      return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? claimOutcome(result) : 'Handoff recorded.');
+      return mutateOrder(order, action, { ...data, eligible: form.has('eligible'), ...(claim && scanToken ? { claimToken: scanToken } : {}) }, result => claim ? claimOutcome(result) : 'Handed off. Wrong guest? Undo it in History for 2 minutes.');
     });
   }
   if (action === 'transfer') {
@@ -4643,7 +4645,14 @@ const actionHandlers = {
   batch: key => openBatch(key),
   'batch-step': step => { if (batch) { batch.made = Math.min(batch.lines.length, Math.max(1, batch.made + Number(step))); redrawBatch(); } },
   'batch-add': () => { if (batch) { const added = batchNew(); batch.lines.push(...added.map(({ order, line }) => ({ orderId: order.id, lineId: line.id }))); batch.made += added.length; redrawBatch(); } },
-  'undo-made': () => undoLast(),
+  'undo-made': key => undoMade(key),
+  'unmake-pick': id => {
+    const order = findOrder(id);
+    const lines = order?.items.filter(line => line.prepared) ?? [];
+    if (!lines.length) return;
+    openDialog(`Not made: ${say(order.color)} ${order.number}`, `<div class="stack"><p class="fine-print">Tap a drink that isn’t made yet. It goes back on your list.</p>${lines.map(line => option(`${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}${line.modifier ? ` <small>${escape(line.modifier)}</small>` : ''}`, 'unmake-line', `${order.id}/${line.id}`, { className: 'btn wide', disabled: prohibited(), ariaLabel: `Mark ${line.name} not made` })).join('')}</div>`);
+  },
+  'unmake-line': value => { dialog.close(); const [orderId, lineId] = value.split('/'); return unmake([{ orderId, lineId }]); },
   unserve: id => undoHandoff(id),
   'history-scope': scope => { state.historyScope = scope === 'bar' ? 'bar' : 'mine'; render(); },
   'history-detail': id => historyDetail(id),
@@ -4787,7 +4796,8 @@ const actionHandlers = {
     const [orderId, itemId] = value.split('/');
     const order = findOrder(orderId);
     const line = order?.items.find(item => item.id === itemId);
-    if (line) return mutateOrder(order, 'prepare', { version: order.version, itemId, prepared: !line.prepared }, line.prepared ? 'Preparation undone.' : 'Preparation recorded.');
+    if (line?.prepared) { toast('Already made. To undo it, open History.'); return; }
+    if (line) return mutateOrder(order, 'prepare', { version: order.version, itemId, prepared: true }, 'Preparation recorded.');
   },
   refund: id => refundReview(guestOrder(id)),
   'refund-line': value => guestRefund('line', value),

@@ -67,13 +67,18 @@ test('By drink groups my paid drinks into counted tiles, oldest first, and Made 
   expect(mine().find(order => order.lastName === 'Patel').items[0].prepared).toBe(false);
   await expect(espresso.locator('.tile-count')).toHaveText('1');
 
-  // Undo puts exactly those two back.
+  // Undo lives in History (rule change, user, 2026-12-11) and puts exactly those two back.
+  await expect(page.getByText('2 THE Espresso Marini made. Wrong? Undo it in History for 2 minutes.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
   const undo = page.getByRole('button', { name: 'Undo: 2 THE Espresso Marini made' });
   await expect(undo).toBeVisible();
   await undo.click();
   await expect.poll(() => madeCount('m0')).toBe(0);
-  await expect(espresso.locator('.tile-count')).toHaveText('3');
   await expect(page.getByText('Undone. Those drinks are back on the list.')).toBeVisible();
+  await expect(undo).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: /^Making/ }).click();
+  await expect(espresso.locator('.tile-count')).toHaveText('3');
 
   // A full batch that finishes a round sends it to Ready.
   await espresso.click();
