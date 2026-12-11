@@ -350,7 +350,7 @@ test('each venue’s payments use only its own Square account and location', asy
 
 const twoRooms = () => ({ 'MERCHANT-ROOMS': { businessName: 'Two Rooms', code: 'code-rooms', locations: [location('LOC-1'), location('LOC-2')] } });
 
-test('review 1: a full refund in any number of steps returns all of Rounds’ share, and the bar never refunds more than it got', async (t) => {
+test('review 1: a round refunded before it was served returns all of Rounds’ share in any number of steps, and the bar never refunds more than it got', async (t) => {
   const square = fakeSquare({ sellers: sellers(), refundStatus: 'COMPLETED' });
   const { request, session } = await start(t, square);
   const guest = await session('customer');
@@ -383,6 +383,65 @@ test('review 1: a full refund in any number of steps returns all of Rounds’ sh
       assert.ok(barOut <= total - share, 'at no step has the bar refunded more than it was paid');
     }
   }
+});
+
+// User decision (2026-12-11): a drink that was handed over keeps Rounds' share. Refunding a served round (or a tab, always
+// served) sends no application fee back, in any number of steps, so refund-then-resell can't take back Rounds' fee.
+test('a served round refunded in full keeps Rounds’ share: no refund carries an application fee', async (t) => {
+  const square = fakeSquare({ sellers: sellers() });
+  const { request, session } = await start(t, square);
+  const guest = await session('customer');
+  const bartender = await session('bartender', 'bartender-a');
+  const manager = await session('manager');
+  await connect(request, manager);
+  const placed = (await request('/api/orders', guest.token, orderInput())).body.data;
+  let order = (await request(`/api/orders/${placed.id}/claim`, bartender.token, { version: placed.version, eligible: true })).body.data;
+  for (const item of order.items) order = (await request(`/api/orders/${order.id}/prepare`, bartender.token, { version: order.version, itemId: item.id, prepared: true })).body.data;
+  order = (await request(`/api/orders/${order.id}/serve`, bartender.token, { version: order.version, eligible: true })).body.data;
+  assert.equal(order.fulfillment, 'served');
+  const before = square.requests.filter((entry) => entry.path === '/v2/refunds').length;
+  for (const amount of [500, order.money.total - 500]) {
+    const refunded = await request(`/api/orders/${order.id}/refund`, manager.token, { version: order.version, amount, idempotencyKey: randomUUID() });
+    assert.equal(refunded.status, 200, JSON.stringify(refunded.body));
+    for (const refund of square.refunds.values()) refund.status = 'COMPLETED';
+    await request('/api/reconcile', manager.token, {});
+    order = (await request(`/api/orders/${order.id}`, manager.token)).body.data;
+  }
+  assert.equal(order.payment.state, 'fully_refunded');
+  const sent = square.requests.filter((entry) => entry.path === '/v2/refunds').slice(before);
+  assert.equal(sent.length, 2);
+  for (const entry of sent) assert.equal(entry.body.app_fee_money, undefined, JSON.stringify(entry.body));
+});
+
+// After a bar switches Square accounts, its earlier payments belong to the old account, whose access Rounds gave up. A refund
+// of one is refused before anything is sent, with where to do it instead (game-the-system round, user left the call to us).
+test('a refund of a payment taken on the bar’s previous Square account is refused up front, nothing sent', async (t) => {
+  const square = fakeSquare({ sellers: sellers() });
+  const { request, session } = await start(t, square);
+  const guest = await session('customer');
+  const bartender = await session('bartender', 'bartender-a');
+  const manager = await session('manager');
+  await connect(request, manager);
+  const placed = (await request('/api/orders', guest.token, orderInput())).body.data;
+  const order = (await request(`/api/orders/${placed.id}/claim`, bartender.token, { version: placed.version, eligible: true })).body.data;
+  assert.equal(order.payment.state, 'capture_confirmed');
+  assert.equal((await request('/api/square/disconnect', manager.token, {})).status, 200);
+  const other = await connect(request, manager, 'code-other');
+  assert.equal(other.answer.location, '/#square=connected');
+  const before = square.requests.filter((entry) => entry.path === '/v2/refunds').length;
+  const refused = await request(`/api/orders/${order.id}/refund`, manager.token, { version: order.version, amount: 500, idempotencyKey: randomUUID() });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, 'refund_other_account');
+  assert.match(refused.body.error.message, /previous Square account/);
+  assert.equal(square.requests.filter((entry) => entry.path === '/v2/refunds').length, before);
+  const after = (await request(`/api/orders/${order.id}`, manager.token)).body.data;
+  assert.equal(after.payment.state, 'capture_confirmed');
+  // Back on the original account, the refund goes through as usual.
+  assert.equal((await request('/api/square/disconnect', manager.token, {})).status, 200);
+  square.sellers['MERCHANT-BAR'].codeUsed = false;
+  assert.equal((await connect(request, manager)).answer.location, '/#square=connected');
+  const refunded = await request(`/api/orders/${order.id}/refund`, manager.token, { version: after.version, amount: 500, idempotencyKey: randomUUID() });
+  assert.equal(refunded.status, 200, JSON.stringify(refunded.body));
 });
 
 test('review 2: once Square revoked Rounds, a different account can’t take over and the bar can’t disconnect while money is in flight', async (t) => {

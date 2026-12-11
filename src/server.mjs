@@ -733,7 +733,9 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && closeout) {
           const body = await bodyOf(req);
           const [, id, action] = closeout;
-          return json(200, { data: await svc[closeoutActions[action]](actor, id, body) });
+          // Waiving a night Toast disagreed with is the owner's call; a local or demo manager stands in for the owner.
+          const options = closeoutActions[action] === 'waiveCloseout' ? { ownerApproves: !identity || Boolean(demoWorking) || signedIn === ownerId } : undefined;
+          return json(200, { data: await svc[closeoutActions[action]](actor, id, body, options) });
         }
         if (req.method === 'POST' && path === '/api/simulator/toast/enter') {
           const body = await bodyOf(req);

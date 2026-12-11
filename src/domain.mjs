@@ -946,6 +946,8 @@ export class RoundsService {
       }
       expectVersion(order, version);
       requireCondition(capturedPayments.has(order.payment_state), 409, 'refund_blocked', 'A confirmed capture is required for refunds.');
+      requireCondition(this.payments.refundableHere?.(order.provider_id, order.venue_id) !== false, 409, 'refund_other_account',
+        'This order was paid to the bar’s previous Square account, which Rounds no longer has access to. Refund it in that account’s Square Dashboard. Nothing was refunded here.');
       const reservation = this.#db.prepare(`SELECT COALESCE(SUM(json_extract(params, '$.amount')), 0) AS amount FROM payment_operations
         WHERE order_id = ? AND kind = 'refund' AND state IN ('pending','unknown')`).get(id).amount;
       requireCondition(amount <= JSON.parse(order.money).total - order.refunded - reservation,
@@ -957,9 +959,12 @@ export class RoundsService {
       // the bar's alone, a full refund returns all of Rounds' share however it is split into steps, and the bar never pays out
       // more than it was paid (review finding 1). Earlier refunds followed the same rule, so what Rounds already returned
       // follows from order.refunded; a retry reuses these stored parameters.
+      // A drink that was handed over (a served round, every tab) keeps Rounds' share: the refund is the bar's alone (user
+      // decision, 2026-12-11, so refund-then-resell can't take back Rounds' fee).
       const total = JSON.parse(order.money).total;
       const barPart = total - roundsShare(total);
-      const appFee = Math.max(0, order.refunded + amount - barPart) - Math.max(0, order.refunded - barPart);
+      const appFee = order.fulfillment === 'served' ? 0
+        : Math.max(0, order.refunded + amount - barPart) - Math.max(0, order.refunded - barPart);
       return this.#newPayment(order, 'refund', { amount, appFee }, idempotencyKey, businessDate(Date.now(), this.config(order.venue_id)));
     });
     await this.#processPayment(key);
@@ -2542,7 +2547,9 @@ export class RoundsService {
     }
   }
 
-  waiveCloseout(actor, id, request) {
+  // ownerApproves: whether the caller is the owner (the server decides; local and demo managers are). Only the owner waives a
+  // close-out Toast disagreed with (user decision, 2026-12-11); a night Toast couldn't be reached for, a manager can.
+  waiveCloseout(actor, id, request, { ownerApproves = true } = {}) {
     requireActor(actor, this.#staff, 'manager');
     expectInput(request);
     // Line breaks become spaces; invisible format characters (bidi overrides, zero-width) are refused.
@@ -2556,6 +2563,8 @@ export class RoundsService {
       requireCondition(Number.isSafeInteger(request.revision) && request.revision === row.revision, 409, 'stale_version',
         'This close-out changed. Refresh it and try again.');
       requireCondition(['entered', 'discrepancy'].includes(row.state), 409, 'waive_blocked', 'Only an entered close-out that is not verified can be waived.');
+      requireCondition(row.state !== 'discrepancy' || ownerApproves, 403, 'owner_required',
+        'Toast disagreed with this close-out, so only the owner can waive it. Fix it in Toast and check again, or ask the owner.');
       // A waive answers findings, or a Toast that could not be reached. It is never a way to skip the check altogether.
       requireCondition(row.state === 'discrepancy' || row.last_checked_at !== null || row.last_error_at !== null, 409, 'verify_first',
         'Check this close-out against Toast first. Waive it if Toast reports findings or cannot be reached.');

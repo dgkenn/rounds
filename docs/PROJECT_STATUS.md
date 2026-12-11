@@ -2,6 +2,24 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## The user's calls on the round's policy questions (2026-12-11)
+
+1. **Claiming without the pickup code stays an honor system.** No change.
+2. **A refunded served drink keeps Rounds' fee.**
+   - Refunds of a served round, and of every tab, now send no application fee to Square, so the bar bears the whole refund. This is a rule change; the fee-split spec is updated.
+   - A round refunded before it was served still gives back Rounds' share as before.
+   - Test: `square-connect`, "a served round refunded in full keeps Rounds' share". Mutation check red.
+3. **Only the owner can waive a close-out where Toast disagreed** (`owner_required`).
+   - An invited manager can still run the close-out, and can waive a night where Toast couldn't be reached.
+   - On the screen, the Waive button is disabled for a manager, with a note.
+   - Local and demo managers count as the owner.
+   - Test: `accounts`, "only the owner waives a close-out with a Toast discrepancy". Mutation checks (server and domain) red.
+4. **Refunds after a Square account switch** (the user left this to us).
+   - Rounds now records which Square account each payment was taken on.
+   - A refund of a payment from the bar's previous account is refused up front (`refund_other_account`), with a pointer to that account's Square Dashboard. Nothing is sent and nothing is left half-done. Before, it was sent with the new account's token and declined.
+   - Payments from before this change aren't recorded and behave as before.
+   - Test: `square-connect`, "a refund of a payment taken on the bar's previous Square account is refused up front". Mutation checks red.
+
 ## Fix-all and a game-the-system round (2026-12-11, user request)
 
 ### The three open decisions, fixed
@@ -92,7 +110,7 @@ Residual items it noted:
 - Setting `ROUNDS_REPLICATING=1` by hand defeats the storage check, but only the user sets env vars.
 - A bartender's 10-minute fix window still allows a drink served and removed within it. The event log records who removed it.
 
-**Re-run:** `npm test` 373 tests: 372 pass, 1 skipped, 0 fail. Browser suite 80/80. iPhone CI: `build` passed, `testflight` skipped off main (the status script now counts a skip as expected).
+**Re-run (after the policy calls):** `npm test` 376 tests: 375 pass, 1 skipped, 0 fail. Browser suite 80/80. iPhone CI: `build` passed, `testflight` skipped off main (the status script now counts a skip as expected).
 
 ## Five break rounds (2026-12-11, user request)
 

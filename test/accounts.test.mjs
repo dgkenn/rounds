@@ -538,3 +538,39 @@ test('game round: no order or tab before the guest confirms they are 21 or older
   assert.equal((await call('/api/account/confirm-age', { cookie, body: {} })).status, 200);
   assert.ok((await placeOrder(cookie, token)).id);
 });
+
+// User decision (2026-12-11): only the owner waives a close-out that Toast disagreed with. An invited manager still runs the
+// close-out and can waive a night Toast could not be reached for.
+test('only the owner waives a close-out with a Toast discrepancy', async (t) => {
+  const { call, session, signUp, invite, ownerCookie, ownerManager } = await setup(t);
+  const kim = await signUp('kim@example.com', 'Kim');
+  await call('/api/invites/accept', { cookie: kim, body: { token: (await invite('manager', 'Kim')).token } });
+  const manager = (await session(kim, 'manager')).body.data;
+  const as = (who) => (path, body) => call(path, { cookie: who === 'kim' ? kim : ownerCookie, token: who === 'kim' ? manager.token : ownerManager.token, body });
+  const kimCall = as('kim');
+  const ownerCall = as('owner');
+  const imported = (await kimCall('/api/menu/import', {})).body.data;
+  await kimCall(`/api/menu/imports/${imported.id}/publish`, {});
+  const espresso = (await kimCall('/api/menu/source')).body.data.items.find((item) => item.name === 'THE Espresso Marini');
+  await kimCall('/api/menu/enabled', { itemId: espresso.itemId, enabled: true });
+  assert.equal((await kimCall('/api/config', { posRoute: 'toast_closeout' })).status, 200);
+  const guestCookie = await signUp('guest@example.com', 'Gus Guest');
+  const guest = (await session(guestCookie, 'customer')).body.data;
+  const placed = (await call('/api/orders', { cookie: guestCookie, token: guest.token,
+    body: { items: [{ itemId: espresso.itemId, quantity: 1 }], tipBps: 2000, lastName: 'Guest', idempotencyKey: crypto.randomUUID() } })).body.data;
+  const bartender = (await session(ownerCookie, 'bartender')).body.data;
+  assert.equal((await call(`/api/orders/${placed.id}/claim`, { cookie: ownerCookie, token: bartender.token, body: { version: placed.version, eligible: true } })).status, 200);
+  const today = (await kimCall('/api/closeouts')).body.data.businessDate;
+  const issued = (await kimCall(`/api/closeouts/${today}/issue`, {})).body.data;
+  assert.equal((await kimCall('/api/simulator/toast/enter', { closeoutId: issued.id, mistake: 'wrong_tip' })).status, 200);
+  await kimCall(`/api/closeouts/${issued.id}/entered`, { revision: issued.revision });
+  const flagged = (await kimCall(`/api/closeouts/${issued.id}/verify`, {})).body.data;
+  assert.equal(flagged.state, 'discrepancy');
+  const refused = await kimCall(`/api/closeouts/${issued.id}/waive`, { revision: flagged.revision, reason: 'Toast was slow tonight' });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.error.code, 'owner_required');
+  assert.equal((await kimCall(`/api/closeouts/${issued.id}`)).body.data?.state ?? 'discrepancy', 'discrepancy');
+  const waived = await ownerCall(`/api/closeouts/${issued.id}/waive`, { revision: flagged.revision, reason: 'Tip corrected in Toast by hand' });
+  assert.equal(waived.status, 200, JSON.stringify(waived.body));
+  assert.equal(waived.body.data.state, 'waived');
+});

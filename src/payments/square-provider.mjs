@@ -89,7 +89,18 @@ export class SquarePayments {
     this.#db = new DatabaseSync(journalPath);
     this.#db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS square_journal (key TEXT PRIMARY KEY, kind TEXT NOT NULL, square_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS square_customers (guest_ref TEXT PRIMARY KEY, customer_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS square_customers (guest_ref TEXT PRIMARY KEY, customer_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS square_payment_accounts (payment_id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, recorded_at INTEGER NOT NULL);`);
+  }
+
+  // Which Square account a payment was taken on. After a bar switches accounts, Rounds no longer holds the old one's access,
+  // so a refund of an earlier payment can't be made here: the domain refuses it up front instead of sending it with the new
+  // account's token (game-the-system round). Payments from before this was recorded, and a single-account server, pass.
+  refundableHere(providerId, venueId) {
+    if (this.#single || typeof providerId !== 'string') return true;
+    const taken = this.#db.prepare('SELECT merchant_id FROM square_payment_accounts WHERE payment_id = ?').get(providerId);
+    const account = this.#connections.account(venueId);
+    return !taken || !account || account.merchantId === taken.merchant_id;
   }
 
   close() { this.#db.close(); }
@@ -167,7 +178,11 @@ export class SquarePayments {
         note: this.live ? 'Rounds order' : 'Rounds order (sandbox)',
       }, account);
       // A decline still creates a payment record (status FAILED); keep its id so lookup can read it.
-      if (reply.body?.payment?.id) this.#remember(key, kind, this.#checkPayment(reply.body.payment, params, account).id);
+      if (reply.body?.payment?.id) {
+        const paymentId = this.#checkPayment(reply.body.payment, params, account).id;
+        if (account.merchantId) this.#db.prepare('INSERT INTO square_payment_accounts VALUES (?, ?, ?) ON CONFLICT(payment_id) DO NOTHING').run(paymentId, account.merchantId, Date.now());
+        this.#remember(key, kind, paymentId);
+      }
       else if (!reply.ok) this.#refused(key, reply.body);
       return;
     }
