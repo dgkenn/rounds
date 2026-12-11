@@ -94,7 +94,8 @@ test('the sign settles on a full mug: the beer pours once and never drains, over
   // The old loop drained the mug from about 6 s and left it empty at 8 s; now it stays full.
   for (const at of [3000, 8000]) {
     await page.waitForTimeout(at === 3000 ? 3000 : 5000);
-    const fill = await page.locator('.logo .logo-beer').evaluate(node => new DOMMatrix(getComputedStyle(node).transform).d);
+    // The beer shows through a clip that rises as it pours (SVG animation, so Safari draws it too): full is 55.5 units (the glass and its glow).
+    const fill = await page.locator('.logo .logo-beer-level').evaluate(node => node.height.animVal.value / 55.5);
     expect(fill).toBeCloseTo(1, 2);
   }
 });

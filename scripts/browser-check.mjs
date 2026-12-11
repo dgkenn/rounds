@@ -53,7 +53,9 @@ const logoProbe = () => {
   const glass = box('.logo-glass');
   const style = (selector) => { const node = document.querySelector(selector); return node ? getComputedStyle(node) : null; };
   return {
-    beerFill: beer && glass && glass.height ? Number((beer.height / glass.height).toFixed(2)) : null,
+    // The pour is a clip rising to 55.5 units (index.html #beer-level); an older sign scaled the beer itself.
+    beerFill: document.querySelector('.logo-beer-level') ? Number((document.querySelector('.logo-beer-level').height.animVal.value / 55.5).toFixed(2))
+      : beer && glass && glass.height ? Number((beer.height / glass.height / 0.85).toFixed(2)) : null,
     animations: document.getAnimations().filter((animation) => animation.effect?.target?.closest?.('.logo'))
       .map((animation) => `${animation.animationName ?? animation.id}:${animation.playState}`),
     ringFilter: style('.logo-ring')?.filter ?? null,
@@ -146,7 +148,7 @@ for (const target of targets) {
   }
   for (const report of result.reports) result.problems.push(`app reported ${report.kind}: ${report.message} [${report.where}]`);
   if (result.logo) {
-    if (result.logo.beerFill !== null && result.logo.beerFill < 0.8) result.problems.push(`logo: beer is not full after 4.5 s (beer/glass height ${result.logo.beerFill})`);
+    if (result.logo.beerFill !== null && result.logo.beerFill < 0.95) result.problems.push(`logo: beer is not full after 4.5 s (beer/glass height ${result.logo.beerFill})`);
     const stuck = result.logo.animations.filter((entry) => !entry.endsWith(':finished') && !/letter-buzz/.test(entry));
     if (stuck.length) result.problems.push(`logo: animations not finished after 4.5 s: ${stuck.join(', ')}`);
     if (!result.logo.pacifico) result.problems.push('logo: the Pacifico font did not load');

@@ -3848,4 +3848,9 @@ function flickerLogo() {
   setTimeout(buzz, 3200);
 }
 flickerLogo();
+// The beer's pour is SVG animation (see styles.css): under reduced motion the sign is shown at its end, a full mug.
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const sign = document.querySelector('.logo');
+  try { sign?.setCurrentTime?.(10); sign?.pauseAnimations?.(); } catch { /* The resting state is already a full mug. */ }
+}
 start();
