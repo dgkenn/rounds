@@ -30,6 +30,8 @@ test('customer checkout, persisted QR, staff claim, preparation, handoff and rec
   await page.getByRole('button', { name: /^Review order / }).click();
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  // By drink is the default view; these checks read one round's ticket.
+  await page.getByRole('button', { name: 'By customer', exact: true }).click();
   await page.getByRole('button', { name: /^Mark prepared THE Espresso Marini for order/ }).click();
   await page.getByRole('button', { name: 'Hand off', exact: true }).click();
   await page.getByRole('checkbox').check();

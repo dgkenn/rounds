@@ -36,7 +36,8 @@ test('a pickup link opened by the bar device camera goes straight to the claim, 
   expect(new URL(page.url()).hash).toBe('');
   await page.getByLabel(/I matched the guest/).check();
   await page.getByRole('button', { name: 'Claim & capture demo payment' }).click();
-  await expect(page.locator('.ticket')).toHaveCount(1);
+  // Claimed and in Making: By drink (the default) shows its drink as one tile.
+  await expect(page.locator('.drink-tile')).toHaveCount(1);
   // The same code again says why it is not waiting, instead of doing nothing.
   await page.goto(`${address}/#claim=${order.id}.${order.claimToken}`);
   await expect(page.locator('#toast')).toContainText('already claimed this order');

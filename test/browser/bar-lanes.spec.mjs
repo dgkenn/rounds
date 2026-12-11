@@ -75,6 +75,8 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
 
   // After a claim the bartender is in Making, with one big button for the round.
   await expect(lanes.getByRole('button', { name: /^Making/ })).toHaveAttribute('aria-pressed', 'true');
+  // By drink is the default view; these checks read one round's ticket.
+  await page.getByRole('button', { name: 'By customer', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Mark prepared THE Espresso Marini for order/ }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Hand off', exact: true })).toHaveCount(0);
   // Report issue waits under More, away from the main button.
@@ -129,6 +131,8 @@ for (const width of [820, 1280]) {
     await page.getByRole('button', { name: /^Review order / }).first().click();
     await page.locator('dialog[open]').getByRole('checkbox').check();
     await page.locator('dialog[open]').getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+    // By drink is the default view; these checks read one round's ticket.
+    await page.getByRole('button', { name: 'By customer', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Mark prepared THE Espresso Marini for order/ }).first()).toBeVisible();
     // On a wide screen the next round is still in view.
     if (width >= 900) await expect(page.locator('#waiting-orders .claim-row')).toHaveCount(1);

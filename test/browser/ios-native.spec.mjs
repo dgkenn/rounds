@@ -102,6 +102,8 @@ test('guest and bartender in the app: buzzes, tones, notifications, a bright pic
   await expect(guest.getByText('Turn your screen brightness up.')).toBeHidden();
   await expect.poll(() => apns.sent.filter((entry) => entry.device === guestToken).map((entry) => entry.kind)).toEqual(['claimed']);
 
+  // By drink is the default view; these checks read one round's ticket.
+  await bar.getByRole('button', { name: 'By customer', exact: true }).click();
   await bar.getByRole('button', { name: /^Mark prepared / }).first().click();
   await expect.poll(async () => (await calls(bar, 'Haptics', 'selectionChanged')).length).toBeGreaterThan(0);
   await expect(guest.getByText(/Your drinks are ready\. Show /)).toBeVisible({ timeout: 10000 });

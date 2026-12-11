@@ -39,6 +39,8 @@ test('bartender holds a captured order for an absent guest and resumes it withou
   await page.getByRole('button', { name: `Review order ${order.word} ${order.number}` }).click();
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  // By drink is the default view; More sits on the round's ticket, under By customer.
+  await page.getByRole('button', { name: 'By customer', exact: true }).click();
   // Report issue and Transfer sit under More, away from the main button.
   await page.getByRole('button', { name: `More for order ${order.word} ${order.number}` }).click();
   await page.getByRole('button', { name: `Report issue for order ${order.word} ${order.number}` }).click();

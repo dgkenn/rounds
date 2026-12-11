@@ -98,6 +98,8 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
   await page.getByRole('button', { name: /^Review order / }).click();
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  // By drink is the default view; the round's ticket is under By customer.
+  await page.getByRole('button', { name: 'By customer', exact: true }).click();
   await expect(page.locator('.ticket')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
@@ -131,6 +133,8 @@ test('the bartender sees claims paused, a failed capture as a warning, and a man
   await expect(page.locator('.toast')).toContainText('Capture failed, so the order is closed and nothing was charged');
   await expect(page.locator('.toast')).toHaveClass(/toast-warning/);
   await claimInUi(page);
+  // By drink is the default view; these checks read one round's ticket.
+  await page.getByRole('button', { name: 'By customer', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Mark prepared/ })).toBeVisible();
   const [mine] = app.service.listOrders({ venueId: venue, role: 'bartender', id: 'bartender-a' }).filter(order => order.ownerId === 'bartender-a' && !order.closedAt);
   const { randomUUID } = await import('node:crypto');
@@ -174,6 +178,8 @@ test('round 2: the bartender is warned about a refunded round even across a relo
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await claimInUi(page);
+  // By drink is the default view; these checks read one round's ticket.
+  await page.getByRole('button', { name: 'By customer', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Mark prepared/ })).toBeVisible();
   await page.waitForTimeout(500);
   const [mine] = app.service.listOrders({ venueId: venue, role: 'bartender', id: 'bartender-a' }).filter(order => order.ownerId === 'bartender-a' && !order.closedAt);

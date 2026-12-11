@@ -61,6 +61,8 @@ for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) 
     await expect(dialog.getByText('Okafor', { exact: true })).toBeVisible();
     await dialog.getByRole('checkbox').check();
     await dialog.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+    // By drink is the default view; these checks read one round's ticket.
+    await page.getByRole('button', { name: 'By customer', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Mark prepared THE Espresso Marini for order/ })).toBeVisible();
     expect(errors).toEqual([]);
   });

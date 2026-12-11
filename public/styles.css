@@ -804,6 +804,40 @@ button.claim-row.is-big-tip { box-shadow: inset 4px 0 0 #F2B33D; padding-left: 1
 .make-by { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 1px solid var(--edge); border-radius: var(--r-control); overflow: hidden; }
 .make-by-button { min-height: 56px; border: 0; background: transparent; color: var(--muted); font-weight: 700; font-size: 1rem; }
 .make-by-button.selected { background: var(--amber-wash); color: var(--text); box-shadow: inset 0 -3px 0 var(--amber); }
+.make-by-button { min-height: 64px; font-size: 1.05rem; text-transform: uppercase; letter-spacing: .04em; }
+/* By drink: big tiles, two across on a phone, a count you can read from arm's length. */
+.drink-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.drink-tile { display: grid; align-content: start; gap: 6px; min-height: 128px; padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r-sheet); background: var(--bartop-raised); color: var(--text); text-align: left; font: inherit; }
+.drink-tile:active { transform: scale(.98); }
+.tile-count { font-family: var(--display); font-size: 3rem; font-weight: 800; line-height: .9; font-variant-numeric: tabular-nums; }
+.tile-name { font-size: 1.2rem; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
+.tile-mod { justify-self: start; padding: 2px 8px; border-radius: 999px; background: var(--amber-wash); color: var(--amber); font-size: .8rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
+.tile-age { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.age-bar { flex: 1; height: 6px; border-radius: 3px; background: var(--grain-strong); }
+.age-slow .age-bar { background: var(--warning); }
+.age-slow .tile-age { color: var(--warning); }
+.age-late .age-bar { background: var(--danger); }
+.age-late .tile-age { color: var(--danger); font-weight: 700; }
+.age-late { border-color: var(--danger); }
+.tile-waiting { color: var(--faint); font-size: .8rem; }
+/* The batch sheet. */
+.batch-total { margin: 0; color: var(--muted); }
+.batch-total strong { color: var(--text); font-size: 1.4rem; }
+.batch-rounds { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.batch-round { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.batch-round .identity { width: 56px; min-height: 56px; }
+.batch-guest { font-size: 1.1rem; font-weight: 700; overflow-wrap: anywhere; }
+.batch-n { font-size: 1.2rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.batch-new { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 8px 8px 8px 12px; border-radius: var(--r-control); background: var(--warning-wash); color: var(--warning); }
+.batch-stepper { display: grid; grid-template-columns: 72px 1fr 72px; align-items: center; gap: 12px; text-align: center; }
+.stepper-big { min-height: 72px; font-size: 1.8rem; }
+.batch-stepper output { font-size: 1.2rem; }
+.batch-stepper output strong { font-size: 2rem; font-variant-numeric: tabular-nums; }
+.batch-sheet .btn-xl { min-height: 72px; }
+/* Undo after Made: bottom of the screen, above the lane bar, for 8 seconds. */
+.undo-bar { position: fixed; z-index: 8; left: 50%; bottom: calc(150px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: min(560px, calc(100% - 24px)); padding: 8px 8px 8px 16px; border-radius: var(--r-sheet); background: var(--bartop-raised); border: 1px solid var(--edge); box-shadow: 0 6px 24px #0008; font-weight: 700; }
+.undo-bar span { flex: 1; }
+.undo-bar .btn { min-height: 48px; min-width: 88px; }
 .bar-board .ticket { padding: 14px; gap: 12px; }
 .bar-board .ticket .identity { width: 72px; min-height: 72px; }
 .bar-board .ticket-heading p { font-size: .95rem; }

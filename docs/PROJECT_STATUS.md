@@ -2,6 +2,58 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Making, By drink: tiles, batches and undo (2026-12-11, plan item, owner decision)
+
+Built from `docs/superpowers/specs/2026-12-11-bartender-app-strategy.md` §6. The owner chose By drink as the default.
+
+**What the bartender sees**
+- Making opens on **By drink**. The switch reads By drink | By customer; "By round" is now "By customer". The choice is
+  kept per bartender on that device.
+- Each drink and option is one tile:
+  - a big count, the name, and the option as a ◆ badge;
+  - the oldest wait with a bar that turns amber at 3 min and red at 6 min;
+  - "+N waiting to claim" when unclaimed rounds also contain that drink. Those drinks are not counted.
+- Tiles are oldest first; a tie goes to the bigger count. Only paid rounds still being made count. Two tiles across on a
+  phone.
+- Tapping a tile opens the batch sheet:
+  - who each drink is for (colour, number, last name, × n), oldest first;
+  - a big − / + stepper that starts at all of them;
+  - one "Made N" button. Lowering N marks the oldest N.
+- **Batch lock.** The sheet's drinks are fixed when it opens. Drinks that come in while it is open show as
+  "+N new came in · Add to batch" and are only added on that tap.
+- Made N sends one existing `prepare` call per drink, each on that round's latest version. If a round changed mid-batch
+  (refunded, transferred), it is named in the sheet ("… changed. Not marked; the rest are made") and the others stand.
+  A lost connection stops the batch and says so.
+- After Made, an undo bar shows for 8 s ("2 THE Espresso Marini made · Undo"). Undo sends "not made" for exactly those
+  drinks: a new action with its own event, nothing deleted.
+- Rounds that are fully made sit under "Ready to hand off (N)".
+- No server change: this uses the existing prepare route.
+
+**Tests**
+- New `test/browser/bar-batch.spec.mjs`:
+  - tiles, counts, order and the two-across layout at 390 px;
+  - Made 2 of 3 marks the oldest two;
+  - undo restores exactly those;
+  - a full batch sends the round to Ready;
+  - the By customer choice survives a reload;
+  - drinks arriving while the sheet is open are offered, not added;
+  - a round refunded mid-batch is named and skipped.
+- Mutation checks, each caught by a failing test:
+  - Made N marks the newest instead of the oldest;
+  - no batch lock;
+  - undo sends nothing.
+- **Flow change in existing specs.** Specs that tick one round's drinks, open its More menu or look at its ticket now tap
+  "By customer" first (`app`, `bar-lanes`, `bar-lookup`, `break-fixes`, `ios-native`, `service-exceptions`).
+  `qr-robust` checks for the claimed round's tile instead of its ticket. No expected result changed.
+- `npm test`: 424 tests, 423 pass, 1 skip. Browser suite: 98/98.
+- Service worker cache v42.
+
+**Not built yet (later phases of the plan):**
+- tab requests inside tiles;
+- a one-call batch route on the server;
+- the "N ready" sticky bar and the Ready lane;
+- iPad three-across tuning beyond the auto-fill grid.
+
 ## Clearer checkout: one page, numbered steps, name required (2026-12-11, user request)
 
 The user found checkout confusing. Name and tip used to sit in the bag, and the review page repeated them.

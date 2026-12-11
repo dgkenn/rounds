@@ -295,7 +295,7 @@ const state = {
   authMode: null, authNotice: '', forgotSent: null, resetToken: null, verifyToken: null,
   venueId: remembered('venue', null) ?? preference('venue', null), bars: [], pickBar: false, barSearch: '', rememberBar: true,
   directory: [], staffAdmin: null, inviteLink: null, venueQr: '', spotQr: null,
-  customerView: 'menu', managerView: 'overview', barView: null, makeBy: 'round', ticketMore: '', category: 'Popular', search: '',
+  customerView: 'menu', managerView: 'overview', barView: null, makeBy: null, ticketMore: '', category: 'Popular', search: '',
   lookup: '', scanToken: '', scanOrder: '', pendingClaim: '', currentOrder: '', qrUrls: new Map(), refunds: {},
   tabs: [], openTab: '', tabLookup: '', tabDrinkSearch: '', tabOrderSearch: '', tabChecked: new Set(), pushKey: null, spot: null,
   bridge: null, menuSource: null, sourceSearch: '', closeouts: null, closeoutDraft: null, closeoutDate: '', simulatedEntry: 'none',
@@ -867,6 +867,7 @@ function render() {
   }
   if (!state.loading && state.role === 'customer' && state.customerView === 'orders') loadQr();
   if (!state.loading && state.role === 'customer' && state.customerView === 'tab') loadTabQr();
+  redrawBatch();
 }
 
 // Sign-in and sign-up. The browser keeps only an HttpOnly cookie; "Remember me" makes it last 30 days.
@@ -1639,16 +1640,22 @@ function laneBar(lane, counts) {
   return `<nav class="lane-bar" aria-label="Bar lanes">${items.join('')}</nav>`;
 }
 
+// My open rounds, and the paid ones among them that are being made or are ready.
+const myRounds = () => state.orders.filter(order => order.ownerId === state.session?.actor.id && !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
+const paidRounds = rounds => rounds.filter(order => order.payment.state === 'capture_confirmed' && ['preparing', 'ready'].includes(order.fulfillment));
+// By drink is the default (owner decision, 2026-12-11); the choice is kept per bartender on this device.
+const makeBy = () => state.makeBy ?? (remembered(`makeBy:${state.session?.actor.id}`, 'drink') === 'round' ? 'round' : 'drink');
+
 function bartenderWorkspace() {
-  const mine = state.orders.filter(order => order.ownerId === state.session?.actor.id && !order.closedAt && !['served', 'cancelled'].includes(order.fulfillment));
-  const captured = mine.filter(order => order.payment.state === 'capture_confirmed' && ['preparing', 'ready'].includes(order.fulfillment));
+  const mine = myRounds();
+  const captured = paidRounds(mine);
   const held = mine.filter(order => !captured.includes(order));
   const lane = barLane(mine);
   const counts = { new: waitingOrders().length + openRequests(), making: captured.length, tabs: state.tabs.filter(tab => tab.state === 'open').length };
   const staffSwitch = `<div class="station-switch" aria-label="Demo bartender">${['bartender-a', 'bartender-b'].map(id => option(escape(staffName(id)), 'staff', id, { className: `category${state.staff === id ? ' selected' : ''}`, disabled: state.busy, pressed: state.staff === id })).join('')}</div>`;
   const making = () => {
-    const by = captured.length ? `<div class="make-by" role="group" aria-label="Show drinks">${[['round', 'By round'], ['drink', 'By drink']].map(([key, label]) => option(label, 'make-by', key, { className: `make-by-button${state.makeBy === key ? ' selected' : ''}`, pressed: state.makeBy === key })).join('')}</div>` : '';
-    const list = state.makeBy === 'drink' && captured.length ? groupedDrinks(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.');
+    const by = captured.length ? `<div class="make-by" role="group" aria-label="Show drinks">${[['drink', 'By drink'], ['round', 'By customer']].map(([key, label]) => option(label, 'make-by', key, { className: `make-by-button${makeBy() === key ? ' selected' : ''}`, pressed: makeBy() === key })).join('')}</div>` : '';
+    const list = makeBy() === 'drink' && captured.length ? drinkBoard(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.');
     return `${by}${list}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}`;
   };
   const main = lane === 'tabs' ? tabsBoard() : making();
@@ -1656,7 +1663,7 @@ function bartenderWorkspace() {
   const board = barWide()
     ? `<div class="bar-board is-wide"><section class="bar-main stack" aria-label="${label}">${laneBar(lane, counts)}${main}</section>${claimPanel()}</div>`
     : `<div class="bar-board is-phone">${lane === 'new' ? claimPanel() : `<section class="bar-main stack" aria-label="${label}">${main}</section>`}${laneBar(lane, counts)}</div>`;
-  return `<h1 class="sr-only">Service board</h1>
+  return `<h1 class="sr-only">Service board</h1>${undoBar()}
     <div class="bar-station"><h2>${escape(hosted() ? state.account.name : staffName(state.staff))}’s queue</h2>${hosted() ? '' : staffSwitch}</div>${board}`;
 }
 
@@ -1750,20 +1757,154 @@ function lineTask(order, line) {
   return prepLine(order, line, text, `${line.prepared ? 'Undo preparation of' : 'Mark prepared'} ${line.name} for order ${order.word} ${order.number}`);
 }
 
-function groupedDrinks(orders) {
+// By drink: one tile per drink and option across my paid rounds still being made. Each order line is one drink.
+const drinkKey = line => JSON.stringify([line.itemId, line.modifier ?? null]);
+function drinkGroups(orders) {
   const groups = new Map();
   for (const order of orders) {
+    if (order.fulfillment !== 'preparing') continue;
     for (const line of order.items) {
       if (line.prepared) continue;
-      const key = JSON.stringify([line.itemId, line.modifier]);
-      if (!groups.has(key)) groups.set(key, { name: line.name, modifier: line.modifier, lines: [] });
-      groups.get(key).lines.push({ order, line });
+      const key = drinkKey(line);
+      if (!groups.has(key)) groups.set(key, { key, name: line.name, modifier: line.modifier ?? null, lines: [], oldest: Infinity });
+      const group = groups.get(key);
+      group.lines.push({ order, line });
+      group.oldest = Math.min(group.oldest, Number(order.createdAt));
     }
   }
-  const list = [...groups.values()].map(group => `<article class="ticket"><div class="drink-group-head"><div><h3>${escape(group.name)}</h3>${group.modifier ? `<p>${escape(group.modifier)}</p>` : ''}</div>${chip(count(group.lines.reduce((sum, { line }) => sum + line.quantity, 0), 'drink'))}</div>
-    ${group.lines.map(({ order, line }) => prepLine(order, line, `<strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(say(order.word))}, ${escape(say(order.color))} ${escape(order.number)}</strong><small>${escape(order.customerName)}</small>`, `Mark ${line.name} prepared for order ${order.word} ${order.number}`)).join('')}</article>`).join('');
+  for (const group of groups.values()) group.lines.sort((a, b) => Number(a.order.createdAt) - Number(b.order.createdAt));
+  // Oldest waiting drink first, so the guest who has waited longest is served first; a tie goes to the bigger batch.
+  return [...groups.values()].sort((a, b) => a.oldest - b.oldest || b.lines.length - a.lines.length);
+}
+
+// How long the oldest drink has waited, and whether that is getting long (amber at 3 min, red at 6).
+function waitAge(since) {
+  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  return { text: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`, level: seconds >= 360 ? 'late' : seconds >= 180 ? 'slow' : 'ok' };
+}
+
+function drinkBoard(orders) {
+  const waiting = new Map();
+  for (const order of waitingOrders()) for (const line of order.items ?? []) waiting.set(drinkKey(line), (waiting.get(drinkKey(line)) ?? 0) + 1);
+  const tiles = drinkGroups(orders).map(group => {
+    const age = waitAge(group.oldest);
+    const more = waiting.get(group.key);
+    const label = `${group.lines.length} ${group.name}${group.modifier ? `, ${group.modifier}` : ''} to make, oldest ${age.text}. Open batch`;
+    return `<button type="button" class="drink-tile age-${age.level}" data-action="batch" data-value="${escape(group.key)}" aria-label="${escape(label)}">
+      <span class="tile-count">${group.lines.length}</span><span class="tile-name">${escape(group.name)}</span>${group.modifier ? `<span class="tile-mod"><span aria-hidden="true">◆</span> ${escape(group.modifier)}</span>` : ''}
+      <span class="tile-age"><span class="age-bar" aria-hidden="true"></span>${age.text}</span>${more ? `<span class="tile-waiting">+${more} waiting to claim</span>` : ''}</button>`;
+  }).join('');
   const ready = orders.filter(order => order.fulfillment === 'ready');
-  return `${list || empty('No drinks to prepare', 'Ready orders remain visible for handoff.')}${ready.length ? `<section class="held-queue"><h3>Ready for handoff</h3>${ready.map(ticket).join('')}</section>` : ''}`;
+  return `${tiles ? `<div class="drink-tiles">${tiles}</div>` : empty('Nothing to make', ready.length ? 'Hand off the ready rounds below.' : 'Claim a waiting order to start.')}${ready.length ? `<section class="held-queue"><h3>Ready to hand off (${ready.length})</h3>${ready.map(ticket).join('')}</section>` : ''}`;
+}
+
+// The batch sheet. Its drinks are fixed when it opens, so nothing moves under the bartender's thumb; drinks that come in
+// while it is open are offered as "Add to batch". Made N marks the oldest N, one request per drink, each on the round's
+// latest version.
+let batch = null;
+function openBatch(key) {
+  const group = drinkGroups(paidRounds(myRounds())).find(entry => entry.key === key);
+  if (!group) return;
+  batch = { key, name: group.name, modifier: group.modifier, lines: group.lines.map(({ order, line }) => ({ orderId: order.id, lineId: line.id })), made: group.lines.length, failed: [] };
+  openDialog(`${group.name}${group.modifier ? `, ${group.modifier}` : ''}`, `<form class="stack batch-sheet"><div id="batch-body">${(batch.html = batchBody())}</div>
+    <button class="btn btn-primary btn-xl wide" id="batch-submit"${prohibited() ? ' disabled' : ''}>${batchLabel()}</button></form>`, () => makeBatch());
+  dialog.addEventListener('close', () => { batch = null; }, { once: true });
+}
+
+const batchLabel = () => `Made ${batch.made}`;
+const batchNew = () => {
+  const held = new Set(batch.lines.map(entry => entry.lineId));
+  return (drinkGroups(paidRounds(myRounds())).find(entry => entry.key === batch.key)?.lines ?? []).filter(({ line }) => !held.has(line.id));
+};
+
+function batchBody() {
+  const rows = new Map();
+  for (const { orderId } of batch.lines) rows.set(orderId, (rows.get(orderId) ?? 0) + 1);
+  const list = [...rows].map(([orderId, number]) => {
+    const order = findOrder(orderId);
+    if (!order) return '';
+    const guest = order.lastName || (order.customerName !== 'Guest' ? order.customerName : '');
+    return `<li class="batch-round">${identitySpan(order)}<span class="batch-guest">${escape(guest)}</span><span class="batch-n">× ${number}</span></li>`;
+  }).join('');
+  const arrived = batchNew().length;
+  const failed = batch.failed.length ? `<p class="form-error" role="alert">${batch.failed.map(escape).join(', ')} changed. Not marked; the rest are made.</p>` : '';
+  return `<p class="batch-total"><strong>${batch.lines.length}</strong> to make</p><ul class="batch-rounds">${list}</ul>
+    ${arrived ? `<p class="batch-new"><span>+${arrived} new came in</span>${option(`Add to batch`, 'batch-add', '', { className: 'btn' })}</p>` : ''}${failed}
+    <div class="batch-stepper">${option('−', 'batch-step', '-1', { className: 'btn stepper-big', ariaLabel: 'One fewer made', disabled: batch.made <= 1 })}<output aria-live="polite">Made <strong>${batch.made}</strong></output>${option('+', 'batch-step', '1', { className: 'btn stepper-big', ariaLabel: 'One more made', disabled: batch.made >= batch.lines.length })}</div>
+    <p class="fine-print">Fewer made? Lower the number: the oldest are marked first.</p>`;
+}
+
+function redrawBatch() {
+  if (!batch || !$('#batch-body')) return;
+  // Only when something changed, so a redraw doesn't take focus off the stepper.
+  const html = batchBody();
+  if (html !== batch.html) {
+    const focused = document.activeElement?.closest('#batch-body') ? document.activeElement.dataset.value : null;
+    $('#batch-body').innerHTML = html;
+    batch.html = html;
+    if (focused) $(`#batch-body [data-value="${focused}"]`)?.focus();
+  }
+  $('#batch-submit').textContent = batchLabel();
+  $('#batch-submit').disabled = prohibited() || !batch.lines.length;
+}
+
+async function makeBatch() {
+  if (!batch || prohibited()) return;
+  const { name } = batch;
+  const chosen = batch.lines.slice(0, batch.made);
+  const done = [];
+  const failed = [];
+  await perform(async () => {
+    try {
+      for (const { orderId, lineId } of chosen) {
+        const order = findOrder(orderId);
+        const line = order?.items.find(item => item.id === lineId);
+        if (line?.prepared) continue;
+        if (!line || order.fulfillment !== 'preparing') { failed.push(orderId); continue; }
+        try {
+          await saveOrder(await request(`/orders/${encodeURIComponent(orderId)}/prepare`, { method: 'POST', body: { version: order.version, itemId: lineId, prepared: true } }));
+          done.push({ orderId, lineId });
+        } catch (error) {
+          // A lost connection stops the batch and says so; a round that changed (transferred, refunded) is listed and skipped.
+          if (error.status === 0 || error.status >= 500 || error.status === 401) throw error;
+          failed.push(orderId);
+        }
+      }
+    } finally {
+      if (done.length) { cue('tick'); offerUndo(`${done.length} ${name} made`, done); }
+    }
+  });
+  if (!batch) return;
+  if (!failed.length) { dialog.close(); return; }
+  const marked = new Set(done.map(entry => entry.lineId));
+  batch.lines = batch.lines.filter(entry => !marked.has(entry.lineId) && !chosen.some(pick => pick.lineId === entry.lineId && failed.includes(pick.orderId)));
+  batch.failed = [...new Set(failed)].map(id => { const order = findOrder(id); return order ? `${order.color} ${order.number}` : 'A round'; });
+  batch.made = batch.lines.length;
+  redrawBatch();
+}
+
+// After "Made", an undo bar for 8 s. Undo sends "not made" for exactly those drinks: a new action, history is kept.
+let undo = null;
+let undoTimer;
+function offerUndo(text, lines) {
+  clearTimeout(undoTimer);
+  undo = { text, lines };
+  undoTimer = setTimeout(() => { undo = null; render(); }, 8000);
+}
+const undoBar = () => undo ? `<div class="undo-bar" role="status"><span>${escape(undo.text)}</span>${option('Undo', 'undo-made', '', { className: 'btn btn-small', disabled: prohibited(), ariaLabel: `Undo: ${undo.text}` })}</div>` : '';
+function undoMade() {
+  const lines = undo?.lines ?? [];
+  undo = null;
+  clearTimeout(undoTimer);
+  if (!lines.length) return render();
+  return perform(async () => {
+    for (const { orderId, lineId } of lines) {
+      const order = findOrder(orderId);
+      const line = order?.items.find(item => item.id === lineId);
+      if (!line?.prepared || !['preparing', 'ready'].includes(order.fulfillment)) continue;
+      await saveOrder(await request(`/orders/${encodeURIComponent(orderId)}/prepare`, { method: 'POST', body: { version: order.version, itemId: lineId, prepared: false } }));
+    }
+  }, 'Undone. Those drinks are back on the list.');
 }
 
 function managerWorkspace() {
@@ -3737,7 +3878,11 @@ const actionHandlers = {
   'leave-checkout': () => leaveCheckout(),
   'manager-view': view => { state.managerView = view; render(); loadExtras(); },
   'bar-view': view => { state.barView = view; render(); window.scrollTo({ top: 0 }); },
-  'make-by': by => { state.makeBy = by; render(); },
+  'make-by': by => { state.makeBy = by; remember(`makeBy:${state.session?.actor.id}`, by); render(); },
+  batch: key => openBatch(key),
+  'batch-step': step => { if (batch) { batch.made = Math.min(batch.lines.length, Math.max(1, batch.made + Number(step))); redrawBatch(); } },
+  'batch-add': () => { if (batch) { const added = batchNew(); batch.lines.push(...added.map(({ order, line }) => ({ orderId: order.id, lineId: line.id }))); batch.made += added.length; redrawBatch(); } },
+  'undo-made': () => undoMade(),
   'ticket-more': id => { state.ticketMore = state.ticketMore === id ? '' : id; render(); },
   'prepare-all': id => prepareAll(id),
   'choose-order': id => { state.currentOrder = id; render(); },
