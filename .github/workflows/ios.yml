@@ -61,7 +61,12 @@ jobs:
           [ -d "$app/Frameworks/SquareInAppPaymentsSDK.framework" ] || { echo "::error title=frameworks::SquareInAppPaymentsSDK.framework is not in the app."; exit 1; }
           nested="$(find "$app/Frameworks" -mindepth 3 -name '*.framework' -type d | sed "s|$app/||" | head -n 5)"
           [ -z "$nested" ] || { echo "::error title=frameworks::Nested frameworks left in the app: $(echo $nested)"; exit 1; }
-          echo "No nested frameworks."
+          # A framework marked APPL makes App Store Connect take its bundle ID for the app's and refuse the upload.
+          for plist in "$app/Frameworks"/*.framework/Info.plist; do
+            kind="$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$plist" 2>/dev/null || echo none)"
+            [ "$kind" = FMWK ] || { echo "::error title=frameworks::$(basename "$(dirname "$plist")") is marked $kind, not FMWK."; exit 1; }
+          done
+          echo "No nested frameworks; every framework is marked FMWK."
 
       - name: Report errors on the commit
         if: failure()

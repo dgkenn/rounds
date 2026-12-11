@@ -43,6 +43,8 @@
   - `RoundsPay.pay({ applicationId, amountCents, label })` → `{ nonce }`. It rejects with `cancelled` (sheet closed), `failed` (Square made no token), or `busy` / `invalid` / `unavailable` before any sheet. Cents become an exact decimal, never a float. One sheet at a time; each call is answered exactly once.
   - The minimum iOS rises from 16.0 to **17.1**, which Square's SDK requires.
   - Square's framework carries a nested framework. A last build phase runs Square's `setup` script to move it out and re-sign it; the unsigned CI build signs it ad hoc. CI's build job now fails if any nested framework is left in the app.
+  - Square's framework also marks itself `CFBundlePackageType` `APPL`. The first TestFlight upload was refused because App Store Connect took its bundle ID (`com.squareup.square-in-app-payments-sdk`) for the app's. The same build phase now sets every embedded framework to `FMWK` before Square's script re-signs them, and CI's build job fails on any framework that isn't `FMWK`.
+  - In the same run, Apple answered that its merchant-ID certificates list takes no filter, so `asc.mjs` now picks the Apple Pay certificate out itself. The merchant ID was created in that run.
 - **Merchant ID and entitlement** (`.github/workflows/ios.yml`, `ios-app/scripts/asc.mjs applepay`):
   - The TestFlight job turns on the Apple Pay capability for `com.roundsdrinks.app` and creates the merchant ID `merchant.com.roundsdrinks.app.sandbox` through the App Store Connect API.
   - It also makes Square's payment processing certificate from `ios-app/applepay/square-sandbox.csr`, once that file exists. The certificate is printed as a build notice, to upload to Square.

@@ -117,8 +117,9 @@ if (command === 'team') {
     merchant = (await response.json()).data;
     console.log(`Merchant ID ${merchantIdentifier} added.`);
   }
-  const certificates = await get(`/v1/merchantIds/${merchant.id}/certificates?filter[certificateType]=APPLE_PAY&limit=20`);
-  let certificate = certificates.data.find((row) => row.attributes?.activated !== false) ?? null;
+  // This endpoint takes no filter, so the Apple Pay (Square payment processing) certificate is picked out here.
+  const certificates = await get(`/v1/merchantIds/${merchant.id}/certificates?limit=50`);
+  let certificate = certificates.data.find((row) => row.attributes?.certificateType === 'APPLE_PAY' && row.attributes?.activated !== false) ?? null;
   if (!certificate && csrPath) {
     let csr = '';
     try { csr = readFileSync(csrPath, 'utf8'); } catch { /* No request from Square yet. */ }
