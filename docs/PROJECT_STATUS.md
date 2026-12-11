@@ -258,6 +258,10 @@ Fresh read-only testers made the attempts: about 250 scripted ones, plus about 1
 
 ## iPhone app: notifications, cues and phone features (2026-12-10, user request)
 
+**Keys, 2026-12-11.**
+- **Render:** `APNS_KEY_ID` and `APNS_PRIVATE_KEY` were set from the user's uploaded key file, by API, values never printed. After the redeploy, the server logged `APP NOTIFICATIONS: on (APNs).` Not yet verified: that this key has APNs enabled at Apple (no device token to test with).
+- **GitHub:** the user added the App Store Connect secrets to the `testflight` environment. The `build` job passed. The first `testflight` run (48807775374, from main) stopped at "Check the App Store Connect setup": Apple returned 401 for the API key, so nothing was uploaded.
+
 The user asked for a brainstorm of native features, then for them to be built (to lower App Review 4.2 risk), starting
 with haptic and sound feedback on a QR scan. Brainstorm, decisions and design:
 [docs/superpowers/specs/2026-12-10-iphone-native-features-design.md](superpowers/specs/2026-12-10-iphone-native-features-design.md).
