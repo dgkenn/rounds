@@ -1,0 +1,103 @@
+{
+  "url": "local",
+  "at": "2026-12-11T16:54:46.372Z",
+  "commit": "5d1ac8471eb4c84398b5035886ec369c292e9411",
+  "results": [
+    {
+      "target": "webkit-iphone",
+      "engine": "webkit",
+      "version": "27.2",
+      "problems": [
+        "logo: beer is not full after 4.5 s (beer/glass height 0.71)",
+        "logo: neon glow missing (0.31 of the sign lit, Chromium 0.9)"
+      ],
+      "notes": [],
+      "screenshots": [
+        "webkit-iphone-logo-400ms.png",
+        "webkit-iphone-logo-1600ms.png",
+        "webkit-iphone-logo-4500ms.png",
+        "webkit-iphone-home.png",
+        "webkit-iphone-bartender.png",
+        "webkit-iphone-manager.png"
+      ],
+      "reports": [],
+      "logo": {
+        "beerFill": 0.71,
+        "animations": [
+          "logo-trace:finished",
+          "logo-drop:finished",
+          "logo-pour:finished",
+          "logo-strike:finished",
+          "logo-write:finished"
+        ],
+        "ringFilter": "drop-shadow(rgb(255, 90, 165) 0px 0px 1.5px) drop-shadow(rgb(255, 61, 146) 0px 0px 5px) drop-shadow(rgb(255, 61, 146) 0px 0px 14px) drop-shadow(rgba(255, 61, 146, 0.75) 0px 0px 30px)",
+        "reducedMotion": false,
+        "pacifico": true,
+        "litShare": 0.31
+      }
+    },
+    {
+      "target": "webkit-desktop",
+      "engine": "webkit",
+      "version": "27.2",
+      "problems": [
+        "logo: beer is not full after 4.5 s (beer/glass height 0.71)",
+        "logo: neon glow missing (0.319 of the sign lit, Chromium 0.9)"
+      ],
+      "notes": [],
+      "screenshots": [
+        "webkit-desktop-logo-400ms.png",
+        "webkit-desktop-logo-1600ms.png",
+        "webkit-desktop-logo-4500ms.png",
+        "webkit-desktop-home.png",
+        "webkit-desktop-bartender.png",
+        "webkit-desktop-manager.png"
+      ],
+      "reports": [],
+      "logo": {
+        "beerFill": 0.71,
+        "animations": [
+          "logo-trace:finished",
+          "logo-drop:finished",
+          "logo-pour:finished",
+          "logo-strike:finished",
+          "logo-write:finished"
+        ],
+        "ringFilter": "drop-shadow(rgb(255, 90, 165) 0px 0px 1.5px) drop-shadow(rgb(255, 61, 146) 0px 0px 5px) drop-shadow(rgb(255, 61, 146) 0px 0px 14px) drop-shadow(rgba(255, 61, 146, 0.75) 0px 0px 30px)",
+        "reducedMotion": false,
+        "pacifico": true,
+        "litShare": 0.319
+      }
+    },
+    {
+      "target": "chromium-phone",
+      "engine": "chromium",
+      "version": "159.0.8154.6",
+      "problems": [],
+      "notes": [],
+      "screenshots": [
+        "chromium-phone-logo-400ms.png",
+        "chromium-phone-logo-1600ms.png",
+        "chromium-phone-logo-4500ms.png",
+        "chromium-phone-home.png",
+        "chromium-phone-bartender.png",
+        "chromium-phone-manager.png"
+      ],
+      "reports": [],
+      "logo": {
+        "beerFill": 0.85,
+        "animations": [
+          "logo-trace:finished",
+          "logo-drop:finished",
+          "logo-pour:finished",
+          "logo-strike:finished",
+          "logo-write:finished"
+        ],
+        "ringFilter": "drop-shadow(rgb(255, 90, 165) 0px 0px 1.5px) drop-shadow(rgb(255, 61, 146) 0px 0px 5px) drop-shadow(rgb(255, 61, 146) 0px 0px 14px) drop-shadow(rgba(255, 61, 146, 0.75) 0px 0px 30px)",
+        "reducedMotion": false,
+        "pacifico": true,
+        "litShare": 0.9
+      }
+    }
+  ]
+}
