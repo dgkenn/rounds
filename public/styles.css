@@ -14,12 +14,25 @@
   --safe-right: env(safe-area-inset-right, 0px);
   /* Colour roles */
   --wood: #0E1630;
-  --bartop: #141E3D;
-  --bartop-raised: #1A2649;
-  --grain: #22305A;
-  --grain-strong: #34457A;
-  /* Edges of controls people tap: 3:1 against the page and both panel tones (WCAG 1.4.11). */
-  --edge: #5D6FA6;
+  --bartop: #151F43;
+  --bartop-raised: #1C2852;
+  /* Hairlines and the soft light edge of a filled surface. They are see-through white, so they sit on any tone. */
+  --grain: #FFFFFF14;
+  --grain-strong: #FFFFFF26;
+  --edge: #FFFFFF1F;
+  /* Edges of fields people type or tick: 3:1 against the page and both panel tones (WCAG 1.4.11). Buttons and chips
+     are named by their label and their fill, so they no longer carry an outline (look pass, 2026-12-12). */
+  --field-edge: #5D6FA6;
+  /* Fills of quiet controls, lightest last. */
+  --fill: #FFFFFF12;
+  --fill-hover: #FFFFFF1E;
+  --fill-on: #FFFFFF2E;
+  /* Money and tips. Cyan (--amber, the old name) is only for the tap that moves the guest forward; pink is the brand. */
+  --gold: #F6C667;
+  --gold-wash: #3A2D10;
+  --pink: #FF6FAE;
+  --pink-ink: #3D0620;
+  --lift: inset 0 1px 0 #FFFFFF14, 0 1px 2px #00000070, 0 16px 32px -22px #000;
   --text: #EEF2FF;
   --muted: #A3AECB;
   --faint: #8C97B8;
@@ -36,9 +49,10 @@
   /* Type */
   --display: 'Big Shoulders Display', 'Arial Narrow', 'Roboto Condensed', sans-serif;
   --body: 'Instrument Sans', system-ui, sans-serif;
-  /* Shape: three radii only */
-  --r-control: 6px;
-  --r-sheet: 10px;
+  /* Shape: three radii only (controls, sheets, pills) */
+  --r-control: 12px;
+  --r-sheet: 18px;
+  --r-pill: 999px;
   font-family: var(--body);
   font-size: 16px;
   font-synthesis: none;
@@ -118,7 +132,7 @@ p { text-wrap: pretty; }
 .menu-heading .search-field { flex: 0 1 300px; }
 
 /* Forms */
-input:not([type=checkbox]), select, textarea { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--bartop); color: var(--text); font-size: 1rem; }
+input:not([type=checkbox]), select, textarea { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--field-edge); border-radius: var(--r-control); background: #0A1128; color: var(--text); font-size: 1rem; }
 textarea { resize: vertical; }
 input::placeholder { color: var(--faint); opacity: 1; }
 input:disabled, select:disabled { opacity: .55; }
@@ -128,7 +142,7 @@ legend { margin-bottom: 8px; }
 
 /* Menu */
 .category-strip { display: flex; gap: 8px; margin-bottom: 16px; overflow-x: auto; padding: 2px 2px 8px; scrollbar-width: thin; scrollbar-color: var(--grain-strong) transparent; }
-.category { border: 1px solid var(--edge); border-radius: var(--r-control); padding: 8px 14px; min-height: 44px; color: var(--muted); background: transparent; white-space: nowrap; font-size: .9rem; font-weight: 600; }
+.category { border: 1px solid var(--edge); border-radius: var(--r-pill); padding: 8px 14px; min-height: 44px; color: var(--muted); background: var(--fill); white-space: nowrap; font-size: .9rem; font-weight: 600; }
 .category.selected { border-color: var(--amber); background: var(--amber-wash); color: var(--text); }
 .category:hover:not(:disabled), .btn:hover:not(:disabled) { border-color: var(--muted); }
 .menu-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -143,7 +157,7 @@ legend { margin-bottom: 8px; }
 .price { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
 
 /* Buttons: one primary (amber) per screen; the rest are outlined */
-.btn, .icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 14px; min-height: 44px; background: transparent; border: 1px solid var(--edge); border-radius: var(--r-control); color: var(--text); font-size: .92rem; font-weight: 600; line-height: 1.2; text-align: center; transition: transform 120ms ease-out, background-color 120ms ease-out; }
+.btn, .icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 14px; min-height: 44px; background: var(--fill); border: 1px solid var(--edge); border-radius: var(--r-control); color: var(--text); font-size: .92rem; font-weight: 600; line-height: 1.2; text-align: center; transition: transform 120ms ease-out, background-color 120ms ease-out; }
 .btn:active:not(:disabled) { transform: scale(.98); }
 .btn-small { min-height: 38px; padding: 6px 12px; font-size: .85rem; }
 .btn-primary { background: var(--amber); color: var(--amber-ink); border-color: var(--amber); }
@@ -172,7 +186,7 @@ legend { margin-bottom: 8px; }
 .bag-row strong, .receipt-line strong { font-size: .92rem; font-weight: 600; }
 .bag-row p, .receipt-line p { color: var(--muted); font-size: .82rem; }
 .stepper { flex: none; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
-.stepper button { width: 44px; height: 44px; padding: 0; color: var(--text); background: transparent; border: 1px solid var(--edge); border-radius: var(--r-control); }
+.stepper button { width: 44px; height: 44px; padding: 0; color: var(--text); background: var(--fill); border: 1px solid var(--edge); border-radius: var(--r-control); }
 .tip-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .tip-grid .category { padding-inline: 4px; }
 /* 25%+ tips and the Big tip note wear marquee lights like the big tipper's pickup code (user, 2026-12-11): a ring of bulbs
@@ -239,7 +253,7 @@ legend { margin-bottom: 8px; }
 .receipt-line span { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .history { grid-column: 1 / -1; }
 .history-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
-.history-button { display: grid; justify-items: start; gap: 2px; border: 1px solid var(--edge); border-radius: var(--r-control); background: transparent; color: var(--text); padding: 10px 12px; min-height: 48px; text-align: left; }
+.history-button { display: grid; justify-items: start; gap: 2px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--fill); color: var(--text); padding: 10px 12px; min-height: 48px; text-align: left; }
 .history-button span { color: var(--muted); font-size: .82rem; }
 .history-button.selected { border-color: var(--amber); }
 
@@ -283,7 +297,7 @@ legend { margin-bottom: 8px; }
 .list-row { align-items: flex-start; }
 .list-row .chip { flex: none; max-width: 46%; }
 .list-row > div { min-width: 0; overflow-wrap: anywhere; }
-.switch { display: inline-flex; align-items: center; justify-content: flex-start; flex: none; width: 46px; height: 28px; padding: 3px; border-radius: 30px; border: 1px solid var(--edge); background: var(--bartop); }
+.switch { display: inline-flex; align-items: center; justify-content: flex-start; flex: none; width: 46px; height: 28px; padding: 3px; border-radius: 30px; border: 1px solid var(--field-edge); background: var(--bartop); }
 .switch span { width: 20px; height: 20px; border-radius: 50%; background: var(--faint); }
 .switch[aria-checked=true] { justify-content: flex-end; background: var(--amber); border-color: var(--amber); }
 .switch[aria-checked=true] span { background: var(--amber-ink); }
@@ -309,7 +323,7 @@ dialog::backdrop { background: #070B18d0; }
 #dialog-content .stack > * { min-width: 0; }
 .dialog-order { display: flex; align-items: center; gap: 12px; }
 .dialog-items { margin: 0; padding-inline-start: 22px; color: var(--muted); }
-.check-field { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 10px; border: 1px solid var(--edge); border-radius: var(--r-control); }
+.check-field { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 10px; border: 1px solid var(--field-edge); border-radius: var(--r-control); }
 .check-field input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--amber); flex: none; }
 .check-field[hidden] { display: none; }
 #pickup-camera { width: 100%; border-radius: var(--r-control); background: #070B18; }
@@ -882,7 +896,7 @@ button.claim-row.is-big-tip { box-shadow: inset 4px 0 0 #F2B33D; padding-left: 1
 .ticket-lines { display: grid; gap: 8px; }
 .prep-line { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 10px 14px; border: 1px solid var(--edge); border-radius: var(--r-sheet); background: var(--wood); color: var(--text); text-align: left; font: inherit; }
 .prep-line:active:not(:disabled) { transform: scale(.99); }
-.prep-tick { display: grid; place-items: center; width: 36px; height: 36px; border: 2px solid var(--edge); border-radius: 50%; }
+.prep-tick { display: grid; place-items: center; width: 36px; height: 36px; border: 2px solid var(--field-edge); border-radius: 50%; }
 .prep-tick .icon { width: 22px; height: 22px; }
 .prep-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .prep-name strong { font-size: 1.1rem; }
@@ -1148,3 +1162,216 @@ dialog.scanner-screen::backdrop { background: #000; }
   .lane-bar .lane { padding: 0 2px; }
   .lane-bar .lane-count { position: absolute; top: 3px; right: 3px; min-width: 20px; min-height: 20px; padding: 0 5px; font-size: .75rem; }
 }
+
+/* ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   Look pass, 2026-12-12 (user: "Do all"). Ten choices, in docs/AESTHETICS_STRATEGY.md under "Look pass":
+   1 depth in place of outlines · 2 a background with atmosphere · 3 strict colour roles · 4 bolder type ·
+   5 one button family · 6 the pickup ticket as an object · 7 neon glasses on the menu · 8 a lighter header ·
+   9 motion with a purpose · 10 the bar's own face. Only transform and opacity move; reduced motion stops all of it
+   (the rule near the top of this file).
+   ─────────────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+/* 2. Background: a slow fall from navy to near-black, darker at the edges, with film grain. It is one fixed layer under
+   the page, so nothing repaints while scrolling. The pink and cyan wash is the sign lighting the top of the room. */
+:root { --grain-tile: url("data:image/png;base64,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"); }
+body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--grain-tile) 0 0 / 48px 48px, radial-gradient(130% 90% at 50% 10%, transparent 55%, #05081699 100%), linear-gradient(180deg, #121C40 0%, #0E1630 34%, #0A1026 100%); }
+body { background: radial-gradient(440px 300px at 0 0, #FF4F9A24, transparent 72%) no-repeat, radial-gradient(420px 280px at 100% 0, #5CE1E61A, transparent 72%) no-repeat; }
+
+/* 1. Depth: filled surfaces with a soft light edge and a shadow. Outlines stay on fields people type or tick. */
+.checkout-step, button.claim-row, .drink-tile, .history-row, .account-card, .pour-tile, .basket, .sign-in, .settings-group, .custom-section, .grant-form, .tonight-tile, .guest-round, .start-choice {
+  border-color: var(--edge); background: linear-gradient(180deg, #1B2754 0%, #151F43 100%); box-shadow: var(--lift); }
+.settings-group, .custom-section, .grant-form, .tonight-tile, .guest-round { border-color: transparent; }
+.chip { padding: 3px 10px; border-color: transparent; border-radius: var(--r-pill); background: var(--fill); }
+.chip-success, .chip-warning { border-color: transparent; }
+.tip-other, .chip-choice span, .row-go, .make-by, .panel-details > summary, .undo-person, .outbox-item, .invite-link, .lane-total { background: var(--fill); }
+.pay-tile { background: var(--fill); }
+.prep-line { background: #0A1128; }
+dialog { border-color: var(--edge); background: linear-gradient(180deg, #1C2855 0%, #141D40 100%); box-shadow: 0 30px 80px -20px #000, inset 0 1px 0 #FFFFFF1F; }
+dialog::backdrop { background: #050816C7; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.notice { border-left: 0; border-radius: var(--r-control); background: var(--fill); box-shadow: inset 3px 0 0 var(--muted); }
+.notice.warning { box-shadow: inset 3px 0 0 var(--warning); }
+.menu-grid > .empty, .loading, .bar-main > .empty { border-color: transparent; background: var(--fill); }
+
+/* 3. Colour roles. Cyan: the one tap that moves you forward. Gold: money and tips. Pink: the brand and what is
+   waiting for you. A selected tab, chip or tile is white, not cyan. */
+.role-button.current, .subnav-button.selected { border-bottom-color: var(--text); }
+.tab-count, .lane-count { background: var(--pink); color: var(--pink-ink); border-radius: var(--r-pill); font-weight: 700; }
+.category.selected { border-color: transparent; background: var(--text); color: var(--wood); }
+.tip-grid .category.selected, .tip-other.selected { border-color: transparent; background: var(--gold); color: #2A1D03; }
+.tip-other.selected input::placeholder { color: #5C4712; }
+.pay-tile:has(input:checked) { border-color: var(--text); background: var(--fill-on); box-shadow: inset 0 0 0 1px var(--text); }
+.step-number { background: var(--fill-on); color: var(--text); }
+.lane.selected { color: var(--text); background: var(--fill-on); border-color: transparent; }
+.is-wide .lane.selected { border-color: transparent; }
+.switch[aria-checked=true] { background: var(--text); border-color: var(--text); }
+.switch[aria-checked=true] span { background: var(--wood); }
+.account-avatar { background: linear-gradient(135deg, var(--pink), #FFB547); color: #2A0A1A; }
+.account-button:hover, .account-button:focus-visible, .account-button.current { border-color: var(--text); background: var(--fill-on); }
+.price-lines .total dd, .order-total dd, .tonight-money { color: var(--gold); }
+
+/* 4. Type: fewer sizes with bigger jumps. Names carry the row, descriptions step back, prices wear the headline face. */
+h1, h2 { letter-spacing: .005em; }
+.menu-group-title { font-size: clamp(2.1rem, 8.4vw, 2.7rem); padding-bottom: 6px; }
+.menu-card h3, .menu-name { font-size: 1.07rem; letter-spacing: -.005em; }
+.menu-card-copy p { color: var(--faint); font-size: .82rem; }
+.price { font-family: var(--display); font-weight: 800; font-size: 1.45rem; line-height: 1; letter-spacing: .01em; }
+.checkout-step h2, .checkout-step legend { font-family: var(--display); font-weight: 800; font-size: 1.5rem; line-height: 1; letter-spacing: .01em; }
+
+/* 5. One button family: primary (cyan, lit from above, a glow under it), secondary (a quiet fill), quiet (text only),
+   danger. Pills for chips; one radius for everything else. */
+.btn, .icon-button { box-shadow: inset 0 1px 0 #FFFFFF12; transition: transform .12s ease, background-color .12s ease; }
+.btn:active:not(:disabled), .icon-button:active:not(:disabled), .stepper button:active:not(:disabled), .category:active:not(:disabled) { transform: scale(.96); }
+.category:hover:not(:disabled), .btn:hover:not(:disabled) { border-color: var(--edge); }
+@media (hover: hover) { .btn:not(.btn-primary):not(.btn-quiet):hover:not(:disabled), .category:not(.selected):hover:not(:disabled) { background: var(--fill-hover); } }
+.btn-primary { border-color: transparent; background: linear-gradient(180deg, #8AEFF2 0%, #55DBE1 100%); font-weight: 700;
+  box-shadow: inset 0 1px 0 #FFFFFFB3, inset 0 -1px 0 #00000026, 0 12px 26px -12px #5CE1E6CC, 0 1px 2px #00000080; }
+.btn-primary:hover:not(:disabled) { border-color: transparent; background: linear-gradient(180deg, #A2F4F6 0%, #6BE3E8 100%); }
+.btn-quiet { background: transparent; box-shadow: none; }
+.btn-danger { border-color: transparent; background: #FF8A731F; }
+.add-button { border-color: var(--edge); border-radius: var(--r-pill); padding-inline: 16px; }
+.pickup-hero .btn { background: transparent; box-shadow: none; }
+.pickup-hero .btn-primary { background: var(--order-ink); box-shadow: none; }
+.lane-scan { border-color: transparent; background: linear-gradient(180deg, #8AEFF2 0%, #55DBE1 100%); box-shadow: inset 0 1px 0 #FFFFFFB3, 0 10px 22px -12px #5CE1E6CC; }
+
+/* 6. The pickup ticket is an object: a paper ticket with notched sides and a tear line between the code and the
+   status. The ticket's colour still fills the section (tests read it there); the two halves are painted over it and the
+   notches are cut out of them, so the page shows through. A big tipper's and a Black ticket keep their own frames. */
+.ticket-main, .ticket-stub { display: grid; gap: 16px; min-width: 0; }
+.pickup-hero.is-ticket { gap: 0; padding: 0 12px; background-clip: content-box; box-shadow: 0 26px 50px -30px #000, 0 2px 6px -2px #00000080; }
+.is-ticket > .ticket-main, .is-ticket > .ticket-stub { --notch: radial-gradient(circle 12px at var(--nx) var(--ny), #0000 11.4px, #000 12px);
+  margin: 0 -12px; padding: 22px 24px; background: var(--grain-tile) 0 0 / 48px 48px, linear-gradient(180deg, #FFFFFF24, #FFFFFF00 36%), var(--order); }
+.is-ticket > .ticket-main { padding-bottom: 26px; border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  -webkit-mask: radial-gradient(circle 12px at 0 100%, #0000 11.4px, #000 12px) 0 0 / 51% 100% no-repeat, radial-gradient(circle 12px at 100% 100%, #0000 11.4px, #000 12px) 100% 0 / 51% 100% no-repeat;
+  mask: radial-gradient(circle 12px at 0 100%, #0000 11.4px, #000 12px) 0 0 / 51% 100% no-repeat, radial-gradient(circle 12px at 100% 100%, #0000 11.4px, #000 12px) 100% 0 / 51% 100% no-repeat; }
+.is-ticket > .ticket-stub { position: relative; padding-top: 26px; border-radius: 0 0 var(--r-sheet) var(--r-sheet); background: var(--grain-tile) 0 0 / 48px 48px, var(--order);
+  -webkit-mask: radial-gradient(circle 12px at 0 0, #0000 11.4px, #000 12px) 0 0 / 51% 100% no-repeat, radial-gradient(circle 12px at 100% 0, #0000 11.4px, #000 12px) 100% 0 / 51% 100% no-repeat;
+  mask: radial-gradient(circle 12px at 0 0, #0000 11.4px, #000 12px) 0 0 / 51% 100% no-repeat, radial-gradient(circle 12px at 100% 0, #0000 11.4px, #000 12px) 100% 0 / 51% 100% no-repeat; }
+.is-ticket > .ticket-stub::before { content: ''; position: absolute; top: -1px; left: 22px; right: 22px; border-top: 2px dashed color-mix(in srgb, var(--order-ink) 42%, transparent); }
+.is-ticket .qr-box { border-radius: 14px; box-shadow: inset 0 0 0 1px #0000001F, 0 1px 0 #FFFFFF66, 0 14px 26px -18px #000000CC; }
+.is-ticket .pickup-label { font-family: var(--display); font-weight: 800; font-size: 1.25rem; line-height: 1; letter-spacing: .04em; text-transform: none; opacity: .8; }
+.pickup-hero.has-qr .pickup-name { font-size: clamp(3.7rem, 17vw, 5.8rem); }
+.pickup-hero.has-qr .pickup-guest { font-size: clamp(1.9rem, 7.5vw, 2.8rem); margin-top: 4px; }
+/* Ready: the ticket lights up the way the sign does: a glow in its own colour that flickers on once. */
+.pickup-hero.is-ticket.is-ready::after { content: ''; position: absolute; inset: 0; border-radius: var(--r-sheet); pointer-events: none; box-shadow: 0 0 0 2px var(--order), 0 0 54px 6px var(--order); opacity: .9; }
+.pickup-hero.is-ticket.is-ready[data-fx]::after { animation: tube-on 1.4s linear both; animation-delay: var(--fx-t, 0ms); }
+.pickup-hero.is-ready[data-fx] .pickup-status strong { animation: tube-on 1.4s linear both; animation-delay: var(--fx-t, 0ms); }
+/* Progress: a track with a fill. The current step's fill draws itself in once. */
+.order-steps li { position: relative; padding-top: 12px; border-top: 0; }
+.order-steps li::before, .order-steps li::after { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 4px; border-radius: 2px; background: currentColor; }
+.order-steps li::before { opacity: .22; }
+.order-steps li::after { opacity: 0; transform-origin: 0 50%; }
+.order-steps li.done::after, .order-steps li.now::after { opacity: 1; }
+.order-steps li.now[data-fx]::after { animation: step-fill .8s cubic-bezier(.3, .7, .2, 1) both; animation-delay: var(--fx-t, 0ms); }
+@keyframes step-fill { from { transform: scaleX(0); } }
+
+/* 7. Neon glasses on the menu: pink tubes, amber for beer, like the sign's ring and mug. In your round they burn brighter. */
+.menu-card { grid-template-columns: 34px minmax(0, 1fr) auto auto; }
+.glass { display: block; width: 34px; height: 34px; color: var(--pink); }
+.glass svg { display: block; width: 100%; height: 100%; overflow: visible; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.glass .g-halo { stroke-width: 7; opacity: .1; }
+.glass .g-glow { stroke-width: 3.6; opacity: .28; }
+.glass .g-tube { stroke-width: 1.5; stroke: color-mix(in srgb, currentColor 60%, #fff); }
+.glass-beer { color: #FFB547; }
+.menu-card.is-out .glass { color: var(--faint); opacity: .5; }
+.menu-card.is-out .glass .g-halo, .menu-card.is-out .glass .g-glow { opacity: 0; }
+.menu-card.in-round { padding-left: 0; box-shadow: none; }
+.menu-card.in-round .glass .g-halo { opacity: .24; }
+.menu-card.in-round .glass .g-glow { opacity: .6; }
+.menu-card.in-round .menu-name, .menu-card.in-round h3 { color: #fff; }
+.menu-count { color: var(--text); font-family: var(--display); font-weight: 800; font-size: 1.35rem; line-height: 1; }
+.menu-count[data-fx] { animation: count-pop .42s cubic-bezier(.3, 1.6, .5, 1) both; animation-delay: var(--fx-t, 0ms); }
+@keyframes count-pop { from { transform: scale(1.7); opacity: .2; } }
+.menu-stepper .add-more { border-color: transparent; background: #5CE1E629; color: var(--amber); }
+.fly-dot { position: fixed; z-index: 9; width: 16px; height: 16px; border-radius: 50%; pointer-events: none; background: radial-gradient(circle, #fff 0 30%, var(--pink) 60%); box-shadow: 0 0 14px 3px #FF6FAEAA; }
+
+/* 8. A lighter header: frosted glass over the page, a sign that steps back once you scroll, and no role tabs when
+   there is only one role (every guest). */
+/* The glass is a layer behind the header's content, so the header itself has no fill of its own. */
+.topbar { background: none; border-bottom-color: #FFFFFF12; }
+.topbar::before { content: ''; position: absolute; inset: 0; z-index: -1; background: #0E1630B3; -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .topbar::before { background: var(--wood); } }
+.workspace-nav:empty, .workspace-nav:has(> .role-button:only-child) { display: none; }
+.brand { transform-origin: 0 50%; transition: transform .22s ease; }
+body.scrolled .brand { transform: scale(.82); }
+.mode-pill { border-color: transparent; border-radius: var(--r-pill); background: #F5C4511F; }
+.mode-pill.is-live { border-color: transparent; background: #FF8A7326; }
+@media (max-width: 490px) {
+  .header-content:has(> .workspace-nav:empty), .header-content:has(.workspace-nav > .role-button:only-child) { padding-bottom: 6px; }
+  body.scrolled .header-content { padding-top: 2px; }
+  body.scrolled .header-content > .brand { margin-block: -4px; }
+  body.scrolled .topbar { margin-bottom: 14px; }
+}
+.lane-bar { background: #0E1630CC; -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); }
+.is-wide .lane-bar { -webkit-backdrop-filter: none; backdrop-filter: none; }
+@media (max-width: 700px) { .pay-bar { background: #0E1630CC; -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); border-top-color: #FFFFFF12; } }
+
+/* 9. Motion with a purpose: sheets rise with a slight spring; presses give. (The drink's flight, the count's tick, the
+   steps and the Ready flicker are above.) */
+dialog[open]:not(.scanner-screen) { animation: sheet-in .3s cubic-bezier(.3, 1.35, .5, 1) both; }
+dialog[open]:not(.scanner-screen)::backdrop { animation: fade-in .2s ease-out both; }
+/* It only slides: a scale would shrink what is inside while it plays, and tap sizes are measured then too. */
+@keyframes sheet-in { from { transform: translateY(30px); opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+.mobile-bag .btn { transition: transform .12s ease; }
+
+/* 10. The bar's own face: a back-bar shelf behind its name, lit in that bar's own hue, with its initial on a coaster.
+   It sits behind the header of the menu and fades out, so it costs no height. A photo can replace the drawing later. */
+.venue-bar { position: relative; isolation: isolate; align-items: center; justify-content: flex-start; gap: 4px 12px; }
+.venue-bar::before { content: ''; position: absolute; z-index: -1; left: -14px; right: -14px; bottom: -3px; height: 96px; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22312%22 height=%22104%22 viewBox=%220 0 312 104%22%3E%3Cg fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.6%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 100V62q0 -7.0 6.5 -10V30h7v20q6.5 3.0 6.5 10V100z%22/%3E%3Cpath d=%22M34 100V60q0 -8.4 5.0 -12V16h6v30q5.0 3.6 5.0 12V100z%22/%3E%3Cpath d=%22M58 100V67q0 -6.3 7.5 -9V42h9v14q7.5 2.7 7.5 9V100z%22/%3E%3Cpath d=%22M90 100V62q0 -9.8 6.0 -14V22h6v24q6.0 4.2 6.0 14V100z%22/%3E%3Cpath d=%22M116 100V64q0 -7.0 7.0 -10V36h8v16q7.0 3.0 7.0 10V100z%22/%3E%3Cpath d=%22M146 100V58q0 -8.4 4.5 -12V10h6v34q4.5 3.6 4.5 12V100z%22/%3E%3Cpath d=%22M169 100V69q0 -6.3 8.0 -9V46h10v12q8.0 2.7 8.0 9V100z%22/%3E%3Cpath d=%22M203 100V62q0 -8.4 5.5 -12V26h7v22q5.5 3.6 5.5 12V100z%22/%3E%3Cpath d=%22M229 100V64q0 -7.0 6.5 -10V34h7v18q6.5 3.0 6.5 10V100z%22/%3E%3Cpath d=%22M257 100V60q0 -8.4 5.0 -12V18h6v28q5.0 3.6 5.0 12V100z%22/%3E%3Cpath d=%22M281 100V67q0 -7.0 7.0 -10V40h8v15q7.0 3.0 7.0 10V100z%22/%3E%3C/g%3E%3Cpath d=%22M0 101.500h312%22 stroke=%22%23fff%22 stroke-width=%222%22/%3E%3C/svg%3E") 50% 100% / 276px 92px repeat-x, radial-gradient(60% 130% at 25% 100%, hsl(var(--bar-hue, 332) 95% 62% / .5), transparent 70%);
+  opacity: .2; -webkit-mask: linear-gradient(0deg, #000 0, #000 30%, #0000 100%); mask: linear-gradient(0deg, #000 0, #000 30%, #0000 100%); }
+.venue-coaster { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 50%; font-family: 'Pacifico', var(--display); font-size: 1.35rem; line-height: 1; padding-bottom: 3px;
+  color: hsl(var(--bar-hue, 332) 100% 86%); background: radial-gradient(circle at 35% 30%, hsl(var(--bar-hue, 332) 70% 34%), hsl(var(--bar-hue, 332) 60% 16%));
+  box-shadow: inset 0 0 0 2px hsl(var(--bar-hue, 332) 95% 68%), 0 0 16px -2px hsl(var(--bar-hue, 332) 95% 60% / .7); }
+.venue-bar h1 { flex: 1 1 auto; font-size: clamp(2.1rem, 7.4vw, 3rem); }
+.venue-place { flex: none; }
+@media (min-width: 701px) { .venue-bar::before { left: -28px; right: -28px; } }
+.venue-bar { padding-bottom: 6px; }
+.make-by { border-color: transparent; padding: 4px; gap: 4px; border-radius: var(--r-sheet); }
+.make-by-button { border-radius: var(--r-control); }
+.make-by-button.selected { background: var(--text); color: var(--wood); box-shadow: none; }
+@media (max-width: 700px) { .lane-bar .lane-count { top: -6px; right: -3px; } }
+@media (min-width: 760px) {
+  .is-ticket.has-qr > .ticket-main { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); column-gap: 28px; align-items: center; }
+  .is-ticket.has-qr > .ticket-main > .pickup-label { grid-column: 1 / -1; }
+}
+
+/* The guest's QR ticket, composed like a pass (user, 2026-12-12: "make the customer QR code screen more aesthetic").
+   Top: whose bar and how many drinks, the instruction, the code on a white card, then the number and the name, all
+   centred. Below the tear line: progress, the status as a headline, and the small print last. */
+.pickup-hero.is-ticket { box-shadow: 0 34px 70px -36px var(--order), 0 2px 6px -2px #00000080; }
+.is-ticket > .ticket-main { justify-items: center; gap: 12px; padding-top: 18px; text-align: center;
+  background: var(--grain-tile) 0 0 / 48px 48px, linear-gradient(165deg, color-mix(in srgb, var(--order) 72%, #fff) 0%, var(--order) 48%, color-mix(in srgb, var(--order) 90%, #000) 100%); }
+.is-ticket > .ticket-stub { gap: 12px; background: var(--grain-tile) 0 0 / 48px 48px, color-mix(in srgb, var(--order) 90%, #000); }
+.ticket-head { justify-self: stretch; display: flex; justify-content: space-between; gap: 12px; font-size: .85rem; font-weight: 600; opacity: .8; text-align: left; }
+.is-ticket .pickup-label { margin-top: 4px; font-size: 1.5rem; letter-spacing: .02em; opacity: 1; }
+.is-ticket .qr-box { justify-self: center; width: min(100%, 276px); padding: 14px; border-radius: 22px; }
+.qr-hint { margin-top: -4px; font-size: .8rem; font-weight: 600; opacity: .72; }
+.is-ticket .ticket-id { margin-top: 2px; }
+.is-ticket.has-qr .pickup-name { line-height: .82; }
+.is-ticket .pickup-status { display: grid; justify-items: start; gap: 8px; order: 2; }
+.is-ticket .order-steps { order: 1; margin: 0; }
+.is-ticket .pickup-status strong { font-family: var(--display); font-weight: 800; font-size: 1.75rem; line-height: 1; }
+.is-ticket .chip { padding: 4px 12px; border-color: transparent; background: var(--order-ink); color: var(--order); font-size: .8rem; }
+.is-ticket .pickup-lead { order: 3; font-size: .9rem; opacity: .88; }
+.is-ticket .pickup-fallback { order: 4; max-width: none; font-size: .82rem; font-weight: 400; opacity: .8; }
+.is-ticket .button-row { order: 5; }
+.is-ticket .btn-danger { border-color: transparent; background: color-mix(in srgb, var(--order-ink) 14%, transparent); color: var(--order-ink); }
+@media (min-width: 760px) {
+  .is-ticket.has-qr > .ticket-main { grid-template-columns: minmax(0, 276px) minmax(0, 1fr); grid-template-areas: 'head head' 'label label' 'qr id' 'hint id'; column-gap: 32px; justify-items: start; text-align: left; }
+  .is-ticket.has-qr > .ticket-main > .ticket-head { grid-area: head; }
+  .is-ticket.has-qr > .ticket-main > .pickup-label { grid-area: label; }
+  .is-ticket.has-qr > .ticket-main > .qr-box { grid-area: qr; }
+  .is-ticket.has-qr > .ticket-main > .qr-hint { grid-area: hint; justify-self: center; }
+  .is-ticket.has-qr > .ticket-main > .ticket-id { grid-area: id; align-self: center; }
+}
+/* The hand-off screen: "Ready" flickers on once, like a tube. */
+.pickup-hero.is-handoff[data-fx] .handoff-status { animation: tube-on 1.4s linear both; animation-delay: var(--fx-t, 0ms); }
+/* The enlarged code keeps its pickup colour under it, so the bartender sees the same ticket. */
+.qr-full-id { justify-self: stretch; margin-top: 8px; padding: 12px 16px 14px; border-radius: 16px; background: var(--order); color: var(--order-ink); }
+.qr-full-id .qr-full-code { margin: 0; }
+dialog.qr-dialog { background: #fff; box-shadow: 0 30px 80px -20px #000; }
+/* On the white sheet of the enlarged code, the close button and small print take dark ink. */
+dialog.qr-dialog .icon-button { border-color: transparent; background: #0E163014; color: #0E1630; box-shadow: none; }
+dialog.qr-dialog .fine-print { color: #46517A; }

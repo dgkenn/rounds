@@ -225,6 +225,65 @@ const human = value => String(value ?? '').replaceAll('_', ' ').replace(/^./, c 
 const say = value => String(value ?? '').toLowerCase().replace(/(^|\s)\S/gu, letter => letter.toUpperCase());
 // How an order or tab is named out loud and on screen: its color and number ("Green 12"), beside the guest's last name.
 const tag = order => `${say(order.color)} ${order.number}`;
+
+// Look pass (2026-12-12). A neon line drawing of the glass each drink comes in, drawn like the sign's tubes: three
+// strokes of the same path (a wide dim halo, a glow, the tube), so nothing is filtered and scrolling stays cheap.
+const glassPaths = {
+  highball: '<path d="M10 5h12l-1.4 22.5h-9.2z"/><path d="M10.5 12.5h11"/><path d="M18.5 5 21 1.5"/>',
+  rocks: '<path d="M7 11h18l-1.5 16.5h-15z"/><path d="M12.5 17h5.5v5.5h-5.5z"/>',
+  pint: '<path d="M9.5 4.5h13l-2 23h-9z"/><path d="M10 10c2 1.6 4-1.4 6 0s4-1.6 6 0"/>',
+  can: '<path d="M11.5 6.5h9a1.5 1.5 0 0 1 1.5 1.5v17.5a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2V8a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M12 6.5 13 4h6l1 2.5"/><path d="M10 13.5h12M10 21h12"/>',
+  bottle: '<path d="M13.8 2.5h4.4v6.2c0 2.2 3.3 3 3.3 7.3v10.5a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V16c0-4.3 3.3-5.1 3.3-7.3z"/><path d="M10.5 19h11"/>',
+  shot: '<path d="M10.5 11h11l-1.6 15.5h-7.8z"/><path d="M11.2 17h9.6"/>',
+  martini: '<path d="M5.5 6h21L16 17.5z"/><path d="M16 17.5V27M11 27.5h10"/><path d="M21 3.5 15.5 12"/>',
+  coupe: '<path d="M6.5 7h19c0 5.8-4 9-9.5 9S6.5 12.800 6.5 7z"/><path d="M16 16v11M11 27.500h10"/>',
+  wine: '<path d="M10.500 4h11c1.200 7-1.600 12-5.500 12s-6.700-5-5.500-12z"/><path d="M16 16v11M11 27.500h10"/><path d="M10.600 9.500h10.800"/>',
+  mug: '<path d="M7.500 8.500h13.500v15.500a3 3 0 0 1-3 3h-7.500a3 3 0 0 1-3-3z"/><path d="M21 12h2.300a3.200 3.200 0 0 1 0 6.400H21"/>',
+};
+// The bar's own face until it has a photo: a back-bar scene behind its name in a hue that is always the same for that bar.
+const barHues = [332, 38, 268, 158, 204];
+const barHue = id => barHues[[...String(id)].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)) >>> 0, 7) % barHues.length];
+function glassFor(item) {
+  const name = clean(item.name ?? ''), category = clean(item.category ?? '');
+  if (/\bcans?\b|seltzer/.test(`${name} ${category}`)) return 'can';
+  if (/bottle/.test(`${name} ${category}`)) return 'bottle';
+  if (/shot|bomb/.test(`${name} ${category}`)) return 'shot';
+  if (/wine|prosecco|champagne|rose|pinot|cabernet|chardonnay|sauvignon|bubbles/.test(`${name} ${category}`)) return 'wine';
+  if (/draft|beer|lager|\bipa\b|stout|pilsner|\bpint/.test(`${name} ${category}`)) return 'pint';
+  if (/martini|marini|cosmo|manhattan/.test(name)) return 'martini';
+  if (/margarita|daiquiri|sidecar|gimlet/.test(name)) return 'coupe';
+  if (/mule/.test(name)) return 'mug';
+  if (/old fashioned|negroni|neat|rocks|sour|sazerac/.test(name)) return 'rocks';
+  return 'highball';
+}
+function glass(item) {
+  const kind = glassFor(item), paths = glassPaths[kind];
+  return `<span class="glass glass-${kind}${['can', 'pint', 'bottle'].includes(kind) ? ' glass-beer' : ''}" aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><g class="g-halo">${paths}</g><g class="g-glow">${paths}</g><g class="g-tube">${paths}</g></svg></span>`;
+}
+// One-time motion that survives a redraw. The page is redrawn as a whole, which would restart a CSS animation, so the
+// first sighting of `key` is timed and a later redraw resumes the animation where it should be by now.
+const fxSeen = new Map();
+function fx(key, ms = 900) {
+  const now = performance.now();
+  if (!fxSeen.has(key)) fxSeen.set(key, now);
+  const age = Math.round(now - fxSeen.get(key));
+  return age < ms ? ` data-fx style="--fx-t:-${age}ms"` : '';
+}
+// A drink flies from its row to the Check out bar, which answers with a small bump. Transform and opacity only.
+function flyToRound(button) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !button.animate) return;
+  const from = button.getBoundingClientRect();
+  const target = [...document.querySelectorAll('.mobile-bag .btn, .basket')].find(node => node.getClientRects().length);
+  const to = target?.getBoundingClientRect() ?? { left: innerWidth / 2 - 40, top: innerHeight - 70, width: 80, height: 52 };
+  const dot = document.createElement('span');
+  dot.className = 'fly-dot'; dot.setAttribute('aria-hidden', 'true');
+  dot.style.left = `${from.left + from.width / 2 - 8}px`; dot.style.top = `${from.top + from.height / 2 - 8}px`;
+  document.body.append(dot);
+  const dx = to.left + Math.min(to.width / 2, 120) - (from.left + from.width / 2), dy = to.top + Math.min(to.height / 2, 30) - (from.top + from.height / 2);
+  const flight = dot.animate([{ transform: 'translate(0, 0) scale(1)', opacity: 1 }, { transform: `translate(${dx * .45}px, ${dy * .35 - 46}px) scale(1.25)`, opacity: 1, offset: .45 }, { transform: `translate(${dx}px, ${dy}px) scale(.45)`, opacity: .15 }], { duration: 460, easing: 'cubic-bezier(.4, 0, .3, 1)' });
+  const done = () => { dot.remove(); document.querySelector('.mobile-bag .btn')?.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.04)' }, { transform: 'scale(1)' }], { duration: 240, easing: 'ease-out' }); };
+  flight.finished.then(done, done);
+}
 const clean = value => String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/['’‘`.]/g, '').toLowerCase().trim();
 // Times read in the bar's own time zone, whatever the device is set to.
 const timestamp = value => {
@@ -1413,7 +1472,7 @@ function customerWorkspace() {
   const bar = state.bars.find(entry => entry.id === state.venueId);
   const place = bar?.name ?? barName();
   // One line: the bar's name as the headline, where it is and the way to change it beside it. Drinks start right below.
-  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar"><h1 class="venue-name">${escape(state.demo ? `${place} (demo)` : place)}</h1><p class="venue-place">${bar?.neighborhood ? `${escape(bar.neighborhood)} · ` : ''}${option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p></header>`;
+  const header = ordersSelected ? '<h1 class="sr-only">Your order</h1>' : `<header class="venue-bar" style="--bar-hue:${barHue(state.venueId ?? place)}"><span class="venue-coaster" aria-hidden="true">${escape([...place.replace(/^the\s+/i, '')][0]?.toUpperCase() ?? 'R')}</span><h1 class="venue-name">${escape(state.demo ? `${place} (demo)` : place)}</h1><p class="venue-place">${bar?.neighborhood ? `${escape(bar.neighborhood)} · ` : ''}${option('Change bar', 'change-bar', '', { className: 'link-button venue-change' })}</p></header>`;
   return `${header}
     ${links}${ordersSelected ? customerOrders() : `<div class="customer-layout">${menuPanel()}${basketPanel()}</div>${qrFloat()}`}`;
 }
@@ -1466,11 +1525,12 @@ function menuRows() {
     // keeps its Options button (each choice is its own line in the round) and shows the count beside it.
     const inRound = state.basket.items.filter(line => line.itemId === item.id).reduce((sum, line) => sum + line.quantity, 0);
     const locked = prohibited() || Boolean(state.config?.paused || state.basket.pending);
+    const bump = inRound ? fx(`count:${item.id}:${inRound}`, 420) : '';
     const add = (label, className) => option(label, 'add', item.id, { className, disabled: locked, ariaLabel: `Add ${item.name}` });
     const control = !item.available ? chip('Unavailable')
-      : inRound && !item.modifiers?.length ? `<div class="stepper menu-stepper" role="group" aria-label="${escape(`${item.name} in your round`)}">${option('−', 'menu-less', item.id, { disabled: locked, ariaLabel: `Take one ${item.name} off your round` })}<span class="menu-count">${inRound}</span>${add('+', 'add-more')}</div>`
-      : `${inRound ? `<span class="menu-count" aria-label="${inRound} in your round">${inRound}</span>` : ''}${add(item.modifiers?.length ? 'Options' : 'Add', 'btn btn-small add-button')}`;
-    return `<article class="menu-card${open ? ' is-open' : ''}${inRound ? ' in-round' : ''}"><div class="menu-card-copy" id="${id}"><h3>${name}</h3>${item.description ? `<p class="menu-description">${escape(item.description)}</p>` : ''}${about}</div>
+      : inRound && !item.modifiers?.length ? `<div class="stepper menu-stepper" role="group" aria-label="${escape(`${item.name} in your round`)}">${option('−', 'menu-less', item.id, { disabled: locked, ariaLabel: `Take one ${item.name} off your round` })}<span class="menu-count"${bump}>${inRound}</span>${add('+', 'add-more')}</div>`
+      : `${inRound ? `<span class="menu-count" aria-label="${inRound} in your round"${bump}>${inRound}</span>` : ''}${add(item.modifiers?.length ? 'Options' : 'Add', 'btn btn-small add-button')}`;
+    return `<article class="menu-card${open ? ' is-open' : ''}${inRound ? ' in-round' : ''}${item.available ? '' : ' is-out'}">${glass(item)}<div class="menu-card-copy" id="${id}"><h3>${name}</h3>${item.description ? `<p class="menu-description">${escape(item.description)}</p>` : ''}${about}</div>
       <span class="price">${money(item.price)}</span><div class="menu-control">${control}</div></article>`;
   };
   if (category === 'Popular') return popularRows(row);
@@ -1561,7 +1621,7 @@ const statusWords = {
 function orderSteps(order) {
   const at = { waiting: 0, preparing: 1, ready: 2, served: 2 }[order.fulfillment];
   if (at === undefined || order.issue || !['authorization_confirmed', 'capture_confirmed'].includes(order.payment.state)) return '';
-  return `<ol class="order-steps" aria-label="Order progress">${['Sent', 'Being made', 'Ready'].map((label, index) => `<li class="${index < at ? 'done' : index === at ? 'now' : ''}"${index === at ? ' aria-current="step"' : ''}>${label}</li>`).join('')}</ol>`;
+  return `<ol class="order-steps" aria-label="Order progress">${['Sent', 'Being made', 'Ready'].map((label, index) => `<li class="${index < at ? 'done' : index === at ? 'now' : ''}"${index === at ? ` aria-current="step"${fx(`step:${order.id}:${at}`, 800)}` : ''}>${label}</li>`).join('')}</ol>`;
 }
 function guestPaymentChip(order) {
   if (order.payment.state === 'authorization_confirmed') return chip('Card held, not charged');
@@ -1598,10 +1658,12 @@ function guestCard(order, extra = '') {
 // Big-tip marquee lights, unless Rounds Black already frames the order.
 const marquee = order => order.bigTip === true && order.recognition !== 'black';
 
+// The line across the top of a ticket: whose bar it is for, and how much is on it.
+const ticketHead = drinks => `<p class="ticket-head"><span>${escape(barName())}</span>${drinks ? `<span>${escape(count(drinks, 'drink'))}</span>` : ''}</p>`;
 function handoffHero(order, ready) {
   const number = String(order.number);
   const black = order.recognition === 'black';
-  return `<section class="pickup-hero is-handoff c-${colorClass(order)}${black ? ' is-black' : marquee(order) ? ' is-big-tip' : ''}" aria-label="Show this screen to collect your drinks">${black ? '<p class="black-mark">Rounds Black</p>' : marquee(order) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="handoff-status">${ready ? 'Ready. Hold this up at the bar.' : 'Being made. Hold this up so the bartender can find you.'}</p><p class="handoff-color">${escape(say(order.color))}</p><p class="handoff-number${number.length > 2 ? ' long' : ''}">${escape(number)}</p>${order.lastName ? `<p class="handoff-guest${order.lastName.length > 9 ? ' long' : ''}">${escape(order.lastName)}</p>` : ''}<p class="handoff-tip">Turn your screen brightness up.</p></section>`;
+  return `<section class="pickup-hero is-handoff c-${colorClass(order)}${black ? ' is-black' : marquee(order) ? ' is-big-tip' : ''}" aria-label="Show this screen to collect your drinks"${ready ? fx(`ready:${order.id}`, 1500) : ''}>${black ? '<p class="black-mark">Rounds Black</p>' : marquee(order) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="handoff-status">${ready ? 'Ready. Hold this up at the bar.' : 'Being made. Hold this up so the bartender can find you.'}</p><p class="handoff-color">${escape(say(order.color))}</p><p class="handoff-number${number.length > 2 ? ' long' : ''}">${escape(number)}</p>${order.lastName ? `<p class="handoff-guest${order.lastName.length > 9 ? ' long' : ''}">${escape(order.lastName)}</p>` : ''}<p class="handoff-tip">Turn your screen brightness up.</p></section>`;
 }
 
 // Keep the phone awake while it is being used as a sign. Browsers drop the lock when the tab is hidden, so it is taken again on return.
@@ -1650,7 +1712,7 @@ function customerOrders() {
     allowQr ? option('Cancel order', 'cancel-order', current.id, { className: 'btn btn-danger', disabled: prohibited() }) : '',
     current.fulfillment === 'served' && !current.confirmed ? option('Confirm receipt', 'confirm-receipt', current.id, { className: 'btn btn-primary', disabled: prohibited() }) : '',
   ].join('');
-  return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : marquee(current) ? ' is-big-tip' : ''}" aria-labelledby="pickup-title"><h2 id="pickup-title" class="sr-only">Order status</h2>${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : marquee(current) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}<div aria-label="${escape(`${current.color} ${current.number}${current.lastName ? `, ${current.lastName}` : ''}`)}" role="img"><p class="pickup-name">${escape(tag(current))}</p>${current.lastName ? `<p class="pickup-guest">${escape(current.lastName)}</p>` : ''}</div>${qr ? `<p class="pickup-fallback">QR not scanning? Tell the bartender <strong>${escape(spoken)}</strong>. Tap the QR to make it bigger.</p>` : ''}${orderSteps(current)}<div class="pickup-status"><strong>${escape(status)}</strong>${guestPaymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</section>`}
+  return `<div class="tracking-layout">${handoff ? handoffHero(current, ready) : `<section class="pickup-hero c-${colorClass(current)}${qr ? ' has-qr' : ''}${current.recognition === 'black' ? ' is-black' : marquee(current) ? ' is-big-tip' : ' is-ticket'}${current.fulfillment === 'ready' ? ' is-ready' : ''}" aria-labelledby="pickup-title"${current.fulfillment === 'ready' ? fx(`ready:${current.id}`, 1500) : ''}><h2 id="pickup-title" class="sr-only">Order status</h2><div class="ticket-main">${ticketHead(current.items.reduce((sum, line) => sum + line.quantity, 0))}${current.recognition === 'black' ? '<p class="black-mark">Rounds Black</p>' : marquee(current) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="pickup-label">${qr ? 'Show this at the bar' : 'Your pickup'}</p>${qr}${qr ? '<p class="qr-hint">Tap the code to make it bigger</p>' : ''}<div class="ticket-id" aria-label="${escape(`${current.color} ${current.number}${current.lastName ? `, ${current.lastName}` : ''}`)}" role="img"><p class="pickup-name">${escape(tag(current))}</p>${current.lastName ? `<p class="pickup-guest">${escape(current.lastName)}</p>` : ''}</div></div><div class="ticket-stub">${qr ? `<p class="pickup-fallback">QR not scanning? Tell the bartender <strong>${escape(spoken)}</strong>.</p>` : ''}${orderSteps(current)}<div class="pickup-status"><strong>${escape(status)}</strong>${guestPaymentChip(current)}${current.payment.state === 'capture_confirmed' ? issueChip(current) : ''}</div><p class="pickup-lead">${lead}</p>${actions ? `<div class="button-row">${actions}</div>` : ''}</div></section>`}
     <aside class="panel receipt">${panelHeading('Order details')}<div class="panel-body stack"><p class="fine-print">${escape(timestamp(current.createdAt))}${liveOn() ? '' : squareOn() ? ' · Square sandbox, no real money' : ' · Demo, nothing charged'}</p>${current.items.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${line.quantity} × ${money(line.unitPrice)}</span></div>`).join('')}${priceLines(current.money)}${current.payment.refunded ? `<div class="receipt-line"><strong>Confirmed refunds</strong><span>${money(current.payment.refunded)}</span></div>` : ''}<div class="dispute-box">${disputeBox(current)}</div></div></aside>
     ${ordered.length > 1 ? `<section class="panel history">${panelHeading('Order history')}<div class="panel-body history-list">${ordered.map(order => option(`<strong>${escape(tag(order))}</strong><span>${escape(timestamp(order.createdAt))}, ${money(order.money.total)}</span>`, 'choose-order', order.id, { className: `history-button${order.id === current.id ? ' selected' : ''}`, pressed: order.id === current.id })).join('')}</div></section>` : ''}</div>`;
 }
@@ -1660,7 +1722,7 @@ function showQrFull(id) {
   const order = findOrder(id);
   const url = state.qrUrls.get(id);
   if (!order || !url) return;
-  openDialog('Show this at the bar', `<div class="qr-full"><p class="qr-full-bar">${escape(barName())}</p><img src="${escape(url)}" alt="Enlarged pickup QR for the bartender"><p class="qr-full-code">${escape(tag(order))}</p>${order.lastName ? `<p class="qr-full-guest">${escape(order.lastName)}</p>` : ''}<p class="fine-print">Turn your brightness up. If it still will not scan, tell the bartender ${order.lastName ? 'your last name and this number' : 'this number'}.</p></div>`);
+  openDialog('Show this at the bar', `<div class="qr-full"><p class="qr-full-bar">${escape(barName())}</p><img src="${escape(url)}" alt="Enlarged pickup QR for the bartender"><div class="qr-full-id c-${colorClass(order)}"><p class="qr-full-code">${escape(tag(order))}</p>${order.lastName ? `<p class="qr-full-guest">${escape(order.lastName)}</p>` : ''}</div><p class="fine-print">Turn your brightness up. If it still will not scan, tell the bartender ${order.lastName ? 'your last name and this number' : 'this number'}.</p></div>`);
   dialog.classList.add('qr-dialog');
   dialog.addEventListener('close', () => { dialog.classList.remove('qr-dialog'); syncWakeLock(); }, { once: true });
   syncWakeLock();
@@ -4628,7 +4690,7 @@ function customerTab() {
   const leaving = tab.leftAskedAt != null && !tab.tipChosen ? `<p class="inline-warning">${state.config?.walkoutClose === false ? 'Your bartender is closing your tab. Pick a tip below to close it.' : `Your bartender is closing your tab. Pick a tip below by ${escape(clock(tab.walkoutCloseAt))}, or it closes with a ${tabCapBps() / 100}% tip.`}</p>` : '';
   const closing = tab.closingNotice ? `<p class="inline-warning">Last call. Close your tab with your bartender. Open tabs close by themselves at ${escape(clock(tab.autoCloseAt))} with ${tab.tipChosen ? `your ${tab.tipBps / 100}%` : `a ${tabCapBps() / 100}%`} tip.</p>` : '';
   return `<div class="tracking-layout">
-    <section class="pickup-hero c-${colorClass(tab)}${qr ? ' has-qr' : ''}" aria-labelledby="tab-title"><h2 id="tab-title" class="sr-only">Your tab</h2><p class="pickup-label">Your tab is open</p>${qr}<div role="img" aria-label="${escape(`${tab.color} ${tab.number}${tab.lastName ? `, ${tab.lastName}` : ''}`)}"><p class="pickup-name">${escape(tag(tab))}</p>${tab.lastName ? `<p class="pickup-guest">${escape(tab.lastName)}</p>` : ''}</div><p class="pickup-fallback">${tab.spot ? `<span class="spot-chip">${escape(spotLabel(tab.spot))}</span>. ` : ''}${selfOrder() ? 'Order on your phone below, or out loud.' : 'Order out loud.'} The bartender finds your tab by this QR, or say <strong>${escape(spoken)}</strong>.</p>${closing}</section>
+    <section class="pickup-hero is-ticket c-${colorClass(tab)}${qr ? ' has-qr' : ''}" aria-labelledby="tab-title"><h2 id="tab-title" class="sr-only">Your tab</h2><div class="ticket-main">${ticketHead()}<p class="pickup-label">Your tab is open</p>${qr}${qr ? '<p class="qr-hint">Tap the code to make it bigger</p>' : ''}<div class="ticket-id" role="img" aria-label="${escape(`${tab.color} ${tab.number}${tab.lastName ? `, ${tab.lastName}` : ''}`)}"><p class="pickup-name">${escape(tag(tab))}</p>${tab.lastName ? `<p class="pickup-guest">${escape(tab.lastName)}</p>` : ''}</div></div><div class="ticket-stub"><p class="pickup-fallback">${tab.spot ? `<span class="spot-chip">${escape(spotLabel(tab.spot))}</span>. ` : ''}${selfOrder() ? 'Order on your phone below, or out loud.' : 'Order out loud.'} The bartender finds your tab by this QR, or say <strong>${escape(spoken)}</strong>.</p>${closing}</div></section>
     <aside class="panel receipt">${panelHeading('Your tab', chip(count(tab.drinks, 'drink')))}<div class="panel-body stack">${tabRequestRows(tab)}${tabReceipt(tab)}${roomNotice(tab)}${savedCardNote(tab)}
       ${selfOrder() ? `<section class="tab-order stack"><h3>Order a drink</h3><div class="search-field">${icon('search')}<input id="tab-order-search" type="search" value="${escape(state.tabOrderSearch)}" aria-label="Find a drink to order" placeholder="Find a drink" autocomplete="off"></div><div id="tab-order-rows">${guestOrderRows(tab)}</div></section>` : ''}
       ${notify ? `<div class="button-row">${notify}</div>` : ''}
@@ -4661,7 +4723,7 @@ function showTabQr(id) {
   const tab = findTab(id);
   const url = state.qrUrls.get(`tab:${id}`);
   if (!tab || !url) return;
-  openDialog('Show this at the bar', `<div class="qr-full"><img src="${escape(url)}" alt="Enlarged tab QR for the bartender"><p class="qr-full-code">${escape(tag(tab))}</p>${tab.lastName ? `<p class="qr-full-guest">${escape(tab.lastName)}</p>` : ''}</div>`);
+  openDialog('Show this at the bar', `<div class="qr-full"><img src="${escape(url)}" alt="Enlarged tab QR for the bartender"><div class="qr-full-id c-${colorClass(tab)}"><p class="qr-full-code">${escape(tag(tab))}</p>${tab.lastName ? `<p class="qr-full-guest">${escape(tab.lastName)}</p>` : ''}</div></div>`);
   dialog.classList.add('qr-dialog');
   dialog.addEventListener('close', () => { dialog.classList.remove('qr-dialog'); syncWakeLock(); }, { once: true });
   syncWakeLock();
@@ -5129,6 +5191,7 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button && !button.disabled && Object.hasOwn(actionHandlers, button.dataset.action)) {
     errorLog.action = button.dataset.action;
+    if (button.dataset.action === 'add' && !state.menu.find(item => item.id === button.dataset.value)?.modifiers?.length && roundCount(state.basket) < roundLimit) flyToRound(button);
     actionHandlers[button.dataset.action](button.dataset.value);
   }
 });
@@ -5507,3 +5570,11 @@ function bootSign() {
 }
 bootSign();
 start();
+
+// The header steps back once the page is scrolled (look pass, 2026-12-12): on past 56 px and off again near the top, so
+// it cannot flutter at the edge.
+addEventListener('scroll', () => {
+  const on = document.body.classList.contains('scrolled');
+  if (!on && scrollY > 56) document.body.classList.add('scrolled');
+  else if (on && scrollY < 12) document.body.classList.remove('scrolled');
+}, { passive: true });

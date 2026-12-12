@@ -23,6 +23,11 @@ function setup(t) {
   const folder = mkdtempSync(join(tmpdir(), 'rounds-undo-'));
   const service = new RoundsService({ dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite') });
   t.after(() => { service.close(); rmSync(folder, { recursive: true, force: true }); });
+  // The night's end is put twelve hours from now, so "three hours later" is the same night whenever the tests run.
+  // With the default 4 AM close-out, U2 and U3 failed between 1 and 4 AM bar time (found 2026-12-12).
+  const { timeZone } = service.config(venueId);
+  const hourNow = Number(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(Date.now()));
+  service.updateConfig(manager, { closeoutHour: (hourNow + 12) % 24 });
   return service;
 }
 

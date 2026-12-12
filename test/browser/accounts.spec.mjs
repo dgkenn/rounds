@@ -51,7 +51,8 @@ test('a guest from the bar QR signs up with email and sees only the guest app', 
   await page.getByRole('button', { name: 'Create account' }).click();
 
   await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Customer', exact: true })).toBeVisible();
+  // Rule change (2026-12-12, look pass): a guest has one role, so the row of role tabs is not shown at all.
+  await expect(page.getByRole('navigation', { name: 'Workspaces' })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Bartender', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Manager', exact: true })).toHaveCount(0);
   expect(await noSideScroll(page)).toBe(true);

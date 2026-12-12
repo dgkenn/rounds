@@ -2,6 +2,30 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Look pass: ten aesthetic choices, and the QR ticket recomposed (2026-12-12, user: "Do all", then "make the customer QR code screen more aesthetic")
+
+The ten choices and their rules are in [AESTHETICS_STRATEGY.md](AESTHETICS_STRATEGY.md) under "Look pass". Nothing about money, orders or sign-in changed; this is `public/styles.css`, markup in `public/app.js`, and the service worker cache (`rounds-shell-v59`).
+
+- **Built:**
+  1. filled surfaces with a soft edge and shadow in place of outlines (fields keep a 3:1 outline);
+  2. a background layer with a gradient, vignette, grain and the sign's wash;
+  3. colour roles: cyan for the forward tap, gold for money and tips, pink for the brand and counts, white for selected;
+  4. bolder type, with prices and step titles in the headline face;
+  5. one button family and one radius scale;
+  6. the pickup ticket as an object (notches, tear line, grain);
+  7. a neon glass on every menu row;
+  8. a frosted header that steps back on scroll, and no role tabs for a guest;
+  9. motion: the drink's flight, the count's tick, sheets that rise, a progress step that draws in, "Ready" that flickers on;
+  10. the bar's face: a drawn back-bar shelf in the bar's own hue and its initial on a coaster.
+- **The QR ticket** is composed like a pass. Top half, centred: the bar and the number of drinks, "Show this at the bar", the code on a white card (276 px on a phone, tap to enlarge), then the number and the last name. Below the tear line: progress, the status as a headline, "Card held, not charged", and the spoken fallback as small print. The ticket throws a glow of its own colour onto the page. The enlarged code keeps the pickup colour in a band under it. The tab's ticket uses the same layout.
+- **Kept on purpose:** the ticket's colour still fills the section (`color-match.spec` reads it there); the hand-off screen, the big tipper's lights and the Black ticket are unchanged apart from "Ready" flickering on once; the header sign's own styles are untouched, so the baked launch sign still matches.
+- **Rule changes in tests (deliberate):** `accounts.spec` expects a guest to see no role tabs, where it expected a lone "Customer" tab.
+- **Found by the tests while building:** a sheet that scaled while rising made the close button measure 54 px for a moment (the bar screens need 56), so sheets only slide. A see-through header fill made axe read the role tabs against the wrong colour, so the glass is a layer behind the header's content.
+- **New tests:** `test/browser/look-pass.spec.mjs` (5): a glass on every row, a can drawn as a can in amber, no filters; the flight starts and cleans up, the count ticks once and not again on a later redraw; reduced motion stops the flight, the tick and the sheet; the ticket's order of parts, tear line, two notches per half, code size and centring, a full-size Cancel, and the colour band on the enlarged code; selected chip white, chosen tip gold, glass header that steps back on scroll; the bar's face keeps its hue across reloads and adds no height.
+- **A test that failed by the clock, fixed (not loosened):** `test/undo.test.mjs` U2 and U3 step three hours ahead and expect the same night. With the default 4 AM close-out they failed whenever the suite ran between 1 and 4 AM bar time (seen 2026-12-12, 06:04 UTC). The setup now puts the close-out twelve hours from the run, and every assertion is unchanged. Checked at twelve shifted hours: 8 of 8 pass at each; the old file fails 2 of 8 at +0 h and +2 h. No `src/` file changed.
+- **Runs on 2026-12-12 for this change:** `npm test` 491 tests (490 pass, 1 skipped). Full browser run 134 tests: 132 passed, 2 failed while screenshot scripts ran beside it (`accounts.spec` staff-by-email, `break-fixes.spec` offline QR); both specs then passed alone with `look-pass` and `a11y` (25 of 25). A clean full run after the last style fix is still owed before this goes to `main`. Mutation checks of the look-pass guards are not done yet.
+- **Not verified:** a real phone. That matters most for the frosted header and bottom bars (blur cost while the sign animates), the grain at 3× and the ticket's notches in the app's WebKit. The WebKit lane in CI runs the phone checks but not this spec's pixel look. No bar has a photo yet, so the bar's face is a drawing.
+
 ## Pickup code simplified, and a UI pass on seven screens (2026-12-12, user: "Yes to all")
 
 - **Pickup code:** a round is now found by **last name and a number on its color** ("Okafor, Green 12"). The code word is no longer shown on any screen, notice or search. It is still stored and returned by the API, so nothing in the data changed.
