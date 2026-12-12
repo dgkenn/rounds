@@ -100,6 +100,13 @@ The independent review's "Minor (deferred)" items ([ASTRA_REVIEW.md](ASTRA_REVIE
   - the sealer accepts only its own 12-byte IV and full 16-byte GCM tag (new test);
   - shutdown stops the pass between requests rather than working through the queue.
   - Left as is: one grant per account (the newest of web or app), and an unparsable `q=` value read as 1.
+- **Accessibility checked on every run** (`test/browser/a11y.spec.mjs`, axe-core 4.14.1 pinned as a dev dependency).
+  - axe runs WCAG 2.1 A and AA rules on the guest menu (signed out and in), checkout (with a missing name), the tab's checkout dialog, every bartender lane and the claim and hand-off sheets, the manager's Tonight page, sign-in, create account and account settings, all at 390 px. axe is loaded through the DevTools protocol, so the app's CSP stays as it is.
+  - A keyboard test: the dialog keeps Tab and Shift+Tab inside it, Escape closes it, and focus returns to the button that opened it.
+  - Fixes: buttons now speak the words they show (the scan button, claim rows, tab rows, "All made", the drink tiles); the category strip and station switch are labelled groups; the avatar's initials are drawn by CSS so a screen reader reads its name once. The browser specs' selectors follow the new names; no assertion changed.
+  - One reviewed exception: the neon sign draws "Rounds" twice (unlit and lit tubes), so axe reads its link as "RoundsRounds".
+  - Mutation check: dimming the muted text colour fails the Tonight audit with `color-contrast`.
+  - Not verified: VoiceOver or TalkBack on a real phone, and screens that need live Square or Toast.
 - **Dependabot** (`.github/dependabot.yml`): weekly update pull requests for the server's npm packages, the iPhone app's packages (Capacitor grouped) and the GitHub Actions. Nothing merges by itself. Square's iPhone SDK stays pinned and is updated by hand.
 
 ## Native Apple Pay in the iPhone app (2026-12-11, user request: "Do this")
