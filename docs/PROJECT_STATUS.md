@@ -2,6 +2,17 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## App Store listing kept in the repo and sent as a draft (2026-12-12, user: "Yes" to preparing the submission)
+
+- **What:** the App Store page now lives in `ios-app/store/` (text, age rating answers, reviewer notes, five 6.9" screenshots). `node ios-app/scripts/asc.mjs listing` sends it to App Store Connect as a draft on the version being prepared; `.github/workflows/app-store-listing.yml` runs it for `main` in the `testflight` environment when those files change. It never submits, and it does not touch the build, the price, the App Privacy answers, the app's name or the review contact. A version Apple already holds is left alone. See [APP_STORE_LISTING.md](APP_STORE_LISTING.md).
+- **Release build:** nothing to change. The app is already version 1.0 (`MARKETING_VERSION`), and the mode label in the header already reads "Live" when live payments are on.
+- **Reviewer notes rewritten:** the old draft promised lock-screen notifications in demo mode, which never sends them. The notes now walk through an order in demo mode with the in-app banner, sound and vibration, and say where lock-screen notifications do apply.
+- **App Privacy guidance corrected:** the app's error and launch reports are diagnostics data; the old draft said none was collected.
+- **Screenshots:** retaken from today's UI with `ios-app/scripts/store-shots.mjs` (local simulation, app bridge faked). They show the "Simulation" label and the demo payment option, so they are placeholders until they can be retaken from a live test bar.
+- **Tests:** `test/app-store-listing.test.mjs` (4): the stored listing fits Apple's limits and the app's version; a bad listing is refused before anything is sent; the command against a stand-in for Apple's API saves each part, uploads the screenshots byte for byte once, sends only the notes to the review details, signs every API call, never calls a submission, build or pricing address, and writes nothing while a version is with Apple; the API address can be redirected only to this machine. `npm test`: 490 tests, 489 pass, 1 skipped.
+- **Mutation checks:** always re-uploading the screenshots, and ignoring a version held by Apple, each turned the command test red.
+- **Not verified:** Apple's real API. The field names for the newer age rating questions and the 6.9" display type (`APP_IPHONE_67`) are from Apple's documentation as known here, so the first run on `main` is the real check; its notices and errors appear on the commit. Whether Apple accepts demo mode in place of a reviewer account is Apple's call.
+
 ## Launch sign baked into pictures, so the phone's GPU plays it (2026-12-12, user: "still glitchy … only on the app")
 
 - **Why only the app:** a browser only ever plays the sign at header size. The app plays it about 15 times the area: 38% of the screen's longer side at 3×.

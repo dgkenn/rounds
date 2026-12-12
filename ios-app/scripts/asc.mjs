@@ -12,8 +12,15 @@
 //                                                   no private key: Square holds it) as a notice, for uploading to Square.
 //                                                   Linking the merchant ID to the App ID is a portal step: the API has no
 //                                                   field for it (checked 2026-12-11).
+//   node scripts/asc.mjs listing <bundle id> [store folder]
+//                                                   Fills in the App Store page from ios-app/store (store-listing.mjs): the
+//                                                   version's text, subtitle, privacy address, categories, age rating answers,
+//                                                   reviewer notes and screenshots. It only edits a version that has not been
+//                                                   sent to Apple, and never submits one: choosing the build, the App Privacy
+//                                                   answers, the review contact and Submit stay with the account owner.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createPrivateKey, sign } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 const [command, bundleId] = process.argv.slice(2);
 const { ASC_KEY_PATH: keyPath } = process.env;
@@ -48,6 +55,10 @@ if (keyId !== process.env.ASC_KEY_ID || issuer !== process.env.ASC_ISSUER_ID) co
 if (!/^[A-Z0-9]{10}$/.test(keyId)) stop('ASC_KEY_ID should be the 10-character Key ID (capital letters and digits), as in the file name AuthKey_XXXXXXXXXX.p8.');
 if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(issuer)) stop('ASC_ISSUER_ID should be the Issuer ID shown above the Team Keys list (8-4-4-4-12 letters and digits). Individual keys have no Issuer ID and do not work here.');
 
+// Apple's API. A test may point this at a stand-in on this machine; any other address is ignored, so the token
+// can never be sent elsewhere.
+const host = /^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(process.env.ASC_API_URL ?? '') ? process.env.ASC_API_URL : 'https://api.appstoreconnect.apple.com';
+
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const now = Math.floor(Date.now() / 1000);
 const unsigned = `${b64({ alg: 'ES256', kid: keyId, typ: 'JWT' })}.${b64({ iss: issuer, iat: now, exp: now + 900, aud: 'appstoreconnect-v1' })}`;
@@ -60,7 +71,7 @@ const reason = async (response) => {
 };
 
 async function get(path) {
-  const response = await fetch(`https://api.appstoreconnect.apple.com${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  const response = await fetch(`${host}${path}`, { headers: { Authorization: `Bearer ${token}` } });
   if (response.status === 401) stop('Apple refused the API key. It must be a Team Key from App Store Connect (Users and Access, Integrations, Team Keys), not a key from developer.apple.com Keys (Sign in with Apple and push keys do not work here). ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 must all belong to that one key, and the key must not be revoked.');
   if (response.status === 403) stop('The API key is not allowed to do this. Give it the App Manager (or Admin) role.');
   // Apple's own explanation (it names the bad parameter or field; it never holds the key or the token).
@@ -85,7 +96,7 @@ if (command === 'team') {
   const on = new Set(current.data.map((row) => row.attributes.capabilityType));
   for (const [type, label] of [['PUSH_NOTIFICATIONS', 'Push Notifications'], ['ASSOCIATED_DOMAINS', 'Associated Domains']]) {
     if (on.has(type)) continue;
-    const response = await fetch('https://api.appstoreconnect.apple.com/v1/bundleIdCapabilities', {
+    const response = await fetch(`${host}/v1/bundleIdCapabilities`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: { type: 'bundleIdCapabilities', attributes: { capabilityType: type }, relationships: { bundleId: { data: { type: 'bundleIds', id: match.id } } } } })
@@ -97,7 +108,7 @@ if (command === 'team') {
 } else if (command === 'applepay') {
   const [merchantIdentifier, csrPath] = process.argv.slice(4);
   if (!/^merchant\.[a-z0-9][a-z0-9.-]{2,120}$/.test(merchantIdentifier ?? '')) stop('applepay needs a merchant ID such as merchant.com.example.app.');
-  const post = async (path, data) => fetch(`https://api.appstoreconnect.apple.com${path}`, {
+  const post = async (path, data) => fetch(`${host}${path}`, {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ data }) });
   const found = await get(`/v1/bundleIds?filter[identifier]=${encodeURIComponent(bundleId)}&limit=5`);
   const bundle = found.data.find((row) => row.attributes.identifier === bundleId);
@@ -139,4 +150,141 @@ if (command === 'team') {
     console.log(`::notice title=Apple Pay certificate ${merchantIdentifier}::${certificate.attributes.certificateContent}`);
   } else console.log(`::notice title=Apple Pay::${merchantIdentifier} has no payment processing certificate yet. Commit Square's certificate signing request as ios-app/applepay/square-sandbox.csr.`);
   console.log('Apple Pay setup checked.');
+} else if (command === 'listing') {
+  const { readListing } = await import('./store-listing.mjs');
+  const { listing, description, notes, screenshots, problems } = readListing(process.argv[4] ?? fileURLToPath(new URL('../store', import.meta.url)));
+  if (problems.length) stop(`The listing in ios-app/store needs fixing: ${problems.slice(0, 4).join(' ')}`);
+
+  // One call to Apple. Never stops the run: each part of the listing reports its own failure and the rest goes on.
+  const api = async (method, path, data) => {
+    const response = await fetch(`${host}${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify({ data }) });
+    if (response.status === 401) stop('Apple refused the API key. It must be a Team Key with App Manager access that has not been revoked.');
+    let body = null;
+    try { body = await response.json(); } catch { /* No body (204). */ }
+    return { ok: response.ok, status: response.status, data: body?.data ?? null,
+      detail: response.ok ? '' : body?.errors?.map((error) => error.detail ?? error.title).join(' ').slice(0, 300) || 'no detail' };
+  };
+  let failures = 0;
+  const failed = (what, result) => { failures += 1; console.log(`::error title=App Store listing::${what} was not saved (${result.status}: ${result.detail})`); };
+  const done = (what) => console.log(`::notice title=App Store listing::${what}`);
+  const ref = (type, id) => ({ data: { type, id } });
+
+  const apps = await get(`/v1/apps?filter[bundleId]=${encodeURIComponent(bundleId)}&limit=5`);
+  const app = apps.data.find((row) => row.attributes.bundleId === bundleId);
+  if (!app) stop(`App Store Connect has no app for ${bundleId}. Create it under Apps, then New App.`);
+
+  // The version being prepared. One that Apple already holds (in review, or on sale) is left alone.
+  const state = (row) => row.attributes.appVersionState ?? row.attributes.appStoreState;
+  const open = new Set(['PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED', 'INVALID_BINARY']);
+  const withApple = new Set(['READY_FOR_REVIEW', 'WAITING_FOR_REVIEW', 'IN_REVIEW', 'PENDING_APPLE_RELEASE', 'PENDING_DEVELOPER_RELEASE', 'PROCESSING_FOR_APP_STORE', 'PROCESSING_FOR_DISTRIBUTION', 'ACCEPTED']);
+  const versions = await get(`/v1/apps/${app.id}/appStoreVersions?filter[platform]=IOS&limit=20`);
+  let version = versions.data.find((row) => open.has(state(row)));
+  if (!version) {
+    const held = versions.data.find((row) => withApple.has(state(row)));
+    if (held) stop(`Version ${held.attributes.versionString} is with Apple (${state(held)}), so the listing was left as it is.`);
+    const made = await api('POST', '/v1/appStoreVersions', { type: 'appStoreVersions', attributes: { platform: 'IOS', versionString: listing.version }, relationships: { app: ref('apps', app.id) } });
+    if (!made.ok) stop(`Could not start version ${listing.version} (${made.status}: ${made.detail}).`);
+    version = made.data;
+  }
+  const versionFields = { ...(version.attributes.versionString === listing.version ? {} : { versionString: listing.version }), ...(listing.copyright ? { copyright: listing.copyright } : {}) };
+  if (Object.keys(versionFields).length) {
+    const saved = await api('PATCH', `/v1/appStoreVersions/${version.id}`, { type: 'appStoreVersions', id: version.id, attributes: versionFields });
+    if (!saved.ok) failed('The version number and copyright line', saved);
+  }
+
+  // The page's text for this language.
+  const words = { description, keywords: listing.keywords, promotionalText: listing.promotionalText, supportUrl: listing.supportUrl, marketingUrl: listing.marketingUrl };
+  const pages = await get(`/v1/appStoreVersions/${version.id}/appStoreVersionLocalizations?limit=50`);
+  let page = pages.data.find((row) => row.attributes.locale === listing.locale);
+  const pageSaved = page
+    ? await api('PATCH', `/v1/appStoreVersionLocalizations/${page.id}`, { type: 'appStoreVersionLocalizations', id: page.id, attributes: words })
+    : await api('POST', '/v1/appStoreVersionLocalizations', { type: 'appStoreVersionLocalizations', attributes: { locale: listing.locale, ...words }, relationships: { appStoreVersion: ref('appStoreVersions', version.id) } });
+  if (pageSaved.ok) { page = pageSaved.data ?? page; done(`Description, keywords, promotional text and addresses saved for version ${listing.version} (${listing.locale}).`); } else failed('The description and keywords', pageSaved);
+
+  // App-wide details: subtitle, privacy address, categories and the age rating answers.
+  const infos = await get(`/v1/apps/${app.id}/appInfos?limit=10`);
+  const live = new Set(['READY_FOR_DISTRIBUTION', 'READY_FOR_SALE', 'REPLACED_WITH_NEW_INFO', 'REPLACED_WITH_NEW_VERSION']);
+  const info = infos.data.find((row) => !live.has(row.attributes.state ?? row.attributes.appStoreState)) ?? infos.data[0];
+  if (!info) { failures += 1; console.log('::error title=App Store listing::The app has no editable app information.'); } else {
+    const relationships = { primaryCategory: ref('appCategories', listing.primaryCategory), ...(listing.secondaryCategory ? { secondaryCategory: ref('appCategories', listing.secondaryCategory) } : {}) };
+    const sorted = await api('PATCH', `/v1/appInfos/${info.id}`, { type: 'appInfos', id: info.id, relationships });
+    if (sorted.ok) done(`Categories saved: ${[listing.primaryCategory, listing.secondaryCategory].filter(Boolean).join(', ')}.`); else failed('The categories', sorted);
+
+    const names = { subtitle: listing.subtitle, privacyPolicyUrl: listing.privacyPolicyUrl, ...(listing.name ? { name: listing.name } : {}) };
+    const infoPages = await get(`/v1/appInfos/${info.id}/appInfoLocalizations?limit=50`);
+    const infoPage = infoPages.data.find((row) => row.attributes.locale === listing.locale);
+    const named = infoPage
+      ? await api('PATCH', `/v1/appInfoLocalizations/${infoPage.id}`, { type: 'appInfoLocalizations', id: infoPage.id, attributes: names })
+      : await api('POST', '/v1/appInfoLocalizations', { type: 'appInfoLocalizations', attributes: { locale: listing.locale, ...names }, relationships: { appInfo: ref('appInfos', info.id) } });
+    if (named.ok) done('Subtitle and privacy policy address saved.'); else failed('The subtitle and privacy policy address', named);
+
+    const rating = await api('GET', `/v1/appInfos/${info.id}/ageRatingDeclaration`);
+    if (!rating.ok || !rating.data) failed('The age rating answers', rating); else {
+      const answered = await api('PATCH', `/v1/ageRatingDeclarations/${rating.data.id}`, { type: 'ageRatingDeclarations', id: rating.data.id, attributes: listing.ageRating ?? {} });
+      if (answered.ok) done('Age rating answers saved (alcohol references: frequent or intense).'); else failed('The age rating answers', answered);
+      // Apple's newer questions, sent apart so an answer it does not take cannot block the ones above.
+      if (answered.ok && listing.ageRatingNewer) {
+        const newer = await api('PATCH', `/v1/ageRatingDeclarations/${rating.data.id}`, { type: 'ageRatingDeclarations', id: rating.data.id, attributes: listing.ageRatingNewer });
+        if (!newer.ok) console.log(`::warning title=App Store listing::Some newer age rating questions were not answered (${newer.status}: ${newer.detail}). Answer them on the App Information page.`);
+      }
+    }
+  }
+
+  // Notes for Apple's reviewer. The contact person and any sign-in for a test account are entered by the account owner.
+  const review = await api('GET', `/v1/appStoreVersions/${version.id}/appStoreReviewDetail`);
+  const reviewSaved = review.ok && review.data
+    ? await api('PATCH', `/v1/appStoreReviewDetails/${review.data.id}`, { type: 'appStoreReviewDetails', id: review.data.id, attributes: { notes } })
+    : await api('POST', '/v1/appStoreReviewDetails', { type: 'appStoreReviewDetails', attributes: { notes }, relationships: { appStoreVersion: ref('appStoreVersions', version.id) } });
+  if (reviewSaved.ok) done('Reviewer notes saved. The review contact is still yours to enter.'); else failed('The reviewer notes', reviewSaved);
+
+  // Screenshots: a set is replaced only when its pictures differ from the ones in the repository.
+  if (page) {
+    const sets = await get(`/v1/appStoreVersionLocalizations/${page.id}/appScreenshotSets?limit=50`);
+    for (const { displayType, files } of screenshots) {
+      let set = sets.data.find((row) => row.attributes.screenshotDisplayType === displayType);
+      if (!set) {
+        const made = await api('POST', '/v1/appScreenshotSets', { type: 'appScreenshotSets', attributes: { screenshotDisplayType: displayType }, relationships: { appStoreVersionLocalization: ref('appStoreVersionLocalizations', page.id) } });
+        if (!made.ok) { failed(`The ${displayType} screenshots`, made); continue; }
+        set = made.data;
+      }
+      const current = (await get(`/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`)).data;
+      const same = current.length === files.length && current.every((row, index) => row.attributes.sourceFileChecksum === files[index].checksum
+        && row.attributes.assetDeliveryState?.state !== 'FAILED');
+      if (same) { done(`${displayType} screenshots are already up to date (${files.length}).`); continue; }
+      let broken = false;
+      for (const row of current) {
+        const removed = await api('DELETE', `/v1/appScreenshots/${row.id}`);
+        if (!removed.ok && removed.status !== 404) { failed(`Removing an old ${displayType} screenshot`, removed); broken = true; }
+      }
+      const order = [];
+      for (const file of broken ? [] : files) {
+        const reserved = await api('POST', '/v1/appScreenshots', { type: 'appScreenshots', attributes: { fileName: file.name, fileSize: file.bytes.length }, relationships: { appScreenshotSet: ref('appScreenshotSets', set.id) } });
+        if (!reserved.ok) { failed(`Screenshot ${file.name}`, reserved); broken = true; break; }
+        let sent = true;
+        for (const part of reserved.data.attributes.uploadOperations ?? []) {
+          const response = await fetch(part.url, { method: part.method, headers: Object.fromEntries((part.requestHeaders ?? []).map((header) => [header.name, header.value])),
+            body: file.bytes.subarray(part.offset, part.offset + part.length) });
+          if (!response.ok) { sent = false; failed(`Screenshot ${file.name}`, { status: response.status, detail: 'the picture upload was refused' }); break; }
+        }
+        const committed = sent && await api('PATCH', `/v1/appScreenshots/${reserved.data.id}`, { type: 'appScreenshots', id: reserved.data.id, attributes: { uploaded: true, sourceFileChecksum: file.checksum } });
+        if (!sent || !committed.ok) { if (sent) failed(`Screenshot ${file.name}`, committed); broken = true; break; }
+        order.push({ type: 'appScreenshots', id: reserved.data.id });
+      }
+      if (broken) continue;
+      const placed = await api('PATCH', `/v1/appScreenshotSets/${set.id}/relationships/appScreenshots`, order);
+      if (!placed.ok) console.log(`::warning title=App Store listing::The ${displayType} screenshots were uploaded but could not be put in order (${placed.status}: ${placed.detail}). Drag them into order on the version page.`);
+      // Apple checks each picture after the upload; a refused one (wrong size, for example) is reported here.
+      let refused = [];
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const after = (await get(`/v1/appScreenshotSets/${set.id}/appScreenshots?limit=50`)).data;
+        refused = after.filter((row) => row.attributes.assetDeliveryState?.state === 'FAILED');
+        if (refused.length || after.every((row) => row.attributes.assetDeliveryState?.state === 'COMPLETE')) break;
+        await new Promise((resolve) => setTimeout(resolve, Number(process.env.ASC_POLL_MS ?? 5000)));
+      }
+      for (const row of refused) failed(`Screenshot ${row.attributes.fileName}`, { status: 'refused by Apple', detail: (row.attributes.assetDeliveryState.errors ?? []).map((error) => error.description ?? error.code).join(' ').slice(0, 300) || 'no detail' });
+      if (!refused.length) done(`${files.length} ${displayType} screenshots uploaded.`);
+    }
+  }
+  if (failures) stop(`${failures} part${failures === 1 ? '' : 's'} of the listing could not be saved; see the errors above. Nothing was submitted.`);
+  console.log('::notice title=App Store listing::Listing saved as a draft. Still yours in App Store Connect: App Privacy answers, the review contact, pricing, choosing the build, and Submit.');
 } else stop('Unknown command.');

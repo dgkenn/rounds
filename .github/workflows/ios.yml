@@ -10,7 +10,8 @@ name: iPhone app
 on:
   push:
     branches: [main, main-h84f36]
-    paths: ['ios-app/**', '.github/workflows/ios.yml']
+    # The App Store page's text and pictures (ios-app/store) are sent by app-store-listing.yml; they need no new build.
+    paths: ['ios-app/**', '!ios-app/store/**', '!ios-app/scripts/store-*.mjs', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 permissions:

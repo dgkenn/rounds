@@ -19,6 +19,7 @@ AGENTS.md and the rounds-dev skill still apply: the app is a shell around the ho
 | Icons and splash | `ios-app/scripts/make-icons.mjs` | Draws the header's lit sign (styles copied from `public/styles.css` `.logo-*`): "Rounds" script top left on the icon, the whole sign on the splash. Icon must have no alpha; the splash sign stays inside the middle 46% because the launch screen crops the square to the phone |
 | App Store Connect checks | `ios-app/scripts/asc.mjs` | `team <bundleId>` prints the Team ID; `app <bundleId>` checks the app record. Errors become `::error` annotations |
 | Cloud Mac build | `.github/workflows/ios.yml` | `macos-26`. Job `build` always compiles for the simulator unsigned and never sees a secret; job `testflight` (main only, GitHub Environment `testflight`) archives, signs automatically and uploads when the secrets are there |
+| App Store listing | `ios-app/store/`, `ios-app/scripts/store-listing.mjs`, `asc.mjs listing`, `.github/workflows/app-store-listing.yml` | Text, age rating answers, reviewer notes and screenshots, sent as a draft for `main`. Never submits; the name, App Privacy, review contact, price, build and Submit stay with the user. Screenshots: `ios-app/scripts/store-shots.mjs`. Checklist: `docs/APP_STORE_LISTING.md` |
 | Store pages | `public/privacy.html`, `public/support.html` | Required by App Review; `{{SUPPORT_CONTACT}}` filled from `ROUNDS_SUPPORT_EMAIL` |
 
 Signing (since 2026-12-11) uses a stored Apple Distribution certificate. Xcode automatic signing needed a registered device, which the team does not have.

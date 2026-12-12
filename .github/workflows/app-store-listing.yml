@@ -1,0 +1,69 @@
+# Sends the App Store listing kept in ios-app/store (text, age rating answers, reviewer notes, screenshots) to App Store
+# Connect, as a draft on the version being prepared. It never submits anything for review: choosing the build, the App
+# Privacy answers, the review contact and Submit stay with the account owner. Runs only for main, in the GitHub
+# Environment "testflight", which holds the App Store Connect key (see .github/workflows/ios.yml).
+name: App Store listing
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios-app/store/**'
+      - 'ios-app/scripts/asc.mjs'
+      - 'ios-app/scripts/store-listing.mjs'
+      - '.github/workflows/app-store-listing.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store-listing
+  cancel-in-progress: false
+
+jobs:
+  listing:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: testflight
+    env:
+      BUNDLE_ID: com.roundsdrinks.app
+      HAS_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8 != '' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Say so when the key is missing
+        if: env.HAS_KEY != 'true'
+        run: echo "::warning title=App Store listing::The App Store Connect key is not in the testflight environment, so nothing was sent."
+
+      # No npm install: the script uses only Node itself, so no package code runs beside the key.
+      - name: Put the App Store Connect key on disk
+        if: env.HAS_KEY == 'true'
+        working-directory: ios-app
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey.p8
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/keys"
+          node scripts/asc.mjs key
+
+      - name: Save the listing as a draft in App Store Connect
+        if: env.HAS_KEY == 'true'
+        working-directory: ios-app
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/keys/AuthKey.p8
+        run: node scripts/asc.mjs listing "$BUNDLE_ID"
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"

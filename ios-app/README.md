@@ -62,3 +62,7 @@ On a Mac, `npx cap open ios` opens the project in Xcode.
 - Google sign-in in the app. It would need a hand-off from Safari back to the app.
 - Apple Pay in the app. It needs Square's native In-App Payments SDK.
 - App Review risk: Apple can reject apps that are mostly a website (guideline 4.2). The native sign-in, push notifications, haptics, Vision scanning and universal links help, but approval is not certain. TestFlight comes first.
+
+## App Store listing
+
+`store/` holds the App Store page: `listing.json`, `description.txt`, `review-notes.txt` and the 6.9" screenshots. A push to `main` that changes them runs `.github/workflows/app-store-listing.yml`, which saves them to App Store Connect as a draft (`node scripts/asc.mjs listing com.roundsdrinks.app`). It never submits for review. What is left for the account owner, and what must be true before submitting, is in `../docs/APP_STORE_LISTING.md`.
