@@ -2,6 +2,20 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Launch sign: a cross-fade landing and a report of how it ran (2026-12-12, user: "still glitchy but better")
+
+- **What we knew:** no recording, and the phone hadn't reported any launch since this morning. The app has no web cache to tell versions apart, so its one visit record per 6 hours hid every later launch. One clue: a self-check on the phone found the header's sign "not fully lit (1 part dark)" after its animation had been stopped part way. WebKit has held a `steps()` frame at 20% before, and the launch lands on that sign.
+- **Changes** (`bootSign` in `public/app.js`):
+  - The header's sign is swapped for a fresh copy that never animates, rather than stopping the one that has been playing since load.
+  - It waits unseen (opacity 0, still drawn) rather than hidden. In the last 0.2 s of the flight the two cross-fade, so no single frame swaps one drawing for the other.
+  - Every launch that plays the sign is now reported. The report adds frame timing by phase and any dim parts, e.g. "lighting 280 frames, slowest 34 ms, 0 over 50 ms; flight 54 frames, slowest 17 ms, 0 over 50 ms; dim parts: launch sign 0, header 0". `node scripts/diagnose.mjs --kind visit` shows it.
+  - The WebKit CI lane prints the same report and flags dim parts.
+- **Tests** (`iphone-safe-area.spec`):
+  - the header's sign stays unseen until the hand-over, the two cross-fade, and afterwards it is fully lit and not animating;
+  - the report has the expected form with no dim parts.
+- **Mutation check:** the cross-fade removed; the test fails. The dim-part fix can't be shown failing here: Chromium doesn't hold frames as WebKit does. The phone's report and the WebKit lane will show it.
+- **Not verified:** a real iPhone.
+
 ## No keyboard during the launch (2026-12-12, user screenshot: sign under the clock, keyboard up)
 
 - **What happened:** signed out, the sign-in screen put the cursor in its email field by itself. In the app that opens the keyboard and the saved-password bar at once, so they came up during the launch sign. iOS then slid the page up to show the field, which dragged the launch sign up under the clock. The bar picker's search box did the same.

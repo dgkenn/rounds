@@ -183,7 +183,12 @@ if (engines.includes('webkit')) {
   const page = await context.newPage();
   const result = { target: 'webkit-iphone-app-launch', engine: 'webkit', version: browser.version(), problems: [], notes: [], screenshots: [], reports: [] };
   page.on('pageerror', (error) => result.problems.push(`page error: ${String(error.message).slice(0, 300)}`));
-  await page.route('**/api/client-errors', (route) => route.fulfill({ status: 202, contentType: 'application/json', body: '{"data":{"received":1}}' }));
+  // The page's own launch report (its visit record, 15 s after opening): frame timing by phase and any dim part.
+  const launchReports = [];
+  await page.route('**/api/client-errors', (route) => {
+    try { launchReports.push(...(JSON.parse(route.request().postData() ?? '{}').errors ?? [])); } catch { /* not JSON */ }
+    return route.fulfill({ status: 202, contentType: 'application/json', body: '{"data":{"received":1}}' });
+  });
   try {
     const started = Date.now();
     await page.goto(url, { waitUntil: 'commit', timeout: 90_000 });
@@ -202,11 +207,17 @@ if (engines.includes('webkit')) {
       const header = document.querySelector('.topbar .logo').getBoundingClientRect();
       const last = window.bootLast;
       return last && { off: Math.round(Math.max(Math.abs(last.x - header.x), Math.abs(last.y - header.y), Math.abs(last.width - header.width)) * 10) / 10,
-        headerShown: getComputedStyle(document.querySelector('.topbar .logo')).visibility === 'visible' };
+        headerShown: Number(getComputedStyle(document.querySelector('.topbar .logo')).opacity) > 0.99 && getComputedStyle(document.querySelector('.topbar .logo')).visibility === 'visible' };
     });
     result.launch = { splashHidden: calls, litBy: litAt, overlayLeft: await page.locator('.boot-sign').count(), landing };
     if (landing && landing.off > 2) result.problems.push(`launch: the sign landed ${landing.off} px off the header's sign`);
     if (landing && !landing.headerShown) result.problems.push('launch: the header sign stayed hidden after the launch');
+    const visitDue = 16_500 - (Date.now() - started);
+    if (visitDue > 0) await page.waitForTimeout(visitDue);
+    const visit = launchReports.find((entry) => entry.kind === 'visit');
+    result.launch.report = visit?.message ?? 'no visit record';
+    const dim = /dim parts: launch sign (\d+|\?), header (\d+)/.exec(result.launch.report);
+    if (dim && (dim[1] !== '0' || dim[2] !== '0')) result.problems.push(`launch: ${dim[0]}`);
     if (!calls.length) result.problems.push('launch: the launch screen was never hidden');
     else if (!calls[0].font) result.problems.push('launch: the launch screen was hidden before the Pacifico font was in');
     if (litAt === null) result.problems.push('launch: the sign never lit');
@@ -229,7 +240,7 @@ for (const result of results) {
 const lines = [`# Browser check: ${live ? url : 'this commit on a local server'}`, '', `Taken ${new Date().toISOString()}${process.env.GITHUB_SHA ? ` at ${process.env.GITHUB_SHA.slice(0, 7)}` : ''}.`, ''];
 for (const result of results) {
   lines.push(`## ${result.target} (${result.engine} ${result.version})`, '');
-  if (result.launch) lines.push(`Launch: launch screen hidden at ${result.launch.splashHidden.map((entry) => `${entry.at} ms (font ${entry.font ? 'in' : 'missing'})`).join(', ') || 'never'}, lit by the ${result.launch.litBy ?? 'never'} ms frame, landed ${result.launch.landing ? `${result.launch.landing.off} px from the header's sign` : 'nowhere'}`, '');
+  if (result.launch) lines.push(`Launch: launch screen hidden at ${result.launch.splashHidden.map((entry) => `${entry.at} ms (font ${entry.font ? 'in' : 'missing'})`).join(', ') || 'never'}, lit by the ${result.launch.litBy ?? 'never'} ms frame, landed ${result.launch.landing ? `${result.launch.landing.off} px from the header's sign` : 'nowhere'}. Report: ${result.launch.report ?? 'none'}`, '');
   if (result.logo) lines.push(`Logo: parts lit ${result.logo.litParts}, lit share ${result.logo.litShare}, font ${result.logo.pacifico ? 'loaded' : 'missing'}, animations ${result.logo.animations.join(' ') || 'none'}`, '');
   lines.push(...(result.problems.length ? result.problems.map((problem) => `- PROBLEM ${problem}`) : ['- no problems']), '');
   lines.push(`Screenshots: ${result.screenshots.join(', ')}`, '');

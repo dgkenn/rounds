@@ -133,7 +133,7 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
         const rays = sign.querySelector('.logo-rays');
         window.bootFrames.push({ at: performance.now(), x: box.x, y: box.y, width: box.width,
           rays: Number(getComputedStyle(rays).opacity), running: sign.getAnimations({ subtree: true }).filter((one) => one.playState === 'running' && one.animationName).length,
-          header: header ? getComputedStyle(header).visibility : 'none',
+          header: header ? Number(getComputedStyle(header).opacity) : -1, opacity: Number(getComputedStyle(sign).opacity),
           backdrop: Number(getComputedStyle(document.querySelector('.boot-backdrop')).opacity) });
       }
       if (!window.bootDone) requestAnimationFrame(frame);
@@ -141,6 +141,12 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
     requestAnimationFrame(frame);
     new MutationObserver(() => { if (window.bootSeen && !document.querySelector('.boot-sign')) window.bootDone = true; })
       .observe(document, { childList: true, subtree: true });
+  });
+  // The page's own reports (the visit record goes out 15 s after opening).
+  const reports = [];
+  await page.route('**/api/client-errors', async (route) => {
+    reports.push(...(JSON.parse(route.request().postData() ?? '{}').errors ?? []));
+    await route.fulfill({ status: 202, contentType: 'application/json', body: '{"data":{"received":1}}' });
   });
   await page.goto(address);
   await expect(page.locator('.boot-sign .logo:not(.boot-dark)')).toHaveCount(1);
@@ -156,9 +162,15 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
   // It doesn't move until the whole sign has lit: rays on, no lighting animation still running.
   expect(frames[moving]).toMatchObject({ rays: 1, running: 0 });
   expect(frames[moving].at - first.at).toBeGreaterThan(4500);
-  // One sign at a time: the header's sign stays hidden while the launch sign is up, and shows once it has landed.
-  expect(frames.every((frame) => frame.header === 'hidden')).toBe(true);
-  await expect(page.locator('.topbar .logo')).toHaveCSS('visibility', 'visible');
+  // One sign at a time: the header's sign stays unseen while the launch sign lights and for most of the flight. In the last
+  // 0.2 s the two cross-fade (changed 2026-12-12: a one-frame swap could show as a flicker on the phone), and the header's
+  // sign is fully shown once it has landed, lit in every part and not animating (a fresh copy, never stopped part way).
+  const flightStart = frames[moving - 1].at;
+  expect(frames.filter((frame) => frame.at < flightStart + 650).every((frame) => frame.header === 0 && frame.opacity === 1)).toBe(true);
+  expect(frames.some((frame) => frame.header > 0.1 && frame.header < 0.9)).toBe(true);
+  await expect(page.locator('.topbar .logo')).toHaveCSS('opacity', '1');
+  expect(await page.locator('.topbar .logo').evaluate((node) => [...node.querySelectorAll('.logo-mug, .logo-arc, .logo-rays, .logo-word tspan')]
+    .filter((part) => Number(getComputedStyle(part)[part.tagName === 'tspan' ? 'fillOpacity' : 'opacity']) < 0.99).length + node.getAnimations({ subtree: true }).length)).toBe(0);
   // A glide, not a jump: it takes at least half a second, every frame moves it toward the corner (never back),
   // and no single frame covers more than a quarter of the way.
   const flight = frames.slice(moving - 1);
@@ -175,6 +187,10 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
   expect(Math.abs(last.y - target.y)).toBeLessThan(1.5);
   expect(Math.abs(last.width - target.width)).toBeLessThan(1.5);
   expect(last.backdrop).toBeLessThan(0.1);
+  // The visit record says how the launch went on this phone: frame timing by phase and any dim part.
+  await expect.poll(() => reports.find((entry) => entry.kind === 'visit')?.message ?? '', { timeout: 20_000 }).toContain('launch sign played');
+  const note = reports.find((entry) => entry.kind === 'visit').message.replace(/^opened; checks ok; /, '');
+  expect(note).toMatch(/^launch sign played .*, landed at [\d.]+ s; lighting \d+ frames, slowest \d+ ms, \d+ over 50 ms; flight \d+ frames, slowest \d+ ms, \d+ over 50 ms; dim parts: launch sign 0, header 0$/);
 });
 
 // User screenshot, 2026-12-12: signed out, the sign-in screen put the cursor in its email field on its own, so the keyboard

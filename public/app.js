@@ -207,7 +207,9 @@ async function selfChecks() {
   const stamp = `${appInfo.version}|${appInfo.build}|${appInfo.cache}`;
   try {
     const [last, at] = (localStorage.getItem('rounds:visit') ?? '').split('#');
-    if (last === stamp && Date.now() - Number(at) < 6 * 3600_000) return problems;
+    // A launch that played the sign is always reported (the app has no web cache to tell versions apart, so one record per
+    // 6 hours hid every launch after the first).
+    if (!bootNote.startsWith('launch sign played') && last === stamp && Date.now() - Number(at) < 6 * 3600_000) return problems;
     localStorage.setItem('rounds:visit', `${stamp}#${Date.now()}`);
   } catch { /* Storage off: one visit per page load. */ }
   reportError('visit', `${problems.length ? `opened; ${problems.length} check${problems.length === 1 ? '' : 's'} failed` : 'opened; checks ok'}${bootNote ? `; ${bootNote}` : ''}`, { where: 'visit' });
@@ -5308,7 +5310,7 @@ function bootSign() {
   let shown = false;
   try { shown = sessionStorage.getItem('rounds:boot') === '1'; sessionStorage.setItem('rounds:boot', '1'); } catch { /* Shown every load instead. */ }
   const hideSplash = () => native('SplashScreen', 'hide', { fadeOutDuration: 150 }).catch(error => reportError('native', error, { where: 'launch screen' }));
-  const sign = document.querySelector('.topbar .logo');
+  let sign = document.querySelector('.topbar .logo');
   const seconds = value => `${(value / 1000).toFixed(1)} s`;
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const begun = performance.now();
@@ -5316,6 +5318,12 @@ function bootSign() {
   if (shown) return skip('already shown');
   if (!sign || matchMedia('(prefers-reduced-motion: reduce)').matches) return skip('reduced motion');
   if (begun > 3000) return skip(`page ready at ${seconds(begun)}`);
+  // The header's sign has been animating since the page loaded. Stopping SVG animations part way has left a part dim in WebKit
+  // (the phone's self-check, 2026-12-12), so it is swapped for a fresh copy that never animates, waiting unseen in its spot.
+  const still = sign.cloneNode(true);
+  still.classList.add('logo-still', 'boot-waiting');
+  sign.replaceWith(still);
+  sign = still;
   const copy = () => { const node = sign.cloneNode(true); node.classList.remove('boot-waiting', 'logo-still'); node.querySelector('defs')?.remove(); return node; };
   const boot = document.createElement('div');
   boot.className = 'boot-sign';
@@ -5327,18 +5335,40 @@ function bootSign() {
   dark.classList.add('boot-dark');
   boot.append(backdrop, dark);
   document.body.append(boot);
-  sign.classList.add('logo-still', 'boot-waiting');
   // Nothing takes focus while the sign is up: a focused field would open the keyboard and slide the page under it.
   const keepKeyboardDown = event => { if (event.target instanceof Element && event.target.matches('input, textarea, select')) event.target.blur(); };
   document.addEventListener('focusin', keepKeyboardDown, true);
   if (document.activeElement?.matches?.('input, textarea, select')) document.activeElement.blur();
   let over = false;
   let lit = null;
-  const land = () => { document.removeEventListener('focusin', keepKeyboardDown, true); sign.classList.remove('boot-waiting'); boot.remove(); };
+  // Frame timing on this phone, by phase, for the visit record: a stutter shows as long gaps between frames.
+  const gaps = { lighting: [], flight: [] };
+  let phase = null;
+  let landed = false;
+  let lastFrame = 0;
+  const tick = now => {
+    if (phase && lastFrame) gaps[phase].push(now - lastFrame);
+    lastFrame = now;
+    if (!landed) requestAnimationFrame(tick);
+  };
+  const timing = list => list.length ? `${list.length} frames, slowest ${Math.round(Math.max(...list))} ms, ${list.filter(gap => gap > 50).length} over 50 ms` : 'no frames';
+  const dimParts = node => [...node.querySelectorAll('.logo-mug, .logo-arc, .logo-rays, .logo-word tspan')]
+    .filter(part => Number(getComputedStyle(part)[part.tagName === 'tspan' ? 'fillOpacity' : 'opacity']) < 0.99).length;
+  let copyDim = null;
+  const land = () => {
+    if (landed) return;
+    landed = true;
+    document.removeEventListener('focusin', keepKeyboardDown, true);
+    sign.classList.remove('boot-waiting');
+    for (const animation of sign.getAnimations?.() ?? []) animation.cancel();
+    boot.remove();
+    if (lit) bootNote += `, landed at ${seconds(performance.now())}; lighting ${timing(gaps.lighting)}; flight ${timing(gaps.flight)}; dim parts: launch sign ${copyDim ?? '?'}, header ${dimParts(sign)}`;
+  };
   // Without a lit sign to move (no font, or a tap before it lit): fade out and show the header's sign.
   const fade = () => {
     if (over) return;
     over = true;
+    landed = true;
     document.removeEventListener('focusin', keepKeyboardDown, true);
     sign.classList.remove('boot-waiting');
     boot.classList.add('done');
@@ -5348,16 +5378,22 @@ function bootSign() {
     if (over) return;
     over = true;
     lit.classList.add('logo-still');
+    copyDim = dimParts(lit);
     const from = lit.getBoundingClientRect();
     const to = sign.getBoundingClientRect();
     if (!from.width || !to.width || !lit.animate) { land(); return; }
     boot.classList.add('flying');
-    const timing = { duration: 900, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' };
-    const move = lit.animate([{ transform: 'none' }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})` }], timing);
-    backdrop.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    phase = 'flight';
+    const flight = { duration: 900, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' };
+    const move = lit.animate([{ transform: 'none' }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})` }], flight);
+    backdrop.animate([{ opacity: 1 }, { opacity: 0 }], flight);
+    // The last fifth of a second, while it is all but in place, the flying sign hands over to the header's: a cross-fade, so
+    // no single frame swaps one drawing for the other.
+    const handOver = { duration: 200, delay: flight.duration - 200, easing: 'linear', fill: 'forwards' };
+    sign.animate([{ opacity: 0 }, { opacity: 1 }], handOver);
+    lit.animate([{ opacity: 1 }, { opacity: 0 }], handOver);
     move.finished.then(land, land);
-    setTimeout(land, timing.duration + 600);
-    bootNote += `, landed at ${seconds(performance.now() + timing.duration)}`;
+    setTimeout(land, flight.duration + 600);
   };
   boot.addEventListener('pointerdown', () => {
     if (!bootNote) bootNote = 'launch sign skipped: tapped';
@@ -5373,6 +5409,8 @@ function bootSign() {
       if (over) return;
       lit = copy();
       dark.replaceWith(lit);
+      phase = 'lighting';
+      requestAnimationFrame(tick);
       bootNote = `launch sign played (page ${seconds(begun)}, lit at ${seconds(performance.now())})`;
       // Every part strikes on in turn; the last, the rays, settles at 4.68 s. Wait for them all (at most 6 s, in case one
       // never reports), rest lit for a moment, then fly.

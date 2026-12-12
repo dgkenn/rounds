@@ -600,8 +600,9 @@ dialog.qr-dialog { background: #fff; color: #0E1630; width: min(100vw, 560px); m
 .boot-sign.done { opacity: 0; pointer-events: none; }
 .boot-sign.flying { pointer-events: none; }
 .boot-sign.flying .logo { will-change: transform; }
-/* While the launch sign is up, the header's sign waits hidden in its spot, so there is never a second sign on screen. */
-.topbar .logo.boot-waiting { visibility: hidden; }
+/* While the launch sign is up, the header's sign waits unseen in its spot (still drawn, so it is ready), so there is never a
+   second sign on screen; the two cross-fade as the launch sign lands. */
+.topbar .logo.boot-waiting { opacity: 0; }
 /* The rest of the app borrows the glow for one thing only: the primary action. Tabs mark the current one with the underline. */
 .btn-primary { box-shadow: 0 0 14px rgba(92, 225, 230, .35); }
 @media (prefers-reduced-motion: reduce) { .logo, .logo * { animation: none !important; } .logo-mug, .logo-arc, .logo-rays { opacity: 1; } .logo-word tspan { fill-opacity: 1; } }
