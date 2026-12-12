@@ -1,0 +1,63 @@
+# Every test on every push: the node:test suite (money, concurrency, accounts, HTTP, simulation) and the Playwright browser
+# suite. Failing test names are posted as annotations on the commit, so a cloud session can read them without the logs.
+# It uses no secret and only reads the repository.
+name: Tests
+
+on:
+  push:
+    branches: [main, main-h84f36]
+    paths-ignore: ['docs/**', '**/*.md', 'ios-app/ios/**', 'ios-app/plugins/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit and HTTP tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/unit.log"
+      - name: Report failing tests on the commit
+        if: failure()
+        run: |
+          grep -E '^\s*✖ ' "$RUNNER_TEMP/unit.log" | grep -v 'failing tests:' | sed 's/^\s*//' | sort -u | head -n 9 \
+            | while IFS= read -r line; do echo "::error title=npm test::$(printf '%s' "$line" | cut -c1-500)"; done
+
+  browser:
+    name: Browser tests (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - run: npm run demo:build
+      - name: Playwright
+        run: |
+          set -o pipefail
+          npx playwright test --trace off 2>&1 | tee "$RUNNER_TEMP/browser.log"
+      - name: Report failing tests on the commit
+        if: failure()
+        run: |
+          grep -E '^\s+[0-9]+\) ' "$RUNNER_TEMP/browser.log" | sed 's/^\s*//' | sort -u | head -n 9 \
+            | while IFS= read -r line; do echo "::error title=browser test::$(printf '%s' "$line" | cut -c1-500)"; done

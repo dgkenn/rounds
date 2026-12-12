@@ -32,6 +32,21 @@
 - **Re-run** (2026-12-11, Linux cloud container, Node 24): `npm test` 470 tests, 469 pass, 1 skipped, 0 fail; browser suite 117/117. The new WebKit launch frames run only in CI (no WebKit here).
 - **Not verified:** a real iPhone. The launch screen itself (`LaunchScreen.storyboard`) and the hand-over from it can only be seen on a device. Nothing native changed, so no new TestFlight build is needed: the app loads this page from the server.
 
+## Production readiness pass: what we control (2026-12-12, user request: "brainstorm and do all")
+
+- **Sign in with Apple is revoked when an account is deleted.** App Review guideline 5.1.1(v) asks for this, and the app has account deletion.
+  - The Apple code exchange now keeps Apple's refresh token. It is sealed with AES-256-GCM using a key derived from the Sign in with Apple private key (`tokenSealer` in `src/oauth.mjs`), so a database copy or backup holds no usable token. Only the newest grant per account is kept (`apple_grants`).
+  - Deleting the account deletes it at once and queues the revocation (`apple_revocations`). `POST https://appleid.apple.com/auth/revoke` is sent right away for the client the token was issued to: the bundle ID for the app, the Services ID for the website.
+  - A failed revocation is retried after 1 minute, then 10 minutes, then hourly, and given up after 7 days. A token that can no longer be opened (the Apple key was replaced) is dropped.
+  - Test: `accounts.test` "deleting an account revokes its Sign in with Apple grant…". It covers: no readable token in any database file or WAL; the account is gone even while Apple is down; the retry; the request's client ID and signed secret. Mutants caught: token stored readable, no revocation on delete, a failed revocation dropped.
+  - Not verified: against Apple itself (needs a real Apple sign-in). Accounts that signed in before this change have no stored grant to revoke; they get one at their next Apple sign-in.
+- **Compressed static files.** Text files go out with Brotli, else gzip, as the browser accepts (`acceptedEncoding`, `packFile` in `src/server.mjs`).
+  - Each file is compressed once per version and kept in memory, with `Vary: Accept-Encoding` and the same security headers. Fonts and the WASM file are left as they are.
+  - `app.js` falls from about 397 KB to under a third (test: `http.test` "static text files are sent with Brotli or gzip…", which also checks the bytes unpack identical).
+- **`/.well-known/security.txt`** (RFC 9116): contact, a one-year expiry, the canonical URL and the support page. It is served only when `ROUNDS_SUPPORT_EMAIL` is a valid address, so a setting with a line break can't add fields (`legal-pages.test`).
+- **Tests on every push:** `.github/workflows/test.yml` runs `npm test` and the Playwright suite (Chromium) on pushes to `main` and `main-h84f36` and on pull requests. Failing test names become annotations on the commit.
+- **Dependabot** (`.github/dependabot.yml`): weekly update pull requests for the server's npm packages, the iPhone app's packages (Capacitor grouped) and the GitHub Actions. Nothing merges by itself. Square's iPhone SDK stays pinned and is updated by hand.
+
 ## Native Apple Pay in the iPhone app (2026-12-11, user request: "Do this")
 
 - **What it does:** checkout in the app offers Apple Pay again, through the app itself rather than the web page.

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import QRCode from 'qrcode';
@@ -17,7 +18,7 @@ import { createMailer, resetEmail, verificationEmail } from './email.mjs';
 import { barDirectory } from './bars.mjs';
 import { SquarePayments, squareSettings } from './payments/square-provider.mjs';
 import { SquareConnections, SquareConnectError } from './payments/square-connect.mjs';
-import { appleProvider, googleProvider, oauthSettings } from './oauth.mjs';
+import { appleProvider, googleProvider, oauthSettings, tokenSealer } from './oauth.mjs';
 import { ApnsClient, apnsSettings } from './apns.mjs';
 import { businessDate } from './bridge/business-date.mjs';
 import { ClientReportError, cleanReport, clientErrorTag, createReportLimiter, logEntries, serverError } from './client-errors.mjs';
@@ -52,6 +53,23 @@ const files = new Map([
   ['/fonts/instrument-sans-latin-600-normal.woff2', ['fonts/instrument-sans-latin-600-normal.woff2', 'font/woff2']],
   ['/fonts/pacifico-latin-400-normal.woff2', ['fonts/pacifico-latin-400-normal.woff2', 'font/woff2']],
 ]);
+// Text files go out compressed (Brotli, else gzip) when the browser accepts it: app.js is about 400 KB raw and a fifth of
+// that compressed, which matters on bar Wi-Fi and cellular. Compressed once per file version and kept in memory.
+const compressible = /^(text\/|application\/(manifest\+json|json)|image\/svg\+xml)/;
+export function acceptedEncoding(header) {
+  const offered = new Map(String(header ?? '').split(',').map((part) => {
+    const [name, ...params] = part.trim().toLowerCase().split(';');
+    const q = params.map((param) => /^\s*q=([\d.]+)\s*$/.exec(param)?.[1]).find(Boolean);
+    return [name.trim(), q === undefined ? 1 : Number(q)];
+  }));
+  const allowed = (name) => (offered.get(name) ?? offered.get('*') ?? 0) > 0;
+  return allowed('br') ? 'br' : allowed('gzip') ? 'gzip' : null;
+}
+function packFile(content, type) {
+  if (!compressible.test(type) || content.length < 1024) return { raw: content };
+  return { raw: content, br: brotliCompressSync(content, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: content.length } }),
+    gzip: gzipSync(content, { level: 9 }) };
+}
 // URL action → service method. Only these names reach the order service.
 const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
   order: 'orderTabLine', pour: 'pourTabRequest' });
@@ -240,10 +258,32 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     // Square's card field loads its own font from this CloudFront host.
     style: ' https://*.squarecdn.com', font: ' https://*.squarecdn.com https://d1g145x70srn7h.cloudfront.net', img: ' https:',
   } : { script: '', connect: '', frame: '', style: '', font: '', img: '' };
+  const packedFiles = new Map();
+  const bootedAt = Date.now();
+  const securityContact = supportEmail ? normalEmail(supportEmail) : null;
   const providers = identity ? Object.fromEntries([
     oauth.google && ['google', googleProvider(oauth.google, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
     oauth.apple && ['apple', appleProvider(oauth.apple, oauth.fetchImpl ? { fetchImpl: oauth.fetchImpl } : {})],
   ].filter(Boolean)) : {};
+  // Sign in with Apple grants (App Review 5.1.1(v)): Apple's refresh token is sealed before it is stored and revoked when the
+  // account is deleted, retried until Apple accepts it. Never logged.
+  const appleSealer = providers.apple ? tokenSealer(oauth.apple.privateKey) : null;
+  const signInClaims = (claims) => ({ ...claims, appleGrant: appleSealer && claims.refreshToken ? { clientId: claims.clientId, sealed: appleSealer.seal(claims.refreshToken) } : null });
+  let revoking = null;
+  const revokeAppleGrants = ({ now = Date.now() } = {}) => {
+    if (!identity || !providers.apple) return Promise.resolve(0);
+    revoking ??= (async () => {
+      let revoked = 0;
+      for (const due of identity.dueAppleRevocations(now)) {
+        const token = appleSealer.open(due.sealed);
+        const done = token ? await providers.apple.revoke({ token, clientId: due.clientId }) : true;
+        if (token && done) revoked += 1;
+        identity.settleAppleRevocation(due.id, done, now);
+      }
+      return revoked;
+    })().catch((error) => { console.error('Apple token revocation skipped', { error: error?.message }); return 0; }).finally(() => { revoking = null; });
+    return revoking;
+  };
   // Wrong passwords, each locking for 15 minutes: twenty from one address (a bar shares its Wi-Fi address), ten against one
   // account from one address, a hundred against one account from everywhere.
   const addressFailures = new Throttle(20);
@@ -328,6 +368,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
     if (Date.now() - lastSweep > 10 * 60_000) {
       lastSweep = Date.now();
       try { identity?.sweep(); sessions.sweep(); demoWorld?.sessions?.sweep?.(); } catch (error) { console.error('Session sweep skipped', { error: error?.message }); }
+      revokeAppleGrants();
     }
     activeTick = Promise.resolve().then(() => Promise.all([service.tick(), demoWorld?.service.tick()])).then(() => { worker.lastTickAt = clock(); })
       .catch(() => console.error('Recovery worker failed; persisted work remains queued.')).finally(() => { busy = false; }).then(runAlerts);
@@ -715,6 +756,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (action === 'delete') {
             await checked(() => identity.deleteAccount(signedIn, { password: body.password, confirm: body.confirm }));
             service.forgetPerson(signedIn);
+            revokeAppleGrants();
             res.setHeader('Set-Cookie', accountCookie('', null));
             return json(200, { data: { username: null, required: true } });
           }
@@ -966,7 +1008,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           res.setHeader('Set-Cookie', binderCookie(''));
           throw fail(400, 'SIGN_IN_FAILED', 'Apple could not confirm that sign-in. Try again.');
         }
-        res.setHeader('Set-Cookie', [binderCookie(''), ...accountCookie(identity.createSession(identity.externalSignIn(claims), pending.remember), pending.remember)]);
+        res.setHeader('Set-Cookie', [binderCookie(''), ...accountCookie(identity.createSession(identity.externalSignIn(signInClaims(claims)), pending.remember), pending.remember)]);
         return json(200, { data: { signedIn: true } });
       }
       const auth = /^\/auth\/(google|apple)\/(start|callback)$/.exec(path);
@@ -993,7 +1035,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
             else if (!pending) target = '/#sign-in-error=expired';
             else {
               const claims = await provider.finish({ code: params.get('code'), redirectUri, verifier: pending.verifier, nonce: pending.nonce, user: params.get('user') });
-              cookies.push(...accountCookie(identity.createSession(identity.externalSignIn(claims), pending.remember), pending.remember));
+              cookies.push(...accountCookie(identity.createSession(identity.externalSignIn(signInClaims(claims)), pending.remember), pending.remember));
               target = '/';
             }
           } catch (error) {
@@ -1010,6 +1052,11 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
         return res.end(applePayDomainAssociation);
       }
+      // RFC 9116: where to report a security problem. Only served when a support email is set; it expires a year after start.
+      if (req.method === 'GET' && path === '/.well-known/security.txt' && securityContact) {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'max-age=86400' });
+        return res.end(`Contact: mailto:${securityContact}\nExpires: ${new Date(bootedAt + 365 * 86_400_000).toISOString()}\nPreferred-Languages: en\nCanonical: ${siteOrigin}/.well-known/security.txt\nPolicy: ${siteOrigin}/support\n`);
+      }
       // Universal links for the iPhone app (Apple fetches this from its CDN). Sign-in returns, the API and the store pages stay
       // in the browser; everything else (the bar's QR, pickup links) opens the app when it is installed.
       if (req.method === 'GET' && path === '/.well-known/apple-app-site-association' && appLinksFile) {
@@ -1019,12 +1066,21 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       if (req.method !== 'GET' || !files.has(path)) throw fail(404, 'NOT_FOUND', 'That page does not exist.');
       const [name, type, cache] = files.get(path);
       if (cache) res.setHeader('Cache-Control', cache);
-      let content = await readFile(resolve(root, 'public', name));
-      // The contact line: ROUNDS_SUPPORT_EMAIL when set (escaped; it is server configuration, not user input).
-      if (name === 'privacy.html' || name === 'support.html') content = content.toString('utf8').replaceAll('{{SUPPORT_CONTACT}}', supportContact);
+      const file = resolve(root, 'public', name);
+      const version = (await stat(file)).mtimeMs;
+      let packed = packedFiles.get(name);
+      if (packed?.version !== version) {
+        let content = await readFile(file);
+        // The contact line: ROUNDS_SUPPORT_EMAIL when set (escaped; it is server configuration, not user input).
+        if (name === 'privacy.html' || name === 'support.html') content = Buffer.from(content.toString('utf8').replaceAll('{{SUPPORT_CONTACT}}', supportContact));
+        packed = { version, ...packFile(content, type) };
+        packedFiles.set(name, packed);
+      }
       if (name === 'sw.js') res.setHeader('Service-Worker-Allowed', '/');
-      res.writeHead(200, { 'Content-Type': type });
-      res.end(content);
+      const encoding = packed.br ? acceptedEncoding(req.headers['accept-encoding']) : null;
+      const body = encoding ? packed[encoding] : packed.raw;
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length, ...(packed.br && { Vary: 'Accept-Encoding' }), ...(encoding && { 'Content-Encoding': encoding }) });
+      res.end(body);
     } catch (error) {
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
       // A body that was too large is left unread: close the connection after answering, or the client's next request on it
@@ -1048,7 +1104,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   return {
-    server, service, sessions, mailer, alerts, diagnostics,
+    server, service, sessions, mailer, alerts, diagnostics, revokeAppleGrants,
     async listen(port = 4317) { await new Promise((accept, reject) => { server.once('error', reject); server.listen(port, host, accept); }); await tick(); return `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`; },
     toastMode: toast.mode,
     async close() { if (timer) clearInterval(timer); if (squareTimer) clearInterval(squareTimer); if (watchdog) clearInterval(watchdog); if (server.listening) await new Promise(resolve => {
@@ -1056,7 +1112,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       // A browser may hold spare connections that never carry a request; give in-flight requests a second, then drop the rest.
       server.closeIdleConnections();
       setTimeout(() => server.closeAllConnections(), 1000).unref();
-    }); await activeTick; await alerts.idle(); sessions.close(); diagnostics.close(); service.close(); connections?.close(); toast.simulator?.close();
+    }); await activeTick; await alerts.idle(); await revoking; sessions.close(); diagnostics.close(); service.close(); connections?.close(); toast.simulator?.close();
       if (demoWorld) { demoWorld.sessions.close(); demoWorld.service.close(); demoWorld.toast.simulator?.close(); } },
   };
 }

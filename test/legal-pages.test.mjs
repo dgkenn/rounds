@@ -35,3 +35,20 @@ test('without a support email the pages point guests to the bar staff', async (t
   assert.ok(page.includes('Ask the staff at your bar'));
   assert.ok(!page.includes('mailto:'));
 });
+
+// RFC 9116: a security contact with an expiry, only when a support email is set.
+test('/.well-known/security.txt names the support email and expires within a year', async (t) => {
+  const url = await start(t, { supportEmail: 'Help@Example.com' });
+  const response = await fetch(`${url}/.well-known/security.txt`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/plain/);
+  const text = await response.text();
+  assert.match(text, /^Contact: mailto:help@example\.com$/m);
+  const expires = Date.parse(/^Expires: (.+)$/m.exec(text)[1]);
+  assert.ok(expires > Date.now() + 300 * 86_400_000 && expires <= Date.now() + 366 * 86_400_000);
+  assert.match(text, /^Canonical: http:\/\/.+\/\.well-known\/security\.txt$/m);
+  // A setting with a line break can't add fields; with no email there is no file.
+  const broken = await start(t, { supportEmail: 'help@example.com\nPolicy: https://evil.example' });
+  assert.equal((await fetch(`${broken}/.well-known/security.txt`)).status, 404);
+  assert.equal((await fetch(`${await start(t)}/.well-known/security.txt`)).status, 404);
+});

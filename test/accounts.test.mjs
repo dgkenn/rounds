@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, verify } from 'node:crypto';
@@ -48,7 +48,7 @@ async function setup(t, options = {}) {
     assert.equal(result.status, 201, JSON.stringify(result.body));
     return result.body.data;
   };
-  return { app, url, call, cookieOf, ownerCookie, ownerManager, session, signUp, invite, placeOrder };
+  return { app, url, dataDir, call, cookieOf, ownerCookie, ownerManager, session, signUp, invite, placeOrder };
 }
 
 test('guests sign up with email, sign in again by email, and cannot reuse an email or a short password', async (t) => {
@@ -341,6 +341,56 @@ test('Apple sign-in from the iPhone app: the code is exchanged for the bundle ID
   assert.equal((await call('/api/account', { cookie: cookieOf(back) })).body.data.email, 'ios@privaterelay.appleid.com');
   // Cross-site posts are refused like every other POST.
   assert.equal((await call('/auth/apple/native/start', { headers: { 'Sec-Fetch-Site': 'cross-site' }, body: {} })).status, 403);
+});
+
+// App Review 5.1.1(v): deleting an account that signed in with Apple must revoke the app's Apple tokens. Rounds keeps Apple's
+// refresh token for that (sealed with a key derived from the Apple private key, never stored readable) and revokes it on delete.
+test('deleting an account revokes its Sign in with Apple grant, retrying until Apple accepts, and keeps no readable token', async (t) => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const apple = { servicesId: 'com.example.rounds.web', bundleId: 'com.example.rounds', teamId: 'TEAM123456', keyId: 'KEY1234567', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  const calls = [];
+  let nonce = null;
+  let revokeStatus = 500;
+  const fetchImpl = async (url, init) => {
+    const form = new URLSearchParams(init.body);
+    calls.push({ url, form });
+    if (url === 'https://appleid.apple.com/auth/revoke') return new Response('', { status: revokeStatus });
+    const claims = { iss: 'https://appleid.apple.com', aud: form.get('client_id'), sub: 'apple-del-1', email: 'del@privaterelay.appleid.com', email_verified: true, nonce, exp: Math.floor(Date.now() / 1000) + 600 };
+    return new Response(JSON.stringify({ id_token: unsignedToken(claims), refresh_token: `rt-${form.get('code')}` }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const { app, call, cookieOf, dataDir } = await setup(t, { oauth: { google: null, apple, fetchImpl } });
+  const signIn = async (code) => {
+    const started = (await call('/auth/apple/native/start', { body: { remember: true } }));
+    nonce = started.body.data.nonce;
+    return call('/auth/apple/native/finish', { cookie: cookieOf(started, 'rounds_signin'), body: { state: started.body.data.state, code } });
+  };
+  await signIn('first-code');
+  // A later sign-in replaces the grant: only the newest refresh token is kept and revoked.
+  const done = await signIn('second-code');
+  assert.equal(done.status, 200);
+  // The refresh token is never written readable, in any database file or its write-ahead log.
+  for (const name of await readdir(dataDir)) {
+    const bytes = await readFile(join(dataDir, name)).catch(() => Buffer.alloc(0));
+    assert.equal(bytes.includes('rt-second-code'), false, name);
+    assert.equal(bytes.includes('rt-first-code'), false, name);
+  }
+  // Apple is down when the account is deleted: the account is still deleted at once, and the revocation waits.
+  const deleted = await call('/api/account/delete', { cookie: cookieOf(done), body: { confirm: 'DELETE' } });
+  assert.equal(deleted.status, 200);
+  assert.equal((await call('/api/account', { cookie: cookieOf(done) })).status, 401);
+  await app.revokeAppleGrants();
+  const revokes = () => calls.filter((entry) => entry.url === 'https://appleid.apple.com/auth/revoke');
+  assert.ok(revokes().length >= 1);
+  const asked = revokes().at(-1).form;
+  assert.deepEqual([asked.get('token'), asked.get('token_type_hint'), asked.get('client_id')], ['rt-second-code', 'refresh_token', apple.bundleId]);
+  assert.equal(JSON.parse(Buffer.from(asked.get('client_secret').split('.')[1], 'base64url')).sub, apple.bundleId);
+  // Once Apple answers, the retry succeeds and nothing is left to revoke.
+  revokeStatus = 200;
+  const before = revokes().length;
+  assert.equal(await app.revokeAppleGrants({ now: Date.now() + 2 * 3600_000 }), 1);
+  assert.equal(revokes().length, before + 1);
+  assert.equal(await app.revokeAppleGrants({ now: Date.now() + 4 * 3600_000 }), 0);
+  assert.equal(revokes().length, before + 1);
 });
 
 test('Apple sign-in from the app is off when Apple sign-in is not set up', async (t) => {
