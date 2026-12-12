@@ -124,14 +124,24 @@ test('restore drill from a Litestream file replica matches the live data', { ski
   writeFileSync(config, `dbs:\n${names.map((name) => `  - path: ${join(data, `${name}.sqlite`)}\n    replica:\n      type: file\n      path: ${join(dir, 'replica', name)}\n`).join('')}`);
   const port = await freePort();
   const child = spawn(litestream, ['replicate', '-config', config, '-exec', `node ${join(root, 'src', 'server.mjs')}`],
-    { env: { PATH: process.env.PATH, HOME: dir, ROUNDS_DATA_DIR: data, PORT: String(port), HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = new Promise((accept) => child.once('exit', accept));
-  t.after(() => child.kill('SIGKILL'));
-  await new Promise((accept) => { let text = ''; const read = (chunk) => { text += chunk; if (text.includes('Rounds is ready')) accept(); }; child.stdout.on('data', read); child.stderr.on('data', read); });
-  await evening(`http://127.0.0.1:${port}`);
-  await new Promise((accept) => setTimeout(accept, 3000)); // the worker syncs POS; Litestream ships each second
-  child.kill('SIGTERM'); // Litestream stops the server, then does a last sync
-  await exited;
+    { env: { PATH: process.env.PATH, HOME: dir, ROUNDS_TEST_MENU: 'fixture', ROUNDS_DATA_DIR: data, PORT: String(port), HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = new Promise((accept) => child.once('close', accept));
+  try {
+    await new Promise((accept, reject) => {
+      let text = '';
+      const read = (chunk) => { text += chunk; if (text.includes('Rounds is ready')) accept(); };
+      child.stdout.on('data', read);
+      child.stderr.on('data', read);
+      child.once('error', reject);
+      child.once('close', () => reject(new Error('Litestream exited before the server was ready.')));
+    });
+    await evening(`http://127.0.0.1:${port}`);
+    await new Promise((accept) => setTimeout(accept, 3000)); // the worker syncs POS; Litestream ships each second
+  } finally {
+    // Even a failed assertion must stop the server. SIGKILL would leave the app running with its output pipes open.
+    child.kill('SIGTERM');
+    await exited;
+  }
   const out = join(dir, 'drill');
   const result = run(['--config', config, '--out', out, '--litestream', litestream, '--port', String(await freePort())]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
