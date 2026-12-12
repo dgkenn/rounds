@@ -26,7 +26,7 @@
     "mutation": "ROUNDS_TEST_MENU=fixture stryker run"
   },
   "dependencies": {
-    "@simplewebauthn/server": "13.3.3",
+    "@simplewebauthn/server": "14.2.0",
     "qrcode": "1.5.4"
   },
   "devDependencies": {
