@@ -79,9 +79,9 @@ function packFile(content, type) {
     gzip: gzipSync(content, { level: 9 }) };
 }
 // URL action → service method. Only these names reach the order service.
-const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
+const tabActions = Object.freeze({ scan: 'scanTab', drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
   order: 'orderTabLine', pour: 'pourTabRequest' });
-const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
+const orderActions = Object.freeze({ scan: 'scanOrder', claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve',
   remake: 'remakeRound', dispute: 'openDispute' });
 // URL action → close-out service method.
@@ -983,7 +983,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
         if (req.method === 'POST' && path === '/api/push/subscribe') return json(200, { data: svc.subscribePush(actor, await bodyOf(req)) });
         if (req.method === 'GET' && path === '/api/tabs') return json(200, { data: svc.listTabs(actor) });
         if (req.method === 'POST' && path === '/api/tabs') { adultOnly(); return json(201, { data: await svc.openTab(actor, await bodyOf(req)) }); }
-        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|ask|card|order|pour|qr))?$/.exec(path);
+        const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(scan|drinks|remove|tip|raise|close|ask|card|order|pour|qr))?$/.exec(path);
         if (tabRoute) {
           const [, id, action] = tabRoute;
           if (req.method === 'GET' && !action) return json(200, { data: svc.getTab(actor, id) });
@@ -997,7 +997,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           }
           if (req.method === 'POST' && action && action !== 'qr') return json(200, { data: await svc[tabActions[action]](actor, id, await bodyOf(req)) });
         }
-        const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|remake|dispute|events|qr))?$/.exec(path);
+        const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(scan|claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|remake|dispute|events|qr))?$/.exec(path);
         if (match) {
           const [, id, action] = match;
           if (req.method === 'GET' && !action) return json(200, { data: svc.getOrder(actor, id) });
@@ -1005,7 +1005,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
           if (req.method === 'GET' && action === 'qr') {
             if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
             const order = svc.getOrder(actor, id);
-            if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
+            if (!order.claimToken) throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available.');
             // A link to this app, so a bar device's own camera app can open the order. The code is in the fragment: browsers never send it.
             // Full four-module quiet zone and quartile error correction: scans through glare, cracks and a dim screen.
             const svg = await QRCode.toString(`${siteOrigin}/#claim=${order.id}.${order.claimToken}.${actor.venueId}`, { type: 'svg', margin: 4, errorCorrectionLevel: 'Q' });

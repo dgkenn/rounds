@@ -109,3 +109,55 @@ test('a manager sets Preferences: IDs at the door, no phone ordering, tabs only'
   await expect(page.getByText('I checked this guest’s ID and can serve them.')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('a bar that takes tab orders in person offers neither card saving nor phone ordering when disabled', async ({ page }) => {
+  app.service.updateConfig(manager, { tabSelfOrder: false, tabSavedCards: false, roundsEnabled: false });
+  await page.goto(address);
+  await expect(page.getByText('This bar runs tabs only.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Tab', exact: true }).click();
+  await page.getByRole('button', { name: 'Open a tab', exact: true }).click();
+  await expect(page.locator('#save-card')).toHaveCount(0);
+  await page.getByLabel('First name').fill('Maya');
+  await page.getByLabel('Last name').fill('Chen');
+  await page.getByRole('button', { name: 'Open tab', exact: true }).click();
+  await expect(page.getByText('Your tab is open', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Find a drink to order')).toHaveCount(0);
+});
+
+test('the next drink fits using the original tab tax and rounding the entire tab including pending requests', async ({ page }) => {
+  // Two $11 drinks at 6.25% tax and 25% tip plus the fee use exactly $29.87.
+  app.service.updateConfig(manager, { tabHold: 2987, maxOpenRounds: 1 });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Tab', exact: true }).click();
+  await page.getByRole('button', { name: 'Open a tab', exact: true }).click();
+  await page.getByLabel('First name').fill('Maya');
+  await page.getByLabel('Last name').fill('Chen');
+  await page.getByRole('button', { name: 'Open tab', exact: true }).click();
+  await page.getByLabel('Find a drink to order').fill('vodka soda');
+  const order = page.getByRole('button', { name: 'Order Vodka soda on your tab' });
+  await order.click();
+  await expect(page.locator('.tab-requests')).toContainText('Vodka soda');
+  await expect(order).toBeDisabled();
+  app.service.updateConfig(manager, { taxBps: 2500, maxOpenRounds: 2 });
+  await expect(order).toBeEnabled({ timeout: 12000 });
+  await order.click();
+  await expect(page.getByRole('button', { name: 'Cancel Vodka soda' })).toHaveCount(2);
+  expect(app.service.listTabs(manager)[0].headroom).toBe(0);
+  await page.getByRole('button', { name: '20%', exact: true }).click();
+  await expect(page.getByText('Ready to close. No drinks to charge.')).toBeVisible();
+});
+
+test('staff tabs stay out of the guest view when its first tab refresh fails', async ({ page }) => {
+  await app.service.openTab({ venueId: manager.venueId, role: 'customer', id: 'another-guest' },
+    { idempotencyKey: 'other-tab', firstName: 'Sam', lastName: 'Example' });
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Bartender', exact: true }).click();
+  await page.getByRole('button', { name: /^Tabs/ }).click();
+  await expect(page.locator('.tab-row')).toContainText('Example');
+  await page.route('**/api/tabs', route => route.abort());
+  await page.getByRole('button', { name: 'Customer', exact: true }).click();
+  await page.getByRole('button', { name: 'Tab', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Open a tab', exact: true })).toBeVisible();
+  await expect(page.getByText('Example')).toHaveCount(0);
+});

@@ -69,4 +69,13 @@ test('once the bartender takes the order, the guest screen fills with the order 
     return result;
   }));
   for (const [color, foreground, background] of ratios) expect(contrast(foreground, background), color).toBeGreaterThanOrEqual(7);
+
+  // A guest who reloads after preparation can still present the QR for the scanned hand-off.
+  const bartender = { id: 'bartender-a', venueId: 'oconnors', role: 'bartender' };
+  const [order] = app.service.listOrders(bartender);
+  await app.service.prepare(bartender, order.id, { itemId: order.items[0].id, version: order.version, prepared: true });
+  await guest.reload();
+  await guest.getByRole('button', { name: /^My orders/ }).click();
+  await guest.getByRole('button', { name: 'Show pickup QR', exact: true }).click();
+  await expect(guest.getByRole('img', { name: 'Enlarged pickup QR for the bartender' })).toBeVisible();
 });

@@ -110,3 +110,42 @@ test('with Square on, Google Pay uses its own button and sends a Google Pay toke
   await expect(page.locator('.pickup-hero')).toBeVisible();
   expect([...square.payments.values()][0].source_id).toBe('cnon:google-pay-ok');
 });
+
+test('a delayed card response cannot pay for a changed round', async ({ page }) => {
+  await page.route('https://sandbox.web.squarecdn.com/v1/square.js', route => route.fulfill({
+    contentType: 'text/javascript', body: fakeSdk.replace('async tokenize() { return document', 'async tokenize() { await new Promise(resolve => window.finishCard = resolve); return document'),
+  }));
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  await page.getByLabel('First name', { exact: true }).fill('Sam');
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
+  await page.getByLabel('Card number').fill('4111 1111 1111 1111');
+  await page.getByRole('button', { name: /Hold .* and place round/ }).click();
+  await page.waitForFunction(() => !!window.finishCard);
+  const amount = await page.locator('#pay-submit').textContent();
+  await page.getByRole('button', { name: '25%', exact: true }).click();
+  await expect(page.locator('#pay-submit')).not.toHaveText(amount);
+  await page.evaluate(() => window.finishCard());
+  await expect(page.locator('#pay-error')).toContainText('changed');
+  expect(square.payments.size).toBe(0);
+});
+
+test('a failed payment settings request is retried before service is enabled', async ({ page }) => {
+  let calls = 0;
+  await page.route('**/api/payment-options', route => {
+    calls += 1;
+    if (calls === 1) return route.abort();
+    if (calls === 2) return route.fulfill({ json: { data: { provider: 'square_live', live: false } } });
+    return route.continue();
+  });
+  await page.goto(address);
+  await expect.poll(() => calls).toBeGreaterThan(1);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('.mode-pill')).toHaveText('Sandbox', { timeout: 10000 });
+  expect(calls).toBeGreaterThan(2);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  await expect(page.getByLabel('Card number')).toBeVisible();
+  await expect(page.getByText(/Place demo order/)).toHaveCount(0);
+});

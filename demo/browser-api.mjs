@@ -12,10 +12,10 @@ import { ToastClient } from '../src/bridge/toast/client.mjs';
 import { createToastAdapter } from '../src/bridge/toast/adapter.mjs';
 import { entryMistakes, SIMULATED_TOAST_CREDENTIALS, ToastSimulator } from '../src/bridge/toast/simulator.mjs';
 
-const orderActions = Object.freeze({ claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
+const orderActions = Object.freeze({ scan: 'scanOrder', claim: 'claim', prepare: 'prepare', serve: 'serve', transfer: 'transfer', cancel: 'cancel',
   refund: 'refund', confirm: 'confirm', issue: 'reportIssue', resume: 'resumeService', unserve: 'unserve',
   remake: 'remakeRound', dispute: 'openDispute' });
-const tabActions = Object.freeze({ drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
+const tabActions = Object.freeze({ scan: 'scanTab', drinks: 'pourTabLine', remove: 'removeTabLine', tip: 'requestTabClose', raise: 'raiseTabHold', close: 'closeTab', ask: 'askGuestToClose', card: 'forgetTabCard',
   order: 'orderTabLine', pour: 'pourTabRequest' });
 const closeoutActions = Object.freeze({ entered: 'markCloseoutEntered', verify: 'verifyCloseoutNow', waive: 'waiveCloseout' });
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
@@ -42,6 +42,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
       for (const line of logLines(report, { world: 'demo', who: working ? { role: working.role, venueId: working.venueId } : null })) clientErrorLog(line);
       return { status: 202, data: { received: report.errors.length } };
     }
+    if (method === 'GET' && path === '/api/payment-options') return { data: { provider: 'simulator', methods: ['simulated'] } };
     if (method === 'GET' && path === '/api/account') return { data: { username: null, required: false } };
     if (method === 'GET' && path === '/api/sign-in-options') return { data: { required: false, signUp: false, google: false, apple: false, venues: { [defaultVenueId]: venues[defaultVenueId] } } };
     // Owner sign-in is never on in the demo, as on a local server without it.
@@ -132,7 +133,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
     if (method === 'POST' && path === '/api/push/subscribe') return { data: service.subscribePush(actor, body) };
     if (method === 'GET' && path === '/api/tabs') return { data: service.listTabs(actor) };
     if (method === 'POST' && path === '/api/tabs') return { status: 201, data: await service.openTab(actor, body) };
-    const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(drinks|remove|tip|raise|close|ask|card|order|pour|qr))?$/.exec(path);
+    const tabRoute = /^\/api\/tabs\/([a-zA-Z0-9_-]+)(?:\/(scan|drinks|remove|tip|raise|close|ask|card|order|pour|qr))?$/.exec(path);
     if (tabRoute) {
       const [, id, action] = tabRoute;
       if (method === 'GET' && !action) return { data: service.getTab(actor, id) };
@@ -146,7 +147,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
       }
       if (method === 'POST' && action && action !== 'qr') return { data: await service[tabActions[action]](actor, id, body) };
     }
-    const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|remake|dispute|events|qr))?$/.exec(path);
+    const match = /^\/api\/orders\/([a-zA-Z0-9_-]+)(?:\/(scan|claim|prepare|serve|transfer|cancel|refund|confirm|issue|resume|unserve|remake|dispute|events|qr))?$/.exec(path);
     if (match) {
       const [, id, action] = match;
       if (method === 'GET' && !action) return { data: service.getOrder(actor, id) };
@@ -154,7 +155,7 @@ export function createDemoApi({ clientErrorLog = (line) => console.warn(line) } 
       if (method === 'GET' && action === 'qr') {
         if (actor.role !== 'customer') throw fail(403, 'FORBIDDEN', 'Pickup codes belong to the customer.');
         const order = service.getOrder(actor, id);
-        if (!order.claimToken || order.payment.state !== 'authorization_confirmed') throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available for claim.');
+        if (!order.claimToken) throw fail(409, 'QR_UNAVAILABLE', 'This pickup code is no longer available.');
         // Same shape as the server: a link back to this page where the page has a web address, the plain claim text otherwise.
         const page = /^https?:$/.test(globalThis.location?.protocol ?? '') ? `${location.origin}${location.pathname}` : null;
         const text = page ? `${page}#claim=${order.id}.${order.claimToken}.${actor.venueId}` : `rounds:claim:${order.id}:${order.claimToken}`;

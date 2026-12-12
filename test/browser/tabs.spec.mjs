@@ -249,3 +249,21 @@ test('a guest who saves their card never has to approve more room: the bartender
   await expect(guest.getByText(/is saved for this tab/)).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('opening a tab with a round in the basket never submits that round', async ({ page }) => {
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Tab', exact: true }).click();
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/api\/(orders|tabs)$/.test(request.url())) writes.push(new URL(request.url()).pathname);
+  });
+  await page.getByRole('button', { name: 'Open a tab', exact: true }).click();
+  await page.getByLabel('First name').fill('Maya');
+  await page.getByLabel('Last name').fill('Chen');
+  await page.getByRole('button', { name: 'Open tab', exact: true }).click();
+  await expect(page.getByText('Your tab is open', { exact: true })).toBeVisible();
+  expect(writes).toEqual(['/api/tabs']);
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await expect(page.locator('.bag-row')).toHaveCount(1);
+});

@@ -99,3 +99,20 @@ test('a lost checkout response and a throttled retry reuse one authorization req
   expect(bodies[2]).toEqual(bodies[0]);
   expect(app.service.simulator.effects('oconnors').filter(effect => effect.kind === 'authorize')).toHaveLength(1);
 });
+
+test('a definitive checkout refusal leaves the basket editable instead of requiring a retry', async ({ page }) => {
+  await page.goto(address);
+  await page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true }).click();
+  await page.getByRole('button', { name: 'Check out your round' }).click();
+  await page.getByLabel('First name', { exact: true }).fill('Sam');
+  await page.getByLabel('Last name', { exact: true }).fill('Okafor');
+  await page.route('**/api/orders', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await route.fulfill({ status: 409, json: { error: { code: 'payments_not_connected', message: 'Payments unavailable.' } } });
+  });
+  await page.getByRole('button', { name: /^Place demo order · / }).click();
+  await expect(page.getByText('Payments unavailable.', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Check out your round' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Retry authorization' })).toHaveCount(0);
+});

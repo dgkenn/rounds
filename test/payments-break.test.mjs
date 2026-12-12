@@ -250,6 +250,7 @@ test('break: customer confirmation, replays and staff reads never create a provi
 
 test('break: a provider claiming success for another amount, order or payment never confirms capture', async (t) => {
   for (const forge of [
+    (evidence) => ({ ...evidence, result: null }),
     (evidence) => ({ ...evidence, result: { ...evidence.result, amount: evidence.result.amount - 1 } }),
     (evidence) => ({ ...evidence, result: { ...evidence.result, providerId: 'someone-elses-payment' } }),
     (evidence) => ({ ...evidence, kind: 'authorize' }),

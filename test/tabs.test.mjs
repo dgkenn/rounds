@@ -653,3 +653,42 @@ test('game round: a tab’s tip goes to the bartender who poured most of it, not
   const closed = await service.closeTab(other, tab.id, { version: service.getTab(other, tab.id).version });
   assert.equal(service.getOrder(manager, closed.order.id).ownerId, 'bartender-a');
 });
+
+test('a hold uses the amount the phone approved, even when the bar changes its settings', async t => {
+  const { service } = setup(t);
+  const request = open({ expectedHold: 6000 });
+  service.updateConfig(manager, { tabHold: 9000 });
+  await assert.rejects(service.openTab(guest, request), code('hold_changed'));
+  assert.equal(service.simulator.effects(venueId).length, 0);
+  const revised = { ...request, expectedHold: 9000 };
+  const tab = await service.openTab(guest, revised);
+  service.updateConfig(manager, { tabHold: 6000 });
+  assert.equal((await service.openTab(guest, revised)).id, tab.id);
+  await assert.rejects(service.openTab(guest, request), code('idempotency_conflict'));
+  await assert.rejects(service.openTab(guest, { ...revised, saveCard: true }), code('idempotency_conflict'));
+  assert.equal(service.simulator.effects(venueId).length, 1);
+});
+
+test('a delayed tip cannot approve drinks added after the guest reviewed the tab', async t => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  const first = service.addTabLine(bartender, tab.id, drink());
+  const second = service.addTabLine(bartender, tab.id, drink());
+  assert.throws(() => service.requestTabClose(guest, tab.id, { version: first.version, tipBps: 1500 }), code('stale_version'));
+  assert.equal(service.getTab(guest, tab.id).tipChosen, false);
+  assert.equal(service.requestTabClose(guest, tab.id, { version: second.version, tipBps: 1500 }).tipBps, 1500);
+});
+
+test('an empty tab reports the release of the active hold only after provider confirmation', async t => {
+  const { service } = setup(t);
+  const tab = await service.openTab(guest, open());
+  const raised = await service.raiseTabHold(guest, tab.id, { amount: 8000, idempotencyKey: randomUUID() });
+  service.simulator.armFault('void', 'unavailable');
+  const closed = await service.closeTab(bartender, tab.id, { version: raised.version, defaultTip: true });
+  assert.equal(closed.releaseState, 'unknown');
+  assert.equal(service.getTab(guest, tab.id).releaseState, 'unknown');
+  assert.equal(service.moneyInFlight(venueId), true);
+  await service.tick({ force: true });
+  assert.equal(service.getTab(guest, tab.id).releaseState, 'succeeded');
+  assert.equal(service.moneyInFlight(venueId), false);
+});

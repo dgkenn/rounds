@@ -318,7 +318,7 @@ const hosted = () => Boolean(state.account?.required) && !state.demo;
 // or the bartender to another bar.
 const sessionKey = (role = state.role, staff = state.staff) => state.demo ? `demo-session:${state.venueId}:${role}${role === 'bartender' ? `:${staff}` : ''}` : hosted()
   ? `session:${state.account.userId}:${state.venueId}:${role}` : `session:${state.venueId}:${role}${role === 'bartender' ? `:${staff}` : ''}`;
-const catalogKey = () => `catalog:${state.venueId}`;
+const catalogKey = () => `${state.demo ? 'demo-' : ''}catalog:${state.venueId}${state.role === 'customer' ? '' : ':staff'}`;
 // The bars come from the server (src/venues.mjs); the first is the default where no bar was picked.
 // Offline (no bar list from the server) it is the bar this device last opened, so a reload reopens it with its saved work.
 const firstBar = () => Object.keys(state.options?.venues ?? {})[0] ?? remembered('last-venue', null);
@@ -680,6 +680,16 @@ async function getSession(role, staff) {
   return navigator.locks?.request(`rounds:${key}`, loadOrCreate) ?? loadOrCreate();
 }
 
+// Clear before the first render. A failed optional poll must never fall back to a previous role's or bar's data.
+function clearWorkspaceViews() {
+  Object.assign(state, { menu: [], config: null, tabs: [], openTab: '', tabChecked: new Set(), tabOrderSearch: '', tabLookup: '',
+    tabDrinkSearch: '', guest: null, guestResults: null, guestQuery: '', comp: null, remakes: [], grants: {}, refunds: {},
+    olderOrders: [], olderBefore: undefined, menuSource: null, closeouts: null, closeoutDraft: null, staffAdmin: null,
+    inviteLink: null, directory: [], squareConnection: null, venueQr: '', spotQr: null, bridge: null });
+  for (const url of state.qrUrls.values()) URL.revokeObjectURL(url);
+  state.qrUrls.clear();
+}
+
 let workspaceVersion = 0;
 async function loadWorkspace() {
   const version = ++workspaceVersion;
@@ -693,7 +703,7 @@ async function loadWorkspace() {
   state.orders = [];
   state.basket = { ...basketDefault };
   state.dashboard = null;
-  Object.assign(state, { olderOrders: [], olderBefore: undefined, menuSource: null, closeouts: null, closeoutDraft: null, staffAdmin: null, inviteLink: null, directory: role === 'customer' ? [] : state.directory });
+  clearWorkspaceViews();
   state.lookup = '';
   state.scanToken = '';
   state.scanOrder = '';
@@ -704,8 +714,6 @@ async function loadWorkspace() {
     if (version !== workspaceVersion) return;
     // Another bar's menu is never shown here, not even for a moment while this bar's loads.
     if (menu) [state.menu, state.config] = [menu.items, menu.config];
-    else if (state.menuVenue !== state.venueId) [state.menu, state.config] = [[], null];
-    state.menuVenue = state.venueId;
     state.menuCached = Boolean(menu);
     state.session = savedSession;
     if (savedSession) await restoreWorkspace(version, savedSession.actor);
@@ -722,7 +730,6 @@ async function loadWorkspace() {
     render();
     if (role !== 'customer' && state.session) { loadDirectory(version); loadGrants(version); }
     await refresh({ quiet: false });
-    await consumeClaimLink();
   } catch (error) {
     if (version !== workspaceVersion) return;
     if (state.demo && error.status === 401) return renewDemo();
@@ -742,7 +749,7 @@ async function loadGrants(version) {
     if (version !== workspaceVersion) return;
     state.grants = grants && typeof grants === 'object' ? grants : {};
     render();
-  } catch { state.grants = {}; }
+  } catch { if (version === workspaceVersion) state.grants = {}; }
 }
 
 // Staff names for transfers, tips and the event log.
@@ -755,6 +762,9 @@ async function loadDirectory(version) {
   } catch { /* Names fall back to the stored ids. */ }
 }
 
+const keepPickupQr = order => !order.closedAt && (!order.ownerId ||
+  (order.fulfillment === 'ready' && order.payment.state === 'capture_confirmed'));
+
 async function restoreWorkspace(version, actor) {
   const [orders, local] = await Promise.all([
     read(accountKey('orders', actor), []),
@@ -766,8 +776,9 @@ async function restoreWorkspace(version, actor) {
   if (actor.role === 'customer') {
     state.basket = normalizedBasket(local);
     const saved = await read(accountKey('qr', actor), {});
+    if (version !== workspaceVersion) return;
     for (const [id, svg] of Object.entries(saved ?? {})) {
-      if (!state.qrUrls.has(id) && typeof svg === 'string' && orders.some(order => order.id === id && !order.ownerId && !order.closedAt)) {
+      if (!state.qrUrls.has(id) && typeof svg === 'string' && orders.some(order => order.id === id && keepPickupQr(order))) {
         state.qrUrls.set(id, URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })));
       }
     }
@@ -811,8 +822,17 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
   const { token, actor } = state.session;
   let rerender = forceRender;
   try {
-    // Staff send their session so the menu call returns the full venue settings; guests get the public part.
-    const tasks = [request('/menu', { token: actor.role === 'customer' && !state.demo ? null : token, conditional: true }), request('/orders', { token }),
+    // A failed settings fetch must never turn a real charge into a button labelled demo.
+    if (!state.payOptions) {
+      const options = await readPaymentOptions();
+      if (version !== workspaceVersion) return;
+      state.payOptions = options;
+      demoLabels(false);
+      checkNativeApplePay();
+      rerender = true;
+    }
+    // A session selects both the bar and the public or staff menu, and scopes the cached ETag.
+    const tasks = [request('/menu', { token, conditional: true }), request('/orders', { token }),
       request('/tabs', { token }).catch(() => state.tabs)];
     if (actor.role === 'manager') tasks.push(request('/dashboard', { token }));
     if (actor.role === 'bartender') tasks.push(request('/remakes', { token }).catch(() => state.remakes));
@@ -825,7 +845,11 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     // The guest hears about their tab closing when the bartender (or last call) closes it.
     if (actor.role === 'customer' && state.revalidated) {
       const closedNow = tabs.find(tab => tab.state === 'closed' && state.tabs.some(previous => previous.id === tab.id && previous.state === 'open'));
-      if (closedNow) { cue('tab-closed'); toast(`Your tab is closed: ${money(closedNow.order?.total ?? closedNow.money.total)}.`); }
+      if (closedNow) {
+        cue('tab-closed');
+        toast(closedNow.order?.paymentState === 'capture_confirmed' ? `Your tab is closed: ${money(closedNow.order.total)}.`
+          : 'Your tab closed. Check the payment status on your tab.');
+      }
     }
     if (dashboard) changes.dashboard = dashboard;
     if (actor.role === 'bartender' && Array.isArray(fourth)) changes.remakes = fourth;
@@ -891,6 +915,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     }
     if (actor.role === 'manager') loadRefundOrders(version);
     loadExtras();
+    if (state.pendingClaim) await consumeClaimLink();
   } catch (error) {
     if (version !== workspaceVersion) return;
     state.revalidated = false;
@@ -1050,7 +1075,7 @@ function signInScreen() {
     ${state.invite ? '<p class="notice sign-in-invite">You have a staff invite. Sign in or create an account to join the team.</p>' : ''}
     ${state.verifyToken ? '<p class="notice sign-in-invite">Sign in to finish confirming your email.</p>' : ''}
     ${state.authNotice ? `<p class="notice sign-in-done" role="status">${escape(state.authNotice)}</p>` : ''}
-    <p class="sign-in-note">Simulated payments and POS. No real charges.</p>
+    <p class="sign-in-note">${!state.payOptions ? 'Checking payment mode.' : squareOn() ? payNote() : 'Simulated payments and POS. No real charges.'}</p>
     ${demoButton()}
     ${!signUp && options.passkeys && passkeysReady() ? `<div class="provider-list">${option(`${icon('faceid')}<span>Sign in with ${faceIdName()}</span>`, 'passkey-sign-in', '', { className: 'btn provider-button passkey-button wide', disabled: state.busy })}</div>` : ''}
     ${providers ? `<div class="provider-list">${providers}</div><p class="or-divider"><span>or use email</span></p>` : ''}
@@ -1280,6 +1305,17 @@ async function signIn(form) {
   }
 }
 
+// Service actions also depend on these labels. Never assume simulation or sandbox for an unrecognized response.
+async function readPaymentOptions() {
+  const options = await request('/payment-options', { token: null });
+  const { provider, live, methods } = options ?? {};
+  const valid = Array.isArray(methods) && (provider === 'simulator' ? !live && methods.includes('simulated')
+    : ((provider === 'square_live' && live === true) || (provider === 'square_sandbox' && live === false))
+      && options.applicationId && options.sdk && methods.includes('card'));
+  if (!valid) throw new ApiError(503, null, 'Payment mode could not be verified. Checking again.');
+  return options;
+}
+
 // The header pill and footer always say whether money is real: Live (real cards charged) or Sandbox (test cards only).
 function showPaymentMode() {
   const pill = document.querySelector('.mode-pill');
@@ -1344,6 +1380,7 @@ async function signOut() {
 // preferences: also this person's stored choices (role, tab view); the bar this device is at stays.
 async function forgetWorkspace({ preferences = false } = {}) {
   basketDefault.tipBps = defaultTipBps;
+  clearWorkspaceViews();
   Object.assign(state, { orders: [], dashboard: null, basket: { ...basketDefault }, refunds: {}, closeouts: null, closeoutDraft: null, menuSource: null });
   await forget((key, value) => {
     if (key.startsWith('basket:') && value?.pending) return { ...basketDefault, pending: value.pending };
@@ -1417,10 +1454,16 @@ async function start({ picked = false, fresh = false } = {}) {
       request('/sign-in-options', { token: null }).catch(() => null),
       request('/bars', { token: null }).catch(() => []),
       request('/account', { token: null }).catch(error => error),
-      request('/payment-options', { token: null }).catch(() => null),
+      readPaymentOptions().catch(() => null),
     ]);
     state.options = options;
-    state.payOptions = payOptions ?? { provider: 'simulator', methods: ['simulated'] };
+    state.payOptions = payOptions;
+    if (!payOptions) {
+      const pill = $('.mode-pill');
+      if (pill) pill.textContent = 'Checking payments';
+      const footer = $('.footer-mode');
+      if (footer) footer.textContent = 'Payment mode unavailable. Ordering and service actions are paused.';
+    }
     try { state.verifyToken ??= sessionStorage.getItem('rounds:verify'); } catch { /* Kept in memory instead. */ }
     if (demoStored() && options?.demo && !state.invite && !state.resetToken && !state.verifyToken) return enterDemo();
     if (!options?.demo) try { sessionStorage.removeItem('rounds:demo'); } catch { /* Nothing stored. */ }
@@ -1565,6 +1608,7 @@ function menuRows() {
     const bump = inRound ? fx(`count:${item.id}:${inRound}`, 420) : '';
     const add = (label, className) => option(label, 'add', item.id, { className, disabled: locked, ariaLabel: `Add ${item.name}` });
     const control = !item.available ? chip('Unavailable')
+      : state.config?.roundsEnabled === false ? ''
       : inRound && !item.modifiers?.length ? `<div class="stepper menu-stepper" role="group" aria-label="${escape(`${item.name} in your round`)}">${option('−', 'menu-less', item.id, { disabled: locked, ariaLabel: `Take one ${item.name} off your round` })}<span class="menu-count"${bump}>${inRound}</span>${add('+', 'add-more')}</div>`
       : `${inRound ? `<span class="menu-count" aria-label="${inRound} in your round"${bump}>${inRound}</span>` : ''}${add(item.modifiers?.length ? 'Options' : 'Add', 'btn btn-small add-button')}`;
     return `<article class="menu-card${open ? ' is-open' : ''}${inRound ? ' in-round' : ''}${item.available ? '' : ' is-out'}">${glass(item)}<div class="menu-card-copy" id="${id}"><h3>${name}</h3>${item.description ? `<p class="menu-description">${escape(item.description)}</p>` : ''}${about}</div>
@@ -1619,6 +1663,11 @@ function basketPanel() {
   const quantity = items.reduce((sum, row) => sum + row.quantity, 0);
   const canEdit = !prohibited() && !pending;
   const header = panelHeading('Your round', chip(count(quantity, 'drink')));
+  if (!pending && state.config?.roundsEnabled === false) {
+    const message = tabsOn() ? 'This bar runs tabs only.' : 'This bar isn’t taking new orders in the app.';
+    const action = tabsOn() || liveTab() ? option(liveTab() ? 'View your tab' : 'Start a tab', 'customer-view', 'tab', { className: 'btn btn-primary wide' }) : '';
+    return `<aside class="panel basket" id="bag"><div class="panel-body stack"><p>${message}</p>${action}</div></aside>`;
+  }
   if (!quantity && !pending) return `<aside class="panel basket" aria-label="Your round">${header}${empty('Your round is empty', 'Add a drink from the menu to start your round.')}</aside>`;
   const rows = items.map((row, index) => {
     const item = state.menu.find(candidate => candidate.id === row.itemId);
@@ -1628,7 +1677,6 @@ function basketPanel() {
   const needsReview = items.some(row => !state.menu.find(item => item.id === row.itemId)?.available);
   const note = pending ? '<p class="inline-warning">Authorization outcome needs confirmation. Retry sends the original request.</p>' : needsReview ? '<p class="inline-warning">Remove unavailable items to continue.</p>' : '';
   const button = pending ? option('Retry authorization', 'retry-checkout', '', { className: 'btn btn-primary wide', disabled: prohibited() || !state.durable })
-    : state.config?.roundsEnabled === false ? `<p class="inline-warning">This bar runs tabs only. Open a tab and order on it.</p>${option('Open a tab', 'customer-view', 'tab', { className: 'btn btn-primary wide' })}`
     : option('Check out your round', 'checkout', '', { className: 'btn btn-primary wide', disabled: !canEdit || Boolean(state.config?.paused) || needsReview || !state.durable });
   const ready = !pending && canEdit && !state.config?.paused && !needsReview && state.durable && state.config?.roundsEnabled !== false;
   return `<aside class="panel basket" id="bag" aria-label="Your round">${header}<div class="panel-body stack">${rows}
@@ -1699,8 +1747,10 @@ const marquee = order => order.bigTip === true && order.recognition !== 'black';
 const ticketHead = drinks => `<p class="ticket-head"><span>${escape(barName())}</span>${drinks ? `<span>${escape(count(drinks, 'drink'))}</span>` : ''}</p>`;
 function handoffHero(order, ready) {
   const number = String(order.number);
+  const showCode = ready && (state.qrUrls.has(order.id) || (state.online && !state.sessionExpired))
+    ? option('Show pickup QR', 'qr-float', order.id, { className: 'btn btn-small' }) : '';
   const black = order.recognition === 'black';
-  return `<section class="pickup-hero is-handoff c-${colorClass(order)}${black ? ' is-black' : marquee(order) ? ' is-big-tip' : ''}" aria-label="Show this screen to collect your drinks"${ready ? fx(`ready:${order.id}`, 1500) : ''}>${black ? '<p class="black-mark">Rounds Black</p>' : marquee(order) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="handoff-status">${ready ? 'Ready. Hold this up at the bar.' : 'Being made. Hold this up so the bartender can find you.'}</p><p class="handoff-color">${escape(say(order.color))}</p><p class="handoff-number${number.length > 2 ? ' long' : ''}">${escape(number)}</p>${order.lastName ? `<p class="handoff-guest${order.lastName.length > 9 ? ' long' : ''}">${escape(order.lastName)}</p>` : ''}<p class="handoff-tip">Turn your screen brightness up.</p></section>`;
+  return `<section class="pickup-hero is-handoff c-${colorClass(order)}${black ? ' is-black' : marquee(order) ? ' is-big-tip' : ''}" aria-label="Show this screen to collect your drinks"${ready ? fx(`ready:${order.id}`, 1500) : ''}>${black ? '<p class="black-mark">Rounds Black</p>' : marquee(order) ? '<p class="big-tip-mark">Big tipper</p>' : ''}<p class="handoff-status">${ready ? 'Ready. Hold this up at the bar.' : 'Being made. Hold this up so the bartender can find you.'}</p><p class="handoff-color">${escape(say(order.color))}</p><p class="handoff-number${number.length > 2 ? ' long' : ''}">${escape(number)}</p>${order.lastName ? `<p class="handoff-guest${order.lastName.length > 9 ? ' long' : ''}">${escape(order.lastName)}</p>` : ''}<p class="handoff-tip">Turn your screen brightness up.</p>${showCode}</section>`;
 }
 
 // Keep the phone awake while it is being used as a sign. Browsers drop the lock when the tab is hidden, so it is taken again on return.
@@ -1778,7 +1828,8 @@ async function fetchQr(id) {
     state.qrUrls.set(id, url);
     // Kept on the phone, so the QR still shows after a reload with no signal at the bar.
     const svg = await image.text();
-    const waiting = new Set(state.orders.filter(order => !order.ownerId && !order.closedAt).map(order => order.id));
+    const waiting = new Set(state.orders.filter(keepPickupQr).map(order => order.id));
+    if (state.session?.token !== token) return null;
     await update(accountKey('qr'), previous => Object.fromEntries([...Object.entries(previous ?? {}).filter(([key]) => waiting.has(key)), [id, svg]])).catch(() => {});
     return url;
   } catch {
@@ -2147,7 +2198,7 @@ let tileSlotsFor = '';
 let tileSlotTimer = 0;
 const tileMadeAt = new Map();
 function slotted(groups) {
-  const actor = state.session?.actor.id ?? '';
+  const actor = accountKey('tiles');
   if (tileSlotsFor !== actor) { tileSlots = []; tileSlotsFor = actor; }
   const live = new Map(groups.map(group => [group.key, group]));
   const now = Date.now();
@@ -3352,7 +3403,7 @@ const checkoutTotal = () => priceLines(cartEstimate(), true);
 // The pickup name is required: the bartender finds the guest by last name and matches it to their ID. Missing fields turn
 // red, say why, and take the focus; nothing is sent.
 function checkoutNamesReady() {
-  const fields = ['#guest-first', '#guest-last'].map(selector => $(selector)).filter(Boolean);
+  const fields = [...$('#checkout-form').querySelectorAll('#guest-first, #guest-last, #tab-first, #tab-last')];
   if (!fields.length) return true;
   const missing = fields.filter(field => !field.value.trim());
   for (const field of fields) {
@@ -3409,7 +3460,7 @@ function checkoutPage() {
   </section>`;
 }
 
-const checkoutBlocked = () => prohibited() || !state.durable || Boolean(state.config?.paused) || Boolean(state.basket.pending) || !state.basket.items.length;
+const checkoutBlocked = () => prohibited() || state.config?.roundsEnabled === false || !state.durable || Boolean(state.config?.paused) || Boolean(state.basket.pending) || !state.basket.items.length;
 function submitLabel(total, method = $('#checkout-form input[name="method"]:checked')?.value) {
   if (!squareOn()) return `Place demo order · ${money(total)}`;
   return method === 'apple_pay' ? `Hold ${money(total)} with Apple Pay` : `Hold ${money(total)} and place round`;
@@ -3516,6 +3567,7 @@ function payError(message) {
 // Builds Square's card field and wallet buttons inside the review dialog. Wallets the device cannot use are greyed out.
 async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEstimate().total, label = submitLabel, blocked = checkoutBlocked } = {}) {
   const form = $('#checkout-form');
+  const current = () => form && form === $('#checkout-form') && (!dialog.contains(form) || dialog.open);
   const sync = () => {
     const method = form?.querySelector('input[name="method"]:checked')?.value;
     $('#card-container')?.toggleAttribute('hidden', method !== 'card');
@@ -3533,7 +3585,7 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
   // The app's Apple Pay doesn't need Square's web script, so it's ready even if the card field can't load.
   if (nativeApp) {
     if (!nativeApplePay) await checkNativeApplePay();
-    if (!$('#checkout-form')) return;
+    if (!current()) return;
     const note = nativeApplePayNote();
     if (note) disableTile('apple_pay', note);
     else { squareMethods.apple_pay = nativeApplePaySource(amount); enableTile('apple_pay'); }
@@ -3541,6 +3593,7 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
   }
   try {
     const Square = await loadSquare();
+    if (!current()) return;
     // With connected bars each bar takes payments at its own Square location.
     const payments = Square.payments(state.payOptions.applicationId, state.payOptions.locations?.[state.venueId] ?? state.payOptions.locationId);
     const card = await payments.card({ style: {
@@ -3548,25 +3601,34 @@ async function setupPayPicker(totalCents, sendWithToken, { amount = () => cartEs
       // Square draws its field on white, so the typed text is dark ink.
       '.message-text': { color: '#A3AECB' }, '.message-icon': { color: '#A3AECB' }, input: { color: '#0E1630', fontSize: '16px' },
       'input::placeholder': { color: '#6B7494' } } });
-    if (!$('#checkout-form')) return card.destroy?.();
+    if (!current()) return card.destroy?.();
     $('#card-container').innerHTML = '';
     await card.attach('#card-container');
+    if (!current()) return card.destroy?.();
     squareMethods.card = card;
     const request = () => { const made = payments.paymentRequest({ countryCode: 'US', currencyCode: 'USD', total: { amount: (amount() / 100).toFixed(2), label: 'Rounds' } }); walletRequests.push(made); return made; };
-    if (!nativeApp) try { squareMethods.apple_pay = await payments.applePay(request()); } catch { disableTile('apple_pay', 'Unavailable'); }
+    if (!nativeApp) try {
+      const applePay = await payments.applePay(request());
+      if (!current()) return;
+      squareMethods.apple_pay = applePay;
+    } catch { if (!current()) return; disableTile('apple_pay', 'Unavailable'); }
     if (!nativeApp) try {
       const googlePay = await payments.googlePay(request());
+      if (!current()) return;
       await googlePay.attach('#google-pay-button', { buttonColor: 'white', buttonSizeMode: 'fill', buttonType: 'order' });
+      if (!current()) return;
       squareMethods.google_pay = googlePay;
       $('#google-pay-button').addEventListener('click', async () => {
         if (blocked() || !checkoutNamesReady()) return;
         await keepTypedNames();
+        if (!current()) return;
         const payment = await paymentToken(amount(), 'google_pay');
         if (payment) sendWithToken(payment);
       });
-    } catch { disableTile('google_pay', 'Unavailable'); }
+    } catch { if (!current()) return; disableTile('google_pay', 'Unavailable'); }
     sync();
   } catch (error) {
+    if (!current()) return;
     payError(`${error.message ?? 'Square could not be reached.'} Nothing was charged. Try again in a moment.`);
   }
 }
@@ -3617,6 +3679,16 @@ async function paymentToken(totalCents, chosen, verify = null) {
   if (!source) { payError(`${payLabels[method]} is still loading or not available here.`); return null; }
   const submit = $('#pay-submit');
   if (submit?.disabled) return null;
+  const form = $('#checkout-form');
+  if (!form || form.dataset.tokenizing) return null;
+  const current = () => form === $('#checkout-form') && (!dialog.contains(form) || dialog.open);
+  // Wallets and card verification can take seconds. Never use a token in a replacement form or on a changed round.
+  const review = () => JSON.stringify([state.venueId, form.querySelector('input[name="method"]:checked')?.value,
+    form.querySelector('#save-card')?.checked, form.querySelector('#guest-first, #tab-first')?.value,
+    form.querySelector('#guest-last, #tab-last')?.value,
+    !dialog.contains(form) && [state.basket.items, state.basket.tipBps, state.basket.firstName, state.basket.lastName, cartEstimate().total]]);
+  const before = review();
+  form.dataset.tokenizing = 'true';
   if (submit) submit.disabled = true;
   try {
     // Saving a card asks Square to verify the buyer for both the hold and the saved card (CHARGE_AND_STORE).
@@ -3624,13 +3696,19 @@ async function paymentToken(totalCents, chosen, verify = null) {
       ? await source.tokenize({ amount: (totalCents / 100).toFixed(2), currencyCode: 'USD', intent: verify.intent, customerInitiated: true, sellerKeyedIn: false,
         billingContact: { givenName: verify.givenName, familyName: verify.familyName } })
       : await source.tokenize();
+    if (!current() || prohibited()) return null;
+    if (before !== review()) {
+      payError('Your payment details changed. Review them and try again. Nothing was charged.');
+      return null;
+    }
     if (result.status === 'OK' && result.token) return { method, sourceId: result.token };
     if (result.status === 'Cancel') return null;
     payError(result.errors?.[0]?.message ?? 'Check the card details and try again.');
   } catch (error) {
-    payError(error?.message ?? 'That payment method did not respond. Nothing was charged.');
+    if (current()) payError(error?.message ?? 'That payment method did not respond. Nothing was charged.');
   } finally {
-    if (submit) submit.disabled = false;
+    delete form.dataset.tokenizing;
+    if (submit) submit.disabled = dialog.contains(form) ? prohibited() : checkoutBlocked();
   }
   return null;
 }
@@ -3916,10 +3994,14 @@ function confirmedRejection(error) {
   // throttling and authentication failures say nothing about an earlier attempt.
   // A declined refund is final for its key: the manager starts a new refund if they still want one.
   if (error.status === 402 && error.code === 'refund_declined') return true;
+  // These checks run only after looking for an existing key. A generic 429 or 403 still keeps the request.
+  if (error.status === 429 && ['too_many_holds', 'too_many_declines'].includes(error.code)) return true;
+  if (error.status === 403 && ['guest_blocked', 'refund_over_limit'].includes(error.code)) return true;
   return [400, 409, 422, 503].includes(error.status) && new Set([
     'invalid_request', 'invalid_items', 'invalid_quantity', 'invalid_modifier',
     'invalid_tip', 'invalid_customer_name', 'invalid_operation_key', 'venue_paused',
     'item_unavailable', 'intake_capacity', 'price_changed', 'nothing_to_charge', 'order_too_large', 'too_many_waiting_orders', 'stale_version', 'invalid_version',
+    'rounds_disabled', 'payments_not_connected', 'already_refunded', 'typed_refund_exists', 'refund_other_account', 'nothing_to_refund',
     'invalid_refund', 'refund_exceeds_balance', 'refund_blocked', 'refund_pending', 'invalid_payment', 'payment_required',
   ]).has(error.code);
 }
@@ -4015,7 +4097,7 @@ function orderDialog(order, action) {
   if (action === 'claim' || action === 'serve') {
     const claim = action === 'claim';
     const itemList = order.items.map(line => `<li>${line.quantity} × ${escape(line.name)}${line.modifier ? `, ${escape(line.modifier)}` : ''}</li>`).join('');
-    const scanToken = state.scanToken;
+    const scanToken = !state.scanOrder || state.scanOrder === order.id ? state.scanToken : '';
     const unavailable = claim ? [...new Set(order.items.filter(line => state.menu.find(item => item.id === line.itemId)?.available === false).map(line => line.name))] : [];
     const warning = unavailable.length ? `<p class="inline-warning">Marked unavailable on the menu: ${unavailable.map(escape).join(', ')}. Confirm you can make it before claiming.</p>` : '';
     // Preferences: IDs checked at the door need no box here; a scan-to-claim bar claims only from the guest's QR.
@@ -4045,7 +4127,7 @@ function orderDialog(order, action) {
       return mutateOrder(order, action, { ...data, ownerId: String(form.get('ownerId')) }, 'Transfer recorded.');
     });
   }
-  if (action === 'cancel') openDialog('Cancel order', `<form class="stack">${heading}<p>Cancel this waiting order and request a simulated authorization void?</p><button class="btn btn-danger">Confirm cancellation</button></form>`, () => {
+  if (action === 'cancel') openDialog('Cancel order', `<form class="stack">${heading}<p>Cancel this waiting order and request ${liveOn() ? 'a release of the hold on the guest’s card' : squareOn() ? 'a sandbox authorization void' : 'a simulated authorization void'}?</p><button class="btn btn-danger">Confirm cancellation</button></form>`, () => {
     dialog.close();
     return mutateOrder(order, action, data, result => paymentLabels[result.payment.state] ?? 'Cancellation recorded.');
   });
@@ -4082,9 +4164,10 @@ function refundReview(order) {
   if (!order || prohibited() || !state.durable) return;
   const pending = state.refunds[order.id];
   const max = order.money.total - (order.payment.refunded ?? 0);
-  const form = pending ? `<p>Retry the original ${pending.amount === undefined ? '' : `${money(pending.amount)} `}simulated refund request.</p>`
-    : `<p>Refund up to ${money(max)} of the simulated payment. Refunding blocks further fulfillment for this order.</p><label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" value="${(max / 100).toFixed(2)}" required autocomplete="off">`;
-  openDialog(pending ? 'Retry refund' : 'Confirm refund', `<form class="stack"><p><strong>${escape(order.customerName)}, ${escape(tag(order))}</strong></p>${form}<button class="btn btn-danger">${pending ? 'Retry same refund' : 'Confirm demo refund'}</button></form>`, fields => {
+  const mode = liveOn() ? 'live' : squareOn() ? 'sandbox' : 'simulated';
+  const form = pending ? `<p>Retry the original ${pending.amount === undefined ? '' : `${money(pending.amount)} `}${mode} refund request.</p>`
+    : `<p>Refund up to ${money(max)} of the ${mode} payment. Refunding blocks further fulfillment for this order.</p><label for="refund-amount">Amount in USD</label><input type="text" id="refund-amount" name="amount" inputmode="decimal" value="${(max / 100).toFixed(2)}" required autocomplete="off">`;
+  openDialog(pending ? 'Retry refund' : 'Confirm refund', `<form class="stack"><p><strong>${escape(order.customerName)}, ${escape(tag(order))}</strong></p>${form}<button class="btn btn-danger">${pending ? 'Retry same refund' : liveOn() ? 'Confirm live refund' : squareOn() ? 'Confirm sandbox refund' : 'Confirm demo refund'}</button></form>`, fields => {
     const amount = pending ? pending.amount : asCents(fields.get('amount'));
     if (!pending && (!Number.isSafeInteger(amount) || amount < 1 || amount > max)) {
       const input = $('#refund-amount');
@@ -4180,9 +4263,9 @@ function otherBarOf(scan) {
 }
 
 // A guest's tab QR opens their tab on the bar device, ready to ring drinks on.
-async function openScannedTab(id) {
-  if (!findTab(id)) await refresh({ forceRender: true });
-  const tab = findTab(id);
+function openScannedTab(tab) {
+  const id = tab.id;
+  saveTab(tab);
   if (!tab || tab.state !== 'open') return toast(tab ? 'That tab is closed. Ask the guest to open a new one.' : 'That tab isn’t open here.', 'warning');
   state.barView = 'tabs';
   state.openTab = id;
@@ -4212,20 +4295,33 @@ async function applyScan(raw) {
     toast(`Wrong bar: this ${scan.tab ? 'tab' : 'round'} is for ${there}, not ${barName()}. Nothing was charged here.`, 'warning');
     return true;
   }
-  cue('scan');
-  if (scan.tab) { closeScanner(); await openScannedTab(scan.tab); return true; }
-  let order = scan.id ? waitingOrders().find(entry => entry.id === scan.id) : undefined;
-  // A guest who just checked out may not be on this device's list yet: fetch once before giving up.
-  if (scan.id && !order) {
-    await refresh({ forceRender: true });
-    order = waitingOrders().find(entry => entry.id === scan.id);
+  // Resolve the code against the current session before showing a name, tray or automatic countdown.
+  if ($('#handoff')?.open) return true;
+  const version = workspaceVersion;
+  let known = null;
+  if (scan.id || scan.tab) {
+    try {
+      known = await request(`/${scan.tab ? 'tabs' : 'orders'}/${encodeURIComponent(scan.tab || scan.id)}/scan`,
+        { method: 'POST', body: { claimToken: scan.token } });
+    } catch (error) {
+      if (version !== workspaceVersion) return true;
+      const message = error.status === 404 ? (scan.tab ? 'That tab isn’t open here.' : scanMiss(null))
+        : error.code === 'invalid_claim_token' ? error.message : 'Could not check this QR. Scan again.';
+      cue('scan-miss');
+      flashScreen('wrong', '', message);
+      toast(message, 'warning');
+      return true;
+    }
+    if (version !== workspaceVersion || $('#handoff')?.open) return true;
   }
-  // My own round, still open: its hand-off sheet when it's all made, else its ticket in Making.
-  const known = scan.id && !order ? findOrder(scan.id) : null;
+  cue('scan');
+  if (scan.tab) { closeScanner(); openScannedTab(known); return true; }
+  if (known) state.orders = [known, ...state.orders.filter(entry => entry.id !== known.id)];
+  const order = scan.id ? waitingOrders().find(entry => entry.id === scan.id) : undefined;
   if (known && known.ownerId && known.ownerId === state.session?.actor.id && !known.closedAt && !['served', 'cancelled'].includes(known.fulfillment)) {
     state.scanToken = '';
     state.scanOrder = '';
-    openMyRound(known, true);
+    openMyRound(known, scan.token);
     return true;
   }
   state.scanToken = order || !scan.id ? scan.token : '';
@@ -4256,7 +4352,7 @@ function takeClaimLink() {
   else toast('That pickup code is for the bartender. Show it at the bar.', 'warning');
 }
 async function consumeClaimLink() {
-  if (!state.pendingClaim || state.role !== 'bartender' || state.loading || !state.session) return;
+  if (!state.pendingClaim || state.role !== 'bartender' || state.loading || !state.payOptions || prohibited()) return;
   const raw = state.pendingClaim;
   state.pendingClaim = '';
   await applyScan(raw);
@@ -4680,14 +4776,14 @@ function keypadPick(id) {
 }
 
 // My own round, found by a scan or the keypad: hand it off if it's all made, else show its ticket in Making.
-function openMyRound(order, scanned = false) {
+function openMyRound(order, token = null) {
   if (order.payment.state !== 'capture_confirmed' || order.fulfillment === 'held') {
     cue('scan-miss');
     flashScreen('wrong', '', 'Payment is still being checked. Don’t hand it off yet.');
     toast('Payment is still being checked for this round. Don’t make or hand it off yet.', 'error');
     return;
   }
-  if (order.fulfillment === 'ready') return scanned ? scanHandoff(order) : orderDialog(order, 'serve');
+  if (order.fulfillment === 'ready') return token ? scanHandoff(order, token) : orderDialog(order, 'serve');
   closeScanner();
   state.barView = 'making';
   state.makeBy = 'round';
@@ -4712,7 +4808,7 @@ function handoffSheet() {
   sheet.addEventListener('close', () => { clearTimeout(handoff?.timer); clearTimeout(handoff?.away); handoff = null; sheet.innerHTML = ''; });
   return sheet;
 }
-function scanHandoff(order) {
+function scanHandoff(order, token) {
   const sheet = handoffSheet();
   const drinks = order.items.reduce((sum, line) => sum + line.quantity, 0);
   const [lead, second] = order.lastName ? [order.lastName, order.firstName] : [order.firstName || order.customerName, ''];
@@ -4727,7 +4823,7 @@ function scanHandoff(order) {
     ${option('Done', 'handoff-now', order.id, { className: 'ho-done' })}${option('Wrong guest', 'handoff-wrong', '', { className: 'ho-wrong' })}</div>`;
   if (!sheet.open) sheet.showModal();
   clearTimeout(handoff?.timer);
-  handoff = { id: order.id, sending: false, timer: setTimeout(() => finishHandoff(order.id), handoffMs), away: 0 };
+  handoff = { id: order.id, version: order.version, token, sending: false, timer: setTimeout(() => finishHandoff(order.id), handoffMs), away: 0 };
   sheet.querySelector('.ho-done')?.focus();
 }
 function cancelHandoff() {
@@ -4742,9 +4838,9 @@ async function finishHandoff(id) {
   clearTimeout(handoff.timer);
   handoff.sending = true;
   const order = findOrder(id);
-  if (!order || order.fulfillment !== 'ready' || order.payment.state !== 'capture_confirmed') { sheet.close(); toast('That round changed. Nothing was handed off; check it in Making.', 'warning'); return; }
+  if (!order || order.version !== handoff.version || order.fulfillment !== 'ready' || order.payment.state !== 'capture_confirmed') { sheet.close(); toast('That round changed. Nothing was handed off; check it in Making.', 'warning'); return; }
   // Reading the guest's QR and letting the count run is the bartender's word that this is the guest.
-  await mutateOrder(order, 'serve', { version: order.version, eligible: !doorCheck() }, 'Handed off. Wrong guest? Undo it in History.');
+  await mutateOrder(order, 'serve', { version: handoff.version, claimToken: handoff.token, eligible: !doorCheck() }, 'Handed off. Wrong guest? Undo it in History.');
   if (!sheet.open) return;
   if (findOrder(id)?.fulfillment !== 'served') { sheet.close(); return; }
   // A good ending: the colour, a tick and the name, then it slides away.
@@ -4779,7 +4875,7 @@ async function demoPickGuest() {
   } catch { /* no guest on this browser */ }
   const waiting = [...waitingOrders().map(order => ({ order })), ...state.tabs.filter(tab => tab.state === 'open').map(tab => ({ tab }))];
   const chosen = waiting[Math.floor(Math.random() * waiting.length)];
-  if (chosen?.tab) { toast(`Demo scan: ${chosen.tab.customerName}’s tab.`); return openScannedTab(chosen.tab.id); }
+  if (chosen?.tab) { toast(`Demo scan: ${chosen.tab.customerName}’s tab.`); return openScannedTab(chosen.tab); }
   if (chosen?.order) {
     toast(`Demo scan: ${chosen.order.customerName}.`);
     state.scanToken = '';
@@ -4844,6 +4940,13 @@ const selfOrder = () => state.config?.tabSelfOrder !== false;
 const spotLabel = spot => { const [kind, number] = String(spot).split('-'); return `${kind === 'bar' ? 'Bar' : 'Table'} ${number}`; };
 const tabUsed = tab => tab.hold.amount - tab.headroom;
 
+// Match the server's whole-tab reservation, including waiting requests. Tax is frozen when the tab opens.
+function tabFits(tab, price, limit = tab.hold.amount) {
+  const subtotal = tab.lines.reduce((sum, line) => sum + (line.removed ? 0 : line.unitPrice), price);
+  const at = bps => Math.floor((subtotal * bps + 5000) / 10000);
+  return subtotal + at(tab.money.taxBps) + at(tab.autoTipBps) + tab.money.customerFee <= limit;
+}
+
 function tabMeter(tab) {
   const used = Math.min(100, Math.round((tabUsed(tab) / Math.max(1, tab.hold.amount)) * 100));
   return `<div class="tab-meter${used >= 85 ? ' is-near' : ''}" role="img" aria-label="${escape(`${money(tabUsed(tab))} of a ${money(tab.hold.amount)} limit used`)}"><span style="width:${used}%"></span></div>
@@ -4858,7 +4961,7 @@ function roomNotice(tab) {
   const cheapest = Math.min(...state.menu.filter(item => item.available).map(item => item.price), 1000);
   const nearlyFull = tab.headroom < Math.ceil(cheapest * (1 + tabCapBps() / 10000) * 1.1);
   if (checking) return '<p class="inline-warning">Checking the bigger hold with your card…</p>';
-  if (!tab.roomRequested && (!nearlyFull || tab.savedCard?.state === 'saved')) return '';
+  if (!tab.roomRequested && (!nearlyFull || tab.autoRoom)) return '';
   if (tab.hold.amount >= maxTabHold) return '<p class="inline-warning">Your tab is as big as a tab can get. Close it with your bartender, then open a new one to keep going.</p>';
   const lead = declined ? 'Your card didn’t approve a bigger hold. Try another card to keep ordering.'
     : tab.roomRequested ? 'Your bartender needs more room on your tab to add your next drink.' : 'Your tab is almost full. Add room so your next drink can go on.';
@@ -4871,7 +4974,7 @@ function savedCardNote(tab) {
   if (card.state === 'saving') return '<p class="fine-print">Saving your card for this tab…</p>';
   if (card.state === 'refused') return '<p class="fine-print">Your card couldn’t be saved, so you’ll approve more room yourself if the tab fills up.</p>';
   if (card.state === 'removing') return '<p class="fine-print">Removing your saved card…</p>';
-  return `<div class="saved-card stack"><p class="fine-print">${escape(card.brand ? human(card.brand) : 'Card')} ending ${escape(card.last4 ?? '••••')} is saved for this tab, so it adds room by itself. It’s removed when the tab closes.</p>${option('Remove saved card', 'tab-card-forget', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}</div>`;
+  return `<div class="saved-card stack"><p class="fine-print">${escape(card.brand ? human(card.brand) : 'Card')} ending ${escape(card.last4 ?? '••••')} is saved for this tab.${tab.autoRoom ? ' It adds room by itself.' : ' Approve more room yourself if the tab fills up.'} It’s removed when the tab closes.</p>${option('Remove saved card', 'tab-card-forget', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}</div>`;
 }
 
 // The guest's own drink requests, waiting for a bartender to pour them. Not charged until then; the guest can take one back.
@@ -4888,10 +4991,9 @@ function guestOrderRows(tab) {
   const items = state.menu.filter(item => item.available && item.price > 0 && words.every(word => clean(`${item.name} ${item.category}`).includes(word)))
     .sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular)) || (a.popular?.rank ?? 0) - (b.popular?.rank ?? 0)).slice(0, 8);
   if (!items.length) return empty('No matching drinks', 'Try another name.');
-  const fits = price => Math.round(price * (1 + (state.config?.taxBps ?? 0) / 10000 + tabCapBps() / 10000)) <= tab.headroom;
   const full = tabRequests(tab).length >= (state.config?.maxOpenRounds ?? 3);
-  return items.map(item => `<div class="prep-row"><div><strong>${escape(item.name)}</strong><p>${money(item.price)}</p></div>${fits(item.price) || tab.savedCard?.state === 'saved'
-    ? option('Order', 'tab-order', `${tab.id}/${item.id}`, { className: 'btn btn-small', disabled: prohibited() || full, ariaLabel: `Order ${item.name} on your tab` })
+  return items.map(item => `<div class="prep-row"><div><strong>${escape(item.name)}</strong><p>${money(item.price)}</p></div>${!tabFits(tab, item.price, maxTabHold) ? chip('Tab limit', 'warning') : tabFits(tab, item.price) || tab.autoRoom
+    ? option('Order', 'tab-order', `${tab.id}/${item.id}`, { className: 'btn btn-small', disabled: prohibited() || full || state.config.paused, ariaLabel: `Order ${item.name} on your tab` })
     : option('Add room', 'tab-raise', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited(), ariaLabel: `Add room to order ${item.name}` })}</div>`).join('');
 }
 
@@ -4899,6 +5001,12 @@ function tabReceipt(tab) {
   const lines = tabLines(tab);
   return `${lines.length ? lines.map(line => `<div class="receipt-line"><div><strong>${escape(line.name)}</strong>${line.modifier ? `<p>${escape(line.modifier)}</p>` : ''}</div><span>${money(line.unitPrice)}</span></div>`).join('')
     : `<p class="muted">No drinks yet. ${selfOrder() && tab.state === 'open' ? 'Order below or tell the bartender.' : 'Tell the bartender what you want.'}</p>`}${lines.length ? priceLines(tab.money, tab.state === 'open') : ''}`;
+}
+
+function releaseMessage(tab) {
+  if (tab.releaseState === 'succeeded') return 'Tab closed. Hold released.';
+  if (tab.releaseState === 'failed') return 'Tab closed. The provider could not release the hold. Ask a manager for help.';
+  return 'Tab closed. Still checking the hold release with the provider.';
 }
 
 function customerTab() {
@@ -4919,16 +5027,18 @@ function customerTab() {
   }
   if (tab.state !== 'open') {
     const paid = tab.order && /capture_confirmed|refund/.test(tab.order.paymentState);
-    const heading = tab.state === 'released' ? 'Tab closed. Nothing was charged.' : paid ? `Tab closed. Paid ${money(tab.order.total)}.` : 'Tab closed. Payment still being confirmed.';
+    const failed = ['capture_failed', 'authorization_expired'].includes(tab.order?.paymentState);
+    const heading = tab.state === 'released' ? releaseMessage(tab) : paid ? `Tab closed. Paid ${money(tab.order.total)}.`
+      : failed ? 'Tab closed. Payment failed. Ask a manager for help.' : 'Tab closed. Payment still being confirmed.';
     const how = tab.closeReason === 'auto' ? `It closed by itself after last call, with ${tab.tipBps === tabCapBps() ? `a ${tabCapBps() / 100}%` : `your ${tab.tipBps / 100}%`} tip.` : 'Your bartender closed it.';
-    return `<div class="tracking-layout"><section class="panel tab-start">${panelHeading(heading)}<div class="panel-body stack"><p class="tab-lead">${tab.state === 'released' ? 'There were no drinks on it, so the hold on your card was released.' : how}</p>${option('Open a new tab', 'open-tab', '', { className: 'btn', disabled: prohibited() || !tabsOn() })}</div></section>
+    return `<div class="tracking-layout"><section class="panel tab-start">${panelHeading(heading)}<div class="panel-body stack"><p class="tab-lead">${tab.state === 'released' ? 'There were no drinks to charge.' : how}</p>${option('Open a new tab', 'open-tab', '', { className: 'btn', disabled: prohibited() || !tabsOn() })}</div></section>
       ${tab.state === 'closed' ? `<aside class="panel receipt">${panelHeading('Tab details')}<div class="panel-body stack">${tabReceipt({ ...tab, money: { ...tab.money, total: tab.order?.total ?? tab.money.total } })}</div></aside>` : ''}</div>`;
   }
   const qr = state.online && !state.sessionExpired || state.qrUrls.has(`tab:${tab.id}`)
     ? `<button type="button" class="qr-box" id="tab-qr" data-action="tab-qr-full" data-value="${escape(tab.id)}" data-tab="${escape(tab.id)}" title="Tap to make the QR bigger">${state.qrUrls.has(`tab:${tab.id}`) ? `<img width="320" height="320" src="${escape(state.qrUrls.get(`tab:${tab.id}`))}" alt="Tab QR for the bartender">` : '<span>Loading tab QR…</span>'}</button>` : '';
   const notify = 'Notification' in window && 'serviceWorker' in navigator && Notification.permission !== 'granted' && state.pushKey
     ? option('Remind me at last call', 'tab-notify', '', { className: 'btn btn-small btn-quiet' }) : '';
-  const tips = tabTips.map(bps => option(bps ? `${bps / 100}%` : 'No tip', 'tab-tip', `${tab.id}/${bps}`, { className: `category${tab.tipBps === bps ? ' selected' : ''}`, disabled: prohibited(), pressed: tab.tipBps === bps })).join('');
+  const tips = tabTips.map(bps => option(bps ? `${bps / 100}%` : 'No tip', 'tab-tip', `${tab.id}/${bps}/${tab.version}`, { className: `category${tab.tipBps === bps ? ' selected' : ''}`, disabled: prohibited(), pressed: tab.tipBps === bps })).join('');
   const leaving = tab.leftAskedAt != null && !tab.tipChosen ? `<p class="inline-warning">${state.config?.walkoutClose === false ? 'Your bartender is closing your tab. Pick a tip below to close it.' : `Your bartender is closing your tab. Pick a tip below by ${escape(clock(tab.walkoutCloseAt))}, or it closes with a ${tabCapBps() / 100}% tip.`}</p>` : '';
   const closing = tab.closingNotice ? `<p class="inline-warning">Last call. Close your tab with your bartender. Open tabs close by themselves at ${escape(clock(tab.autoCloseAt))} with ${tab.tipChosen ? `your ${tab.tipBps / 100}%` : `a ${tabCapBps() / 100}%`} tip.</p>` : '';
   return `<div class="tracking-layout">
@@ -4937,7 +5047,8 @@ function customerTab() {
       ${selfOrder() ? `<section class="tab-order stack"><h3>Order a drink</h3><div class="search-field">${icon('search')}<input id="tab-order-search" type="search" value="${escape(state.tabOrderSearch)}" aria-label="Find a drink to order" placeholder="Find a drink" autocomplete="off"></div><div id="tab-order-rows">${guestOrderRows(tab)}</div></section>` : ''}
       ${notify ? `<div class="button-row">${notify}</div>` : ''}
       <section class="tab-close"><h3>Done for the night?</h3>${leaving}<p class="fine-print">Pick a tip, then close out with your bartender. Picking a tip doesn’t charge you; your bartender closes the tab.${tabRequests(tab).length ? ' Drinks still waiting are dropped when it closes.' : ''}</p><div class="tip-grid">${tips}</div>
-      ${tab.tipChosen ? `<p class="inline-success">Ready to close with a ${tab.tipBps / 100}% tip: ${money(tab.money.total)}. Let your bartender know.</p>` : ''}</section>
+      ${tab.tipChosen && !tab.money.subtotal ? '<p class="inline-success">Ready to close. No drinks to charge.</p>'
+        : tab.tipChosen ? `<p class="inline-success">Ready to close with a ${tab.tipBps / 100}% tip: ${money(tab.money.total)}. Let your bartender know.</p>` : ''}</section>
       <p class="fine-print">${squareOn() ? `Held on your card${liveOn() ? '' : ' (Square sandbox)'}, charged when the tab closes.` : 'Simulated hold. No money moves.'}</p></div></aside></div>`;
 }
 
@@ -4951,7 +5062,9 @@ async function loadTabQr() {
   if (!id || state.qrUrls.has(key) || tabQrLoading.has(id) || !state.session?.token) return;
   tabQrLoading.add(id);
   try {
-    const image = await request(`/tabs/${encodeURIComponent(id)}/qr`, { format: 'blob' });
+    const token = state.session.token;
+    const image = await request(`/tabs/${encodeURIComponent(id)}/qr`, { format: 'blob', token });
+    if (state.session?.token !== token) return;
     state.qrUrls.set(key, URL.createObjectURL(image));
     const target = $('#tab-qr');
     if (target?.dataset.tab === id) target.innerHTML = `<img width="320" height="320" src="${escape(state.qrUrls.get(key))}" alt="Tab QR for the bartender">`;
@@ -4977,14 +5090,14 @@ function tabHoldDialog({ title, amount, raise }) {
   if (!raise && hosted() && state.account && !state.account.owner && state.account.adultConfirmed === false) return confirmAge(() => tabHoldDialog({ title, amount, raise }));
   const [first, ...rest] = (state.account?.name ?? '').split(/\s+/).filter(Boolean);
   const names = raise ? '' : `<div class="name-fields"><div class="field"><label for="tab-first">First name</label><input id="tab-first" name="firstName" autocomplete="given-name" maxlength="40" required value="${escape(state.basket.firstName || first || '')}"></div><div class="field"><label for="tab-last">Last name</label><input id="tab-last" name="lastName" autocomplete="family-name" maxlength="40" required value="${escape(state.basket.lastName || rest.join(' '))}"></div></div>`;
-  const amounts = '';
-  const chosen = () => raise ? Math.min(findTab(raise).hold.amount + Math.max(4000, state.config?.tabHold ?? 6000), maxTabHold) : amount;
+  const hold = raise ? Math.min(findTab(raise).hold.amount + Math.max(4000, state.config?.tabHold ?? 6000), maxTabHold) : amount;
   const label = (total, method) => (raise ? (method === 'apple_pay' ? 'Approve with Apple Pay' : 'Approve more room') : (method === 'apple_pay' ? 'Open tab with Apple Pay' : 'Open tab'));
   const save = raise || state.config?.tabSavedCards === false ? '' : `<label class="check-field" id="save-card-field"><input type="checkbox" name="saveCard" id="save-card"><span>Save this card for this tab, so it can add room by itself when you order more. It’s removed when the tab closes.</span></label>`;
-  openDialog(title, `<form id="checkout-form" class="stack" novalidate>${names}${amounts}${payPicker()}${save}<p class="fine-print">${raise ? 'A bigger hold is placed on your card and replaces the current one. It isn’t a charge: you still pay only for what you drink.' : `A hold is placed on your card. It isn’t a charge: you pay only for what you drink, plus a ${money(state.config?.customerFee ?? 99)} Rounds fee when the tab closes.`}</p><p class="form-error" id="pay-error" role="alert" hidden></p><button class="btn btn-primary wide" id="pay-submit">${label(chosen())}</button><div id="google-pay-button" hidden></div></form>`, async form => {
+  openDialog(title, `<form id="checkout-form" class="stack" novalidate>${names}${payPicker()}${save}<p class="fine-print">${raise ? 'A bigger hold is placed on your card and replaces the current one. It isn’t a charge: you still pay only for what you drink.' : `A hold is placed on your card. It isn’t a charge: you pay only for what you drink, plus a ${money(state.config?.customerFee ?? 99)} Rounds fee when the tab closes.`}</p><p class="form-error" id="pay-error" role="alert" hidden></p><button class="btn btn-primary wide" id="pay-submit">${label(hold)}</button><div id="google-pay-button" hidden></div></form>`, async form => {
+    if (!checkoutNamesReady()) return;
     const saving = savingCard();
-    const payment = await paymentToken(chosen(), undefined, saving ? { intent: 'CHARGE_AND_STORE', givenName: String(form.get('firstName') ?? '').trim(), familyName: String(form.get('lastName') ?? '').trim() } : null);
-    if (payment) send(form, payment);
+    const payment = await paymentToken(hold, undefined, saving ? { intent: 'CHARGE_AND_STORE', givenName: String(form.get('firstName') ?? '').trim(), familyName: String(form.get('lastName') ?? '').trim() } : null);
+    if (payment && dialog.open) send(form, payment);
   });
   // Only a card can be saved; Apple Pay and Google Pay can't, so the choice is hidden for them.
   const saveable = () => ['card', 'simulated'].includes($('#checkout-form input[name="method"]:checked')?.value);
@@ -4993,19 +5106,19 @@ function tabHoldDialog({ title, amount, raise }) {
   $('#checkout-form')?.addEventListener('change', syncSave);
   syncSave();
   const send = (form, payment) => {
+    const saveCard = savingCard();
     dialog.close();
-    if (raise) return tabCall(`/${encodeURIComponent(raise)}/raise`, { amount: chosen(), idempotencyKey: crypto.randomUUID(), payment },
+    if (raise) return tabCall(`/${encodeURIComponent(raise)}/raise`, { amount: hold, idempotencyKey: crypto.randomUUID(), payment },
       tab => tab.raise?.state === 'succeeded' ? 'Done. Your bartender can keep pouring.' : tab.raise?.state === 'failed' ? { text: 'Your card didn’t approve a bigger hold.', type: 'warning' } : { text: 'Still checking the bigger hold with your card.', type: 'warning' });
     return perform(async () => {
-      const tab = saveTab(await request('/tabs', { method: 'POST', body: { firstName: String(form.get('firstName') ?? '').trim(), lastName: String(form.get('lastName') ?? '').trim(), idempotencyKey: crypto.randomUUID(), payment,
-        ...(savingCard() && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}), ...(spotHere() ? { spot: spotHere() } : {}) } }));
+      const tab = saveTab(await request('/tabs', { method: 'POST', body: { expectedHold: hold, firstName: String(form.get('firstName') ?? '').trim(), lastName: String(form.get('lastName') ?? '').trim(), idempotencyKey: crypto.randomUUID(), payment,
+        ...(saveCard && ['card', 'simulated'].includes(payment.method) ? { saveCard: true } : {}), ...(spotHere() ? { spot: spotHere() } : {}) } }));
       state.customerView = 'tab';
       enableAppPush({ ask: true });
       return tab;
     }, tab => tab.state === 'open' ? 'Your tab is open. Order at the bar.' : tab.state === 'declined' ? { text: 'Your card didn’t take the hold. Nothing was charged.', type: 'warning' } : { text: 'Still checking your card. Nothing is charged while it does.', type: 'warning' });
   };
-  $('#tab-amount')?.addEventListener('change', () => { const submit = $('#pay-submit'); if (submit) submit.textContent = label(chosen()); });
-  setupPayPicker(chosen(), payment => send(new FormData($('#checkout-form')), payment), { amount: chosen, label, blocked: prohibited });
+  setupPayPicker(hold, payment => send(new FormData($('#checkout-form')), payment), { amount: () => hold, label, blocked: prohibited });
 }
 
 // Web Push: the last-call notice for a guest, monitoring alerts for a manager. Optional: the app shows both either way.
@@ -5057,12 +5170,11 @@ function tabDrinkRows(tab) {
   const items = state.menu.filter(item => item.available && item.price > 0 && words.every(word => clean(`${item.name} ${item.category}`).includes(word)))
     .sort((a, b) => Number(Boolean(b.popular)) - Number(Boolean(a.popular)) || (a.popular?.rank ?? 0) - (b.popular?.rank ?? 0)).slice(0, 8);
   if (!items.length) return empty('No matching drinks', 'Try another name.');
-  // An estimate for the button only; the server decides with exact cents.
-  const fits = price => Math.round(price * (1 + (state.config?.taxBps ?? 0) / 10000 + tabCapBps() / 10000)) <= tab.headroom;
   const tile = (item, note, className, ariaLabel, disabled) => option(`<strong>${escape(item.name)}</strong><span>${note}</span>`, 'tab-add', `${tab.id}/${item.id}`, { className: `pour-tile${className}`, disabled, ariaLabel });
-  return `<div class="pour-grid">${items.map(item => fits(item.price)
+  return `<div class="pour-grid">${items.map(item => tabFits(tab, item.price)
     ? tile(item, money(item.price), '', `Add ${item.name} to the tab`, prohibited() || !checked)
     // The guest's saved card adds room first; the drink goes on once the bigger hold is confirmed.
+    : !tabFits(tab, item.price, maxTabHold) ? tile(item, 'Tab limit', '', `No room for ${item.name} on this tab`, true)
     : tab.autoRoom ? tile(item, money(item.price), '', `Add ${item.name} to the tab, adding room on the guest’s saved card`, prohibited() || !checked)
     : tab.roomRequested && tab.raise?.state !== 'failed' ? `<div class="pour-tile is-waiting"><strong>${escape(item.name)}</strong>${chip('Waiting for guest', 'warning')}</div>`
     // Doesn't fit: trying it anyway is how the guest gets asked. The server refuses the drink and pings their phone.
@@ -5074,9 +5186,9 @@ function tabDetail(tab) {
   const open = tab.state === 'open';
   const lines = tabLines(tab);
   const close = !open ? `<p class="inline-success">Tab ${tab.state === 'released' ? 'closed with nothing to charge' : `closed: ${money(tab.order?.total ?? 0)}, ${human(paymentLabels[tab.order?.paymentState] ?? tab.order?.paymentState ?? '')}`}.</p>`
-    : tab.tipChosen ? option(`Close tab · ${money(tab.money.total)}`, 'tab-close', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })
+    : tab.tipChosen && tab.money.subtotal > 0 ? option(`Close tab · ${money(tab.money.total)}`, 'tab-close', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })
       // Nothing on the tab: closing releases the hold, nothing to tip on.
-      : !tabLines(tab).length ? option('Close tab', 'tab-close-default', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })
+      : !tab.money.subtotal ? option('Close tab', 'tab-close-default', tab.id, { className: 'btn btn-primary wide', disabled: prohibited() })
       // A guest who left is asked on their phone first; the 25% close unlocks 15 minutes later (the server checks the time).
       : tab.leftAskedAt == null ? `<p class="fine-print">Waiting for the guest to pick a tip on their phone.</p>${option('Guest left? Ask them to close', 'tab-ask', tab.id, { className: 'btn btn-small btn-quiet', disabled: prohibited() })}`
       : state.config?.walkoutClose === false ? '<p class="fine-print">We asked the guest to pick a tip. This bar doesn’t close tabs for guests who left: it closes by itself after last call.</p>'
@@ -5167,11 +5279,11 @@ function closeTabDialog(id, defaultTip) {
   const tab = findTab(id);
   if (!tab || prohibited()) return;
   const total = defaultTip ? tab.money.subtotal + tab.money.tax + Math.floor((tab.money.subtotal * tabCapBps() + 5000) / 10000) + tab.money.customerFee : tab.money.total;
-  const charge = tabLines(tab).length ? `${squareOn() ? 'Captures' : 'Simulates capturing'} <strong>${money(total)}</strong> from the guest’s ${money(tab.hold.amount)} hold, ${defaultTip ? `with the ${tabCapBps() / 100}% auto-close tip because the guest left` : `with their ${tab.tipBps / 100}% tip`}.` : 'Nothing is on the tab, so the hold is released and nothing is charged.';
-  openDialog('Close tab', `<form class="stack"><div class="dialog-order">${identity(tab)}${guestCard(tab)}</div><p>${charge}</p><button class="btn btn-primary">${tabLines(tab).length ? `Close & charge ${money(total)}` : 'Close tab'}</button></form>`, () => {
+  const charge = tab.money.subtotal ? `${squareOn() ? 'Captures' : 'Simulates capturing'} <strong>${money(total)}</strong> from the guest’s ${money(tab.hold.amount)} hold, ${defaultTip ? `with the ${tabCapBps() / 100}% auto-close tip because the guest left` : `with their ${tab.tipBps / 100}% tip`}.` : 'Nothing is on the tab, so the hold is released and nothing is charged.';
+  openDialog('Close tab', `<form class="stack"><div class="dialog-order">${identity(tab)}${guestCard(tab)}</div><p>${charge}</p><button class="btn btn-primary">${tab.money.subtotal ? `Close & charge ${money(total)}` : 'Close tab'}</button></form>`, () => {
     dialog.close();
     return tabCall(`/${encodeURIComponent(id)}/close`, { version: tab.version, ...(defaultTip ? { defaultTip: true } : {}) },
-      result => result.state === 'released' ? 'Tab closed. Hold released.' : result.order?.paymentState === 'capture_confirmed' ? `Tab closed: ${money(result.order.total)} captured.` : { text: `Tab closed, but the capture is ${human(paymentLabels[result.order?.paymentState] ?? result.order?.paymentState ?? 'unknown')}. A manager can see it on the dashboard.`, type: 'warning' });
+      result => result.state === 'released' ? { text: releaseMessage(result), type: result.releaseState === 'succeeded' ? '' : 'warning' } : result.order?.paymentState === 'capture_confirmed' ? `Tab closed: ${money(result.order.total)} captured.` : { text: `Tab closed, but the capture is ${human(paymentLabels[result.order?.paymentState] ?? result.order?.paymentState ?? 'unknown')}. A manager can see it on the dashboard.`, type: 'warning' });
   });
 }
 
@@ -5346,7 +5458,7 @@ const actionHandlers = {
   'open-tab': () => tabHoldDialog({ title: 'Open a tab', amount: state.config?.tabHold ?? 6000 }),
   'tab-raise': id => tabHoldDialog({ title: 'More room on your tab', raise: id }),
   'tab-card-forget': id => tabCall(`/${encodeURIComponent(id)}/card`, {}, () => 'Saved card removed. You’ll approve more room yourself if you need it.'),
-  'tab-tip': value => { const [id, bps] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/tip`, { tipBps: Number(bps) }, 'Tip saved. Close out with your bartender.'); },
+  'tab-tip': value => { const [id, bps, version] = value.split('/'); return tabCall(`/${encodeURIComponent(id)}/tip`, { tipBps: Number(bps), version: Number(version) }, 'Tip saved. Close out with your bartender.'); },
   'tab-qr-full': showTabQr,
   'tab-notify': enableTabAlerts,
   'manager-notify': () => enableTabAlerts('', { done: 'This phone will get Rounds alerts.', off: 'Notifications are off for this site. Alerts still show in Overview.' }),
@@ -5546,12 +5658,14 @@ document.addEventListener('submit', event => {
   if (event.target.id === 'reset-form') { event.preventDefault(); if (!state.busy) sendReset(event.target); return; }
   if (event.target.id === 'closeout-date-form') return event.preventDefault();
   if (event.target.id === 'guest-search-form') { event.preventDefault(); if (!state.busy) searchGuests(event.target); return; }
+  // A tab dialog handles its own payment. It must never submit the basket too.
+  if (event.defaultPrevented) return;
   if (event.target.id === 'checkout-form') {
     event.preventDefault();
     // Enter in the custom tip box sets the tip; it doesn't pay.
     if (document.activeElement?.id === 'tip-other') { document.activeElement.blur(); return; }
     if (checkoutBlocked() || !checkoutNamesReady()) return;
-    keepTypedNames().then(() => paymentToken(cartEstimate().total)).then(payment => payment && placeRound(payment));
+    keepTypedNames().then(() => event.target === $('#checkout-form') && paymentToken(cartEstimate().total)).then(payment => payment && placeRound(payment));
     return;
   }
   if (event.target.id === 'account-form') {

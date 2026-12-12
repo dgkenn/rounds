@@ -136,3 +136,17 @@ test('signed in, the same guest’s basket at one bar never shows up at the othe
     await rm(hostedDir, { recursive: true, force: true });
   }
 });
+
+test('the second bar uses its own availability and retains it through a refresh', async ({ page }) => {
+  app.service.setItemAvailability({ venueId: 'fitzpatricks', id: 'manager-a', role: 'manager' }, { itemId: 'm0', available: false });
+  await page.goto(address + '/?venue=oconnors');
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
+  await switchTo(page, 'Fitzpatrick’s');
+  await page.getByLabel('Search names or ingredients').fill('Espresso');
+  await expect(page.getByText('Unavailable', { exact: true }).first()).toBeVisible();
+  await page.reload();
+  await page.getByLabel('Search names or ingredients').fill('Espresso');
+  await expect(page.getByText('Unavailable', { exact: true }).first()).toBeVisible();
+  await switchTo(page, 'O’Connor’s');
+  await expect(page.getByRole('button', { name: 'Add THE Espresso Marini', exact: true })).toBeVisible();
+});

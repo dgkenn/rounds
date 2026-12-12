@@ -57,12 +57,12 @@ const ROUTES = [
   // (test/app-notifications.test.mjs: venue and person scoping, rebinding, mutation-checked).
   ['POST', '/api/push/app'], ['POST', '/api/push/app/remove'],
   ['GET', '/api/tabs'], ['POST', '/api/tabs'], ['GET', '/api/tabs/:id'], ['GET', '/api/tabs/:id/qr'],
-  ...['drinks', 'remove', 'tip', 'raise', 'close', 'ask', 'card', 'order', 'pour'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
+  ...['scan', 'drinks', 'remove', 'tip', 'raise', 'close', 'ask', 'card', 'order', 'pour'].map((action) => ['POST', `/api/tabs/:id/${action}`]),
   // A bar's own Square account: managers of that venue only; the callback is spent by its single-use state (test/square-connect.test.mjs).
   ['GET', '/api/square/connection'], ['POST', '/api/square/connect'], ['POST', '/api/square/location'], ['POST', '/api/square/disconnect'],
   ['GET', '/api/square/oauth/callback'],
   ['GET', '/api/orders/:id'], ['GET', '/api/orders/:id/qr'],
-  ...['claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume', 'unserve', 'remake', 'dispute'].map((action) => ['POST', `/api/orders/:id/${action}`]),
+  ...['scan', 'claim', 'prepare', 'serve', 'transfer', 'cancel', 'refund', 'confirm', 'issue', 'resume', 'unserve', 'remake', 'dispute'].map((action) => ['POST', `/api/orders/:id/${action}`]),
 ];
 
 test('every API route in src/server.mjs is listed here', async () => {
@@ -144,6 +144,7 @@ function recordRoutes(f) {
   const line = captured.items[0].id;
   return [
     ['GET', `/api/orders/${waiting.id}`], ['GET', `/api/orders/${waiting.id}/qr`],
+    ['POST', `/api/orders/${waiting.id}/scan`, { claimToken: waiting.claimToken }],
     ['POST', `/api/orders/${waiting.id}/claim`, { version: waiting.version, eligible: true }],
     ['POST', `/api/orders/${waiting.id}/cancel`, { version: waiting.version }],
     ['POST', `/api/orders/${captured.id}/prepare`, { version: captured.version, itemId: line, prepared: true }],
@@ -163,6 +164,7 @@ function recordRoutes(f) {
     ['POST', '/api/guests/comp', { customerId: captured.customerId, amount: 500, reason: 'Testing' }],
     ['POST', '/api/guests/comp/revoke', { customerId: captured.customerId }],
     ['GET', `/api/tabs/${tab.id}`], ['GET', `/api/tabs/${tab.id}/qr`],
+    ['POST', `/api/tabs/${tab.id}/scan`, { claimToken: tab.claimToken }],
     ['POST', `/api/tabs/${tab.id}/drinks`, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true }],
     ['POST', `/api/tabs/${tab.id}/remove`, { lineId: tab.lines[0].id }],
     ['POST', `/api/tabs/${tab.id}/tip`, { tipBps: 0 }],
@@ -285,7 +287,7 @@ test('role matrix: guests do no staff work, bartenders no manager work, staff no
     ['GET', '/api/closeouts'], ['GET', `/api/closeouts/draft/${f.today}`], ['GET', '/api/venue-qr'],
     pick('/publish'), pick(`${f.today}/issue`), pick('/entered'), pick('/verify'), pick('/waive'), pick('/api/simulator/toast/enter'), pick('/refund'),
     pick('/remake'), pick('/guests/record'), pick('/guests/note'), pick('/guests/block'), pick('/guests/comp'), pick('/comp/revoke'), ['POST', '/api/guests/search', { q: 'Ada' }]];
-  const staffOnly = [['GET', '/api/staff/directory'], ['GET', '/api/remakes'], pick('/claim'), pick('/prepare'), pick('/serve'), pick('/transfer'), pick('/issue'), pick('/resume'),
+  const staffOnly = [...routes.filter(([, path]) => path.endsWith('/scan')), ['GET', '/api/staff/directory'], ['GET', '/api/remakes'], pick('/claim'), pick('/prepare'), pick('/serve'), pick('/transfer'), pick('/issue'), pick('/resume'),
     pick('/drinks'), pick('/remove'), pick('/close')];
   const guestOnly = [['POST', '/api/orders', { items: [{ itemId: 'm0', quantity: 1 }], customerName: 'Staff', tipBps: 0, idempotencyKey: randomUUID() }],
     ['POST', '/api/tabs', { firstName: 'Staff', lastName: 'Member', idempotencyKey: randomUUID() }], pick('/confirm'), pick('/tip'), pick('/raise'),

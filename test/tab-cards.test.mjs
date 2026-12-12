@@ -280,3 +280,14 @@ test('break round 1: a tab that closes while its top-up is out says so, not "ask
   assert.equal(pour.status, 'rejected');
   assert.equal(pour.reason.code, 'tab_not_open', pour.reason.message);
 });
+
+test('disabling saved cards prevents automatic increases on an already open tab', async t => {
+  const { service, paths } = setup(t);
+  const tab = await service.openTab(guest, saving());
+  fill(service, tab);
+  service.updateConfig(manager, { tabSavedCards: false });
+  assert.equal(service.getTab(guest, tab.id).autoRoom, false);
+  assert.equal(service.getTab(bartender, tab.id).autoRoom, false);
+  await assert.rejects(service.pourTabLine(bartender, tab.id, drink()), code('tab_limit'));
+  assert.equal(holds(paths, tab.id).length, 1);
+});

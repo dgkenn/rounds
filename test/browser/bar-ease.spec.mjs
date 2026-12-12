@@ -335,3 +335,21 @@ test('a tap in progress survives a background refresh: the screen waits for the 
   await expect(page.locator('#waiting-orders .claim-row')).toHaveCount(2);
   expect(errors).toEqual([]);
 });
+
+test('a mismatched QR never starts a hand-off and a later scan cannot silently replace the guest', async ({ browser }) => {
+  const first = await place('guest-1', 'Okafor', [{ itemId: 'm0', quantity: 1 }]);
+  const second = await place('guest-2', 'Chen', [{ itemId: 'm0', quantity: 1 }]);
+  for (const order of [first, second]) { await claim(order); await makeAll(order.id); }
+  const { page } = await phone(browser);
+  await expect(page.getByRole('navigation', { name: 'Bar lanes' })).toBeVisible();
+  await page.goto(link({ ...first, claimToken: second.claimToken }));
+  await expect(page.locator('#toast')).toContainText('does not match');
+  await expect(page.locator('#handoff[open]')).toHaveCount(0);
+  await page.goto(link(first));
+  await expect(page.locator('#handoff .ho-name')).toHaveText('Okafor');
+  await page.goto(link(second));
+  await expect(page.locator('#handoff .ho-name')).toHaveText('Okafor');
+  await page.getByRole('button', { name: 'Wrong guest' }).click();
+  expect(round('Okafor').fulfillment).toBe('ready');
+  expect(round('Chen').fulfillment).toBe('ready');
+});

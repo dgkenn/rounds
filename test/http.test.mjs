@@ -321,6 +321,10 @@ test('HTTP bar tab: open, ring drinks, tip, close; boundaries and the QR hold', 
   assert.equal(qr.status, 200); assert.match(await qr.text(), /<svg/);
   assert.equal((await request(`/api/tabs/${tab.id}/qr`, staff.token)).status, 403);
   assert.equal((await request(`/api/tabs/${tab.id}`, stranger.token)).status, 404);
+  assert.equal((await request(`/api/tabs/${tab.id}/scan`, staff.token, { claimToken: 'wrong' })).status, 422);
+  const scanned = await request(`/api/tabs/${tab.id}/scan`, staff.token, { claimToken: tab.claimToken });
+  assert.equal(scanned.body.data.id, tab.id);
+  assert.equal(scanned.body.data.claimToken, undefined);
   assert.deepEqual((await request('/api/tabs', stranger.token)).body.data, []);
   assert.equal((await request('/api/tabs', staff.token)).body.data[0].id, tab.id);
   assert.equal((await request(`/api/tabs/${tab.id}/drinks`, guest.token, { itemId: 'common0', idempotencyKey: randomUUID(), eligible: true })).status, 403);
@@ -426,4 +430,32 @@ test('static text files are sent with Brotli or gzip as the browser accepts, and
   assert.equal(acceptedEncoding(''), null);
   assert.equal(acceptedEncoding(undefined), null);
   assert.equal(acceptedEncoding('identity'), null);
+});
+
+test('the public menu follows ordering preferences without exposing staff controls', async t => {
+  const { request, session } = await setup(t);
+  const manager = await session('manager');
+  const preferences = { roundsEnabled: false, tabSelfOrder: false, tabSavedCards: false, walkoutClose: false, maxOpenRounds: 1 };
+  assert.equal((await request('/api/config', manager.token, preferences)).status, 200);
+  const { config } = (await request('/api/menu')).body.data;
+  for (const [key, value] of Object.entries(preferences)) assert.equal(config[key], value, key);
+  for (const key of ['allowTransfers', 'idCheck', 'pickupScan', 'vipHeadStart']) assert.equal(config[key], undefined);
+});
+
+test('a ready round has a guest QR after reload, checked before hand-off and retired after service', async t => {
+  const { request, session, url } = await setup(t);
+  const guest = await session('customer'), staff = await session('bartender');
+  const placed = (await request('/api/orders', guest.token, orderInput())).body.data;
+  const path = '/api/orders/' + placed.id;
+  const claim = (await request(path + '/claim', staff.token, { version: placed.version, eligible: true })).body.data;
+  const ready = (await request(path + '/prepare', staff.token, { version: claim.version, itemId: claim.items[0].id, prepared: true })).body.data;
+  const image = () => fetch(url + path + '/qr', { headers: { 'X-Rounds-Session': guest.token } });
+  assert.equal((await image()).status, 200);
+  const check = await request(path + '/scan', staff.token, { claimToken: placed.claimToken });
+  assert.equal(check.body.data.fulfillment, 'ready');
+  assert.equal(check.body.data.claimToken, undefined);
+  const serve = { version: ready.version, eligible: true };
+  assert.equal((await request(path + '/serve', staff.token, { ...serve, claimToken: 'wrong' })).status, 422);
+  assert.equal((await request(path + '/serve', staff.token, { ...serve, claimToken: placed.claimToken })).status, 200);
+  assert.equal((await image()).status, 409);
 });
