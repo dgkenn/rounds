@@ -1,6 +1,6 @@
 # Browser check: this commit on a local server
 
-Taken 2026-12-12T03:05:43.550Z at ec11321.
+Taken 2026-12-12T05:25:53.542Z at 5dc5339.
 
 ## webkit-iphone (webkit 27.2)
 
@@ -28,7 +28,7 @@ Screenshots: chromium-phone-logo-400ms.png, chromium-phone-logo-1600ms.png, chro
 
 ## webkit-iphone-app-launch (webkit 27.2)
 
-Launch: launch screen hidden at 328 ms (font in), lit by the 250 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
+Launch: launch screen hidden at 234 ms (font in), lit by the 250 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
 
 - no problems
 
