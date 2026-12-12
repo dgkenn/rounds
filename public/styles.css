@@ -216,7 +216,7 @@ legend { margin-bottom: 8px; }
 .pickup-hero { position: relative; display: grid; gap: 16px; padding: 24px; border-radius: var(--r-sheet); background: var(--order); color: var(--order-ink); }
 .pickup-hero .pickup-label { font-weight: 600; font-size: .95rem; }
 .pickup-name { font-family: var(--display); font-weight: 800; line-height: .85; font-size: clamp(5.5rem, 22vw, 9rem); animation: pickup-in 300ms ease-out both; }
-.pickup-word { font-family: var(--display); font-weight: 800; font-size: clamp(2rem, 7vw, 3rem); line-height: 1; }
+.pickup-guest { font-family: var(--display); font-weight: 800; font-size: clamp(2rem, 7vw, 3rem); line-height: 1; }
 .pickup-hero .pickup-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pickup-hero .pickup-lead { max-width: 52ch; font-size: .95rem; }
 .pickup-hero .chip { color: var(--order-ink); border-color: currentColor; background: transparent; }
@@ -224,7 +224,7 @@ legend { margin-bottom: 8px; }
 .pickup-hero .qr-box { width: min(100%, 320px); min-height: 0; max-width: none; aspect-ratio: 1; padding: 12px; border-radius: var(--r-sheet); background: #fff; color: #0E1630; }
 .pickup-hero .qr-box img { display: block; width: 100%; height: auto; border: 0; }
 .pickup-hero.has-qr .pickup-name { font-size: clamp(3rem, 12vw, 4.5rem); }
-.pickup-hero.has-qr .pickup-word { font-size: clamp(1.6rem, 5vw, 2.2rem); }
+.pickup-hero.has-qr .pickup-guest { font-size: clamp(1.6rem, 5vw, 2.2rem); }
 .pickup-fallback { max-width: 40ch; font-weight: 600; font-size: .95rem; }
 .pickup-hero .btn { border-color: var(--order-ink); color: var(--order-ink); }
 .pickup-hero .btn-primary { background: var(--order-ink); color: var(--order); }
@@ -400,8 +400,9 @@ dialog::backdrop { background: #070B18d0; }
 /* Guest header and rehearsal tools */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .venue-bar { margin: 4px 0 8px; }
-.venue-bar .venue-name { color: var(--muted); font-size: .9rem; }
-.venue-bar h1 { font-size: clamp(2.6rem, 9vw, 4rem); margin-top: 4px; }
+.venue-bar { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 14px; }
+.venue-bar h1 { font-size: clamp(1.9rem, 6.4vw, 3rem); margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.venue-place { margin: 0; color: var(--muted); font-size: .9rem; white-space: nowrap; }
 .rehearsal { border-top: 1px solid var(--grain); padding-top: 12px; }
 .rehearsal summary { cursor: pointer; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .rehearsal[open] summary { margin-bottom: 12px; }
@@ -470,8 +471,8 @@ dialog::backdrop { background: #070B18d0; }
 .pickup-hero.is-black::after { content: ''; position: absolute; inset: 8px; z-index: -1; border-radius: 6px; background: rgba(7, 11, 24, .74); }
 @keyframes black-swirl { to { transform: rotate(1turn); } }
 .black-mark { font-family: var(--display); font-weight: 800; font-size: 1.6rem; line-height: 1; color: #F6D58E; }
-.pickup-hero.is-black .pickup-name, .pickup-hero.is-black .pickup-word { color: var(--order); }
-.pickup-hero.is-black.c-neutral .pickup-name, .pickup-hero.is-black.c-neutral .pickup-word { color: var(--text); }
+.pickup-hero.is-black .pickup-name, .pickup-hero.is-black .pickup-guest { color: var(--order); }
+.pickup-hero.is-black.c-neutral .pickup-name, .pickup-hero.is-black.c-neutral .pickup-guest { color: var(--text); }
 .pickup-hero.is-black .chip { color: var(--text); }
 .pickup-hero.is-black .btn { border-color: var(--text); color: var(--text); }
 .pickup-hero.is-black .btn-primary { background: var(--amber); border-color: var(--amber); color: var(--amber-ink); }
@@ -483,7 +484,8 @@ dialog::backdrop { background: #070B18d0; }
 .handoff-color { font-family: var(--display); font-weight: 800; font-size: clamp(3rem, 16vw, 6rem); line-height: .9; }
 .handoff-number { margin: .04em 0 .02em; font-family: var(--display); font-weight: 800; font-size: min(82vw, 46svh); line-height: 1; color: #000; font-variant-numeric: tabular-nums; }
 .handoff-number.long { font-size: min(56vw, 36svh); }
-.handoff-word { font-family: var(--display); font-weight: 800; font-size: clamp(2.2rem, 11vw, 4rem); line-height: 1; }
+.handoff-guest { font-family: var(--display); font-weight: 800; font-size: clamp(2.2rem, 11vw, 4rem); line-height: 1; overflow-wrap: anywhere; }
+.handoff-guest.long { font-size: clamp(1.5rem, 7.5vw, 2.8rem); }
 .handoff-tip { margin-top: 16px; font-size: .85rem; font-weight: 600; }
 /* The app turns the brightness up itself (RoundsDevice), so the hint is only for browsers. */
 .in-app .handoff-tip { display: none; }
@@ -525,7 +527,7 @@ dialog.qr-dialog { background: #fff; color: #0E1630; width: min(100vw, 560px); m
 .qr-full { display: grid; justify-items: center; gap: 6px; text-align: center; }
 .qr-full img { width: min(100%, 78dvh, 520px); height: auto; background: #fff; image-rendering: pixelated; }
 .qr-full-code { font: 800 clamp(2.4rem, 11vw, 3.6rem)/1 'Big Shoulders Display', system-ui, sans-serif; margin: 6px 0 0; }
-.qr-full-word { font-weight: 600; font-size: clamp(1.4rem, 6vw, 2rem); margin: 0; }
+.qr-full-guest { font-weight: 600; font-size: clamp(1.4rem, 6vw, 2rem); margin: 0; }
 .scan-hint { margin: 0; }
 
 /* Accounts: Google, Apple and email sign-in, and the owner's staff page. */
@@ -1116,3 +1118,33 @@ dialog.scanner-screen::backdrop { background: #000; }
 .undo-person .undo-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .undo-confirm .button-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
 .undo-confirm .button-row .btn { min-height: 48px; }
+
+/* UI pass, 2026-12-12 (owner-approved): drinks start higher, rows show what is in the round, the pay button stays in
+   reach, the guest sees plain progress, the bartender claims in one tap. */
+.menu-heading { justify-content: flex-end; min-height: 0; margin-bottom: 12px; }
+.menu-source { margin: 14px 0 0; color: var(--muted); font-size: .8rem; }
+.menu-control { display: flex; align-items: center; gap: 8px; justify-self: end; }
+.menu-count { min-width: 24px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--amber); }
+.menu-stepper { gap: 2px; }
+.menu-stepper .add-more { border-color: var(--amber); color: var(--amber); }
+.menu-card.in-round { box-shadow: inset 3px 0 0 var(--amber); padding-left: 10px; }
+.order-steps { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 4px 0 2px; padding: 0; }
+.order-steps li { padding-top: 8px; border-top: 4px solid color-mix(in srgb, currentColor 25%, transparent); font-size: .82rem; font-weight: 600; opacity: .7; }
+.order-steps li.done, .order-steps li.now { border-top-color: currentColor; opacity: 1; }
+.order-steps li.now { font-weight: 800; }
+.claim-confirm { margin: 0; font-weight: 600; }
+.claim-press { min-height: 64px; font-size: 1.15rem; }
+.pay-bar { display: grid; gap: 8px; }
+.pay-tile[hidden] { display: none; }
+@media (max-width: 700px) {
+  .venue-bar { margin: 0 0 4px; }
+  .menu-heading { margin-bottom: 8px; gap: 0; }
+  .category-strip { margin-bottom: 6px; }
+  .popular-lead { font-size: .88rem; }
+  /* Sticks to the bottom of the screen while the checkout form is on it. */
+  .pay-bar { position: sticky; z-index: 5; bottom: 0; margin: 0 -14px; padding: 10px 14px calc(10px + var(--safe-bottom)); background: var(--wood); border-top: 1px solid var(--grain-strong); box-shadow: 0 -8px 24px #0006; }
+  body:has(.pay-bar) .toast { bottom: calc(env(safe-area-inset-bottom) + 104px); }
+  /* Five lanes share the width: the count sits on the corner of its lane, so "Making" keeps clear of Scan. */
+  .lane-bar .lane { padding: 0 2px; }
+  .lane-bar .lane-count { position: absolute; top: 3px; right: 3px; min-width: 20px; min-height: 20px; padding: 0 5px; font-size: .75rem; }
+}

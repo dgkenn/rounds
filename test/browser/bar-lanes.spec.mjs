@@ -70,8 +70,7 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
   expect(box.y + box.height).toBeGreaterThanOrEqual(843);
   expect(await smallTargets(page)).toEqual([]);
   await shot(page, 'bar-390-claim-sheet');
-  await sheet.getByRole('checkbox').check();
-  await sheet.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await sheet.getByRole('button', { name: /^ID checked · Charge / }).click();
 
   // After a claim the bartender is in Making, with one big button for the round.
   await expect(lanes.getByRole('button', { name: /^Making/ })).toHaveAttribute('aria-pressed', 'true');
@@ -87,8 +86,7 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
   await expect(page.getByRole('button', { name: 'Hand off', exact: true })).toBeEnabled();
   await shot(page, 'bar-390-ready');
   await page.getByRole('button', { name: 'Hand off', exact: true }).click();
-  await page.locator('dialog[open]').getByRole('checkbox').check();
-  await page.locator('dialog[open]').getByRole('button', { name: 'Mark handed off', exact: true }).click();
+  await page.locator('dialog[open]').getByRole('button', { name: 'Right guest · Hand off', exact: true }).click();
   await expect(page.getByText('Handed off. Wrong guest? Undo it in History.')).toBeVisible();
   // Nothing left to make: back to New.
   await expect(lanes.getByRole('button', { name: /^New/ })).toHaveAttribute('aria-pressed', 'true');
@@ -129,8 +127,7 @@ for (const width of [820, 1280]) {
       await expect(lanes.getByRole('button', { name: /^New/ })).toHaveAttribute('aria-pressed', 'true');
     }
     await page.getByRole('button', { name: /Claim$/ }).first().click();
-    await page.locator('dialog[open]').getByRole('checkbox').check();
-    await page.locator('dialog[open]').getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+    await page.locator('dialog[open]').getByRole('button', { name: /^ID checked · Charge / }).click();
     // By drink is the default view; these checks read one round's ticket.
     await page.getByRole('button', { name: 'By customer', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Mark prepared THE Espresso Marini for order/ }).first()).toBeVisible();

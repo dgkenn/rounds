@@ -23,7 +23,7 @@ The structure works against the people using it:
 ## Principles
 
 1. **Work before brand.** Only the customer landing gets a hero. Staff screens open on the work.
-2. **Identity is color + word + number, always together.** The same identity appears on the customer's pickup card and the bartender's ticket. Color is never the only signal, which keeps it color-blind safe.
+2. **Identity is last name + number on its color (since 2026-12-12; the code word is no longer shown, so read "word" below as the last name).** Originally: color + word + number, always together. The same identity appears on the customer's pickup card and the bartender's ticket. Color is never the only signal, which keeps it color-blind safe.
 3. **One primary action per card, in the thumb zone.** Use taps, not swipes, because swipes misfire with wet hands. Reversible steps (ticking a drink prepared) are undoable. Only money or irreversible steps get a confirmation sheet: refund, waive, and "Mark entered in Toast", which freezes the night.
 4. **States are honest and visible.** One vocabulary everywhere, each state with a fixed icon and color: Paying…, Paid, Payment unknown, Preparing, Ready, Held, Served, Refunded. Unknown is never shown as success.
 5. **Dark-first and glare-safe.**

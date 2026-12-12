@@ -4,11 +4,11 @@ HOW TO REVIEW WITHOUT AN ACCOUNT
 On the sign-in screen, tap "Try demo mode". Demo mode is a separate practice world built into the app: its payments and the bar's point of sale are simulated, nothing is charged, and no account is needed. The three tabs at the top (Customer, Bartender, Manager) switch between each side of the app.
 
 AN ORDER FROM START TO FINISH
-1. Customer: tap Add beside a drink, then "Check out your round". Enter any first and last name, pick a tip and place the order. A pickup code and QR code appear.
-2. Bartender: the order is under "Rounds to claim". Tap Claim, tick the box to confirm the guest may be served, and tap "Claim & capture demo payment". In a real bar, this is the moment the guest's card is charged.
-3. Customer: the screen changes to the large pickup code at full brightness, with a sound, a vibration and a banner saying the bartender is making the order.
-4. Bartender: under Making, mark the drinks made, then tap "Hand off". The Customer side shows each step.
-5. Bartender: "Scan guest QR" opens the camera to read a guest's pickup code. In demo mode, with no code in view, it finds a practice guest after a moment.
+1. Customer: tap Add beside a drink, then "Check out your round". Enter any first and last name, pick a tip and place the order. A pickup number on a color (such as Green 12) and a QR code appear.
+2. Bartender: the order is under "Rounds to claim". Tap Claim, then the button that starts "ID checked · Charge". In a real bar, this is the moment the guest's card is charged.
+3. Customer: the screen changes to the large pickup number at full brightness, with a sound, a vibration and a banner saying the bartender is making the order.
+4. Bartender: under Making, mark the drinks made, tap "Hand off", then "Right guest · Hand off". The Customer side shows each step.
+5. Bartender: "Scan guest QR" opens the camera to read a guest's pickup QR code. In demo mode, with no code in view, it finds a practice guest after a moment.
 
 NOTIFICATIONS
 In demo mode every update appears inside the app (banner, sound and vibration). Lock-screen notifications are sent only for orders placed from a signed-in account at a real bar, so demo mode does not send them.

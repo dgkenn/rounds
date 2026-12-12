@@ -70,11 +70,7 @@ try {
   await shot(bar, '4-bartender');
 
   await claim.click();
-  const capture = bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true });
-  if (await capture.isVisible().catch(() => false)) {
-    await bar.getByRole('dialog').getByRole('checkbox').check().catch(() => {});
-    await capture.click();
-  }
+  await bar.getByRole('button', { name: /^ID checked · Charge / }).click();
   await guest.getByRole('region', { name: 'Show this screen to collect your drinks' }).waitFor({ timeout: 20000 });
   await shot(guest, '5-handoff');
 } finally {

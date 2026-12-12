@@ -2,6 +2,28 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Pickup code simplified, and a UI pass on seven screens (2026-12-12, user: "Yes to all")
+
+- **Pickup code:** a round is now found by **last name and a number on its color** ("Okafor, Green 12"). The code word is no longer shown on any screen, notice or search. It is still stored and returned by the API, so nothing in the data changed.
+  - The guest's pickup card shows "Green 12" and the last name. The fallback line reads "Tell the bartender your last name and Green 12".
+  - The bartender's search takes a last name or a number (the color and first name also match). A code word finds nothing.
+  - Staff rows, History, close-out blockers, dispute notices and the lock-screen notice for a new order use `#12` or "Green 12".
+- **Menu:** the bar's name is the headline (it was a small label above "What are we drinking?"), so the first drink sits about 95 px higher at 390 px. A plain drink already in the round shows −, its count and + in place of Add. A drink with options keeps Options and shows its count.
+- **Checkout:** the pay button is fixed to the bottom of the screen on a phone, with the total on it. Ways to pay that cannot be used here are not shown. Apple Pay still shows greyed out with the reason when the guest can fix it ("Add a card in Wallet", "Update the app").
+- **Order screen:** three steps (Sent, Being made, Ready) and "Card held, not charged" in place of "Authorization confirmed". Pending, failed and unknown payment states keep their exact labels. The details line says "Demo, nothing charged" or "Square sandbox, no real money", and nothing in live mode.
+- **Bartender claim and hand-off:** one tap. The button reads "ID checked · Charge $26.24" (or "Right guest · Hand off"), and pressing it is the statement the checkbox used to be. The server still receives the same `eligible` flag and refuses a claim without it.
+- **Bartender bottom bar (phone):** lane counts sit on the lane's corner, so "Making" no longer touches the Scan button.
+- **Rule changes in tests (deliberate, not loosened):**
+  - the claim and hand-off checkbox steps were removed from the browser specs, and button names follow the new labels;
+  - `accounts.spec` and `ios-app.spec` expect unusable ways to pay to be absent, where they were disabled;
+  - `square-checkout.spec` expects no Venmo tile;
+  - `app-notifications.test` expects the new-order notice to carry color and number without the word;
+  - `bar-lookup`, `qr-robust` and `pickup-code` look orders up by last name and expect the word to find nothing.
+- **New tests:** `test/browser/ui-pass.spec.mjs` (3): the first drink starts within the top 460 px at 390 px and a row counts the round; the pay button stays on screen while the form scrolls and only usable ways to pay are offered; the guest card shows color, number, last name and three steps with no code word, the claim is one tap, and the lane bar does not overlap the Scan button.
+- **Mutation checks:** each of these turned a `ui-pass` test red and was restored: the pay bar no longer fixed to the bottom; a tile for every way to pay; lane counts back inline; the code word printed on the pickup card.
+- **Run:** `npm test` 491 tests (490 pass, 1 skipped, 0 fail); browser suite 129 of 129 in one run.
+- **Not verified:** a real phone (sticky pay button above the home indicator, lane bar on a small iPhone). Tab screens keep their ID checkbox for "Check ID & pour". The App Store screenshots were retaken from the new screens and are still placeholders from the simulation.
+
 ## App Store listing kept in the repo and sent as a draft (2026-12-12, user: "Yes" to preparing the submission)
 
 - **What:** the App Store page now lives in `ios-app/store/` (text, age rating answers, reviewer notes, five 6.9" screenshots). `node ios-app/scripts/asc.mjs listing` sends it to App Store Connect as a draft on the version being prepared; `.github/workflows/app-store-listing.yml` runs it for `main` in the `testflight` environment when those files change. It never submits, and it does not touch the build, the price, the App Privacy answers, the app's name or the review contact. A version Apple already holds is left alone. See [APP_STORE_LISTING.md](APP_STORE_LISTING.md).
@@ -1679,12 +1701,12 @@ Bug found and fixed while testing: on Staff & bar QR, the staff list arrived aft
 | `npm test` | 186 tests: 186 pass, 0 fail |
 | browser suite | 55 tests: 55 pass (the new staff-typing test included; `accounts.spec` also passed 6× repeated) |
 
-## Latest re-run (2026-12-11, Linux cloud container, Node 24.23.0)
+## Latest re-run (2026-12-12, Linux cloud container, Node 24.23.0)
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 467 tests: 466 pass, 1 skipped, 0 fail |
-| `npm run test:browser` | 115 tests: 115 pass in a single run |
+| `npm test` | 491 tests: 490 pass, 1 skipped, 0 fail |
+| `npm run test:browser` | 129 tests: 129 pass in a single run |
 | `npm run mutation` | 92.68% (114 of 123 mutants killed; 9 survivors explained above) |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.

@@ -28,8 +28,7 @@ const fulfillment = id => app.service.getOrder({ venueId, role: 'manager', id: '
 
 async function handOff(page) {
   await page.getByRole('button', { name: 'Hand off', exact: true }).click();
-  await page.getByRole('dialog').getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Mark handed off', exact: true }).click();
+  await page.getByRole('button', { name: 'Right guest · Hand off', exact: true }).click();
 }
 
 test('the wrong guest got it: Undo in History asks first, then puts the round back in Ready', async ({ browser }) => {
@@ -47,7 +46,7 @@ test('the wrong guest got it: Undo in History asks first, then puts the round ba
   await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
   const row = page.locator('.history-row', { hasText: 'Okafor' });
   await expect(row).toContainText('Handed off');
-  const fromHistory = row.getByRole('button', { name: `Undo hand-off of order ${first.word} ${first.number}` });
+  const fromHistory = row.getByRole('button', { name: `Undo hand-off of order ${first.color} ${first.number}` });
   // No clock on it.
   await expect(fromHistory).toHaveText('Undo hand-off…');
   await page.screenshot({ path: 'test-results/bar-history.png' });
@@ -66,7 +65,7 @@ test('the wrong guest got it: Undo in History asks first, then puts the round ba
   await expect(page.getByText('Hand-off undone. The round is back in Ready.')).toBeVisible();
 
   // The timeline says who did what.
-  await row.getByRole('button', { name: `Details for order ${first.word} ${first.number}` }).click();
+  await row.getByRole('button', { name: `Details for order ${first.color} ${first.number}` }).click();
   const sheet = page.getByRole('dialog');
   await expect(sheet.locator('.timeline')).toContainText('Handed off');
   await expect(sheet.locator('.timeline')).toContainText('Hand-off undone');
@@ -128,7 +127,7 @@ test('a made drink is not un-made by a second tap on the Making screen; History 
   await expect(page.getByText('Already made. To undo it, open History.')).toBeVisible();
   expect(await prepared()).toEqual([true, false]);
   await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
-  await page.getByRole('button', { name: `Mark drinks not made for order ${order.word} ${order.number}` }).click();
+  await page.getByRole('button', { name: `Mark drinks not made for order ${order.color} ${order.number}` }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Mark THE Espresso Marini not made' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Yes, mark it not made' }).click();
   await expect.poll(prepared).toEqual([false, false]);

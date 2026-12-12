@@ -1,13 +1,13 @@
 Rounds gets you a drink at a busy bar without the wait.
 
-Scan the bar's QR code, pick your drinks and pay on your phone. You get a pickup code, such as Blue Anchor 12. Your phone buzzes when the bartender starts on your order, and again when it's ready. Walk up, show your code and go.
+Scan the bar's QR code, pick your drinks and pay on your phone. You get a pickup number on a color, such as Green 12. Your phone buzzes when the bartender starts on your order, and again when it's ready. Walk up, show your code and go.
 
 FOR GUESTS
 • Order and pay from your phone. Nobody needs to catch the bartender's eye.
 • You're charged only once a bartender takes your order.
 • A notification tells you when your drinks are ready.
 • Open a tab with one card hold and order rounds all night. It closes with one tap.
-• Your pickup code shows full screen at full brightness, so it reads easily in a dark bar.
+• Your pickup number shows full screen at full brightness, so it reads easily in a dark bar.
 • Sign in with Apple, with Hide My Email, or with Face ID.
 
 FOR BARTENDERS

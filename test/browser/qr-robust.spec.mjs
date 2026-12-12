@@ -28,14 +28,13 @@ test('a pickup link opened by the bar device camera goes straight to the claim, 
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await expect(page.getByRole('searchbox', { name: /word, color, number or last name/i })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: /last name or number/i })).toBeVisible();
   const order = await guestOrder(page);
   await page.goto(`${address}/#claim=${order.id}.${order.claimToken}`);
-  await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Check ID & claim' })).toBeVisible();
   await expect(page.getByText('QR matched this order.', { exact: false })).toBeVisible();
   expect(new URL(page.url()).hash).toBe('');
-  await page.getByLabel(/I matched the guest/).check();
-  await page.getByRole('button', { name: 'Claim & capture demo payment' }).click();
+  await page.getByRole('button', { name: /^ID checked · Charge / }).click();
   // Claimed and in Making: By drink (the default) shows its drink as one tile.
   await expect(page.locator('.drink-tile')).toHaveCount(1);
   // The same code again, now my round: its ticket in Making, by customer, highlighted (bartender strategy §7; this replaced
@@ -58,17 +57,20 @@ test('the code search forgives a typo, wants the whole number, and Enter opens t
   await page.goto(address);
   const order = await guestOrder(page);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  const search = page.getByRole('searchbox', { name: /word, color, number or last name/i });
+  const search = page.getByRole('searchbox', { name: /last name or number/i });
   await expect(page.locator('.claim-row')).toHaveCount(1);
-  const word = order.word.toLowerCase();
-  await search.fill(word.slice(0, 2) + word.slice(3));
+  // The code word is no longer shown anywhere, so typing it finds nothing; the last name does, one typo off.
+  await search.fill(order.word.toLowerCase());
+  await expect(page.locator('.claim-row')).toHaveCount(0);
+  const name = order.lastName.toLowerCase();
+  await search.fill(name.slice(0, 2) + name.slice(3));
   await expect(page.locator('.claim-row')).toHaveCount(1);
   await search.fill(`1${order.number}`);
   await expect(page.locator('.claim-row')).toHaveCount(0);
   await search.fill(String(order.number));
   await expect(page.locator('.claim-row')).toHaveCount(1);
   await search.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Check ID & claim' })).toBeVisible();
 });
 
 test('the guest can enlarge the QR, and it stays on the phone through an offline reload', async ({ page, context }) => {

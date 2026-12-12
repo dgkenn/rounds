@@ -15,7 +15,7 @@
 - **Who:** guests aged 21–25, many of them college students, ordering at a busy Boston bar, plus the bartenders and the manager serving them.
 - **Where:** a dim, loud room, one-handed, often in a group. The screen is glanced at, not read.
 - **Feel:** professional enough that people trust it with a card, and fun enough that they show a friend.
-- **The one thing to remember:** the pickup ticket. A colored ticket with a big number and a word is the product's core idea, and it is what the bartender looks for across the bar. Spend the boldness there and keep everything else quiet.
+- **The one thing to remember:** the pickup ticket. A colored ticket with a big number and the guest's last name is the product's core idea (the code word left the screens on 2026-12-12), and it is what the bartender looks for across the bar. Spend the boldness there and keep everything else quiet.
 
 ## Why it reads as AI-made today
 

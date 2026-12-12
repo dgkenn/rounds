@@ -90,14 +90,14 @@ test('in the iPhone app, sign-in offers the native Apple sheet and email, not Go
   await expect(page.getByLabel('First name', { exact: true })).toHaveValue('Ada');
   await expect(page.getByLabel('Last name', { exact: true })).toHaveValue('Okafor');
   await expect(page.getByRole('group', { name: 'Pay with' })).toBeVisible();
-  await expect(page.locator('input[name="method"][value="card"]')).toHaveCount(1);
-  await expect(page.locator('input[name="method"][value="google_pay"]')).toHaveCount(0);
-  // With the labelled simulator there is no Square, so Apple Pay is greyed out exactly as on the web, and the app is never asked.
-  await expect(page.locator('.pay-tile[data-method="apple_pay"]')).toContainText('Needs Square');
-  await expect(page.locator('input[name="method"][value="apple_pay"]')).toBeDisabled();
+  // Rule change (2026-12-12, user): ways to pay that cannot be used here are not shown at all. With the labelled
+  // simulator there is no Square, so only the demo payment is offered, and the app is never asked about Apple Pay.
+  await expect(page.locator('input[name="method"]')).toHaveCount(1);
+  await expect(page.locator('input[name="method"][value="simulated"]')).toBeChecked();
+  await expect(page.locator('.pay-tile[data-method="apple_pay"]')).toHaveCount(0);
   expect(await page.evaluate(() => window.nativeCalls.filter(call => call.plugin === 'RoundsPay'))).toEqual([]);
   await page.getByRole('button', { name: /^Place demo order · / }).click();
-  await expect(page.getByText(/authoriz/i).first()).toBeVisible();
+  await expect(page.getByText('Card held, not charged').first()).toBeVisible();
   // Toasts tap the phone: a success buzz through the app's Haptics plugin.
   await expect.poll(() => page.evaluate(() => window.nativeCalls.some(call => call.plugin === 'Haptics'))).toBe(true);
   expect(errors).toEqual([]);
@@ -148,8 +148,12 @@ test('in the iPhone app with Square, Apple Pay runs through the app: greyed out 
     await setApplePay(page, { status, answers: [] });
     await page.reload();
     await checkout();
-    await expect(applePayTile(page)).toContainText(note);
-    await expect(page.locator('input[name="method"][value="apple_pay"]')).toBeDisabled();
+    // Something the guest can fix (a card in Wallet) is shown greyed out with the reason; a build that isn't set up is hidden.
+    if (note === 'Not set up yet') await expect(applePayTile(page)).toBeHidden();
+    else {
+      await expect(applePayTile(page)).toContainText(note);
+      await expect(page.locator('input[name="method"][value="apple_pay"]')).toBeDisabled();
+    }
     await close();
   }
   expect(orders).toEqual([]);

@@ -91,7 +91,9 @@ test('a guest hears "bartender has your order" and "ready" for their own order o
   assert.deepEqual(apns.sent.map((entry) => entry.device), [token(3)], 'only this bar’s bartender hears about a new order');
   const fresh = apns.sent[0].payload;
   assert.equal(fresh.aps.alert.title, 'New order waiting');
-  assert.match(fresh.aps.alert.body, new RegExp(`^\\w+ \\w+ ${placed.number}: 1 drink\\.$`));
+  // Rule change (2026-12-12, user): the code word is gone; an order is its color and number ("Green 12").
+  assert.match(fresh.aps.alert.body, new RegExp(`^\\w+ ${placed.number}: 1 drink\\.$`));
+  assert.ok(!fresh.aps.alert.body.toLowerCase().includes(String(placed.word).toLowerCase()), 'the code word is not in the notice');
   assert.equal(fresh.aps.badge, 1);
   assert.doesNotMatch(JSON.stringify(fresh), /Jamie|Test/, 'no guest names in a bartender notice');
   assert.equal(apns.sent[0].options.collapseId, placed.id);

@@ -37,7 +37,7 @@ test('add a passkey on the Account page, sign out, sign in with it alone, then r
   await page.getByLabel('Email or username').fill('ada@example.com');
   await page.getByLabel('Password').fill('guest password 9');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'What are we drinking?' })).toBeVisible();
+  await expect(page.locator('.venue-bar h1')).toBeVisible();
   await page.getByRole('button', { name: 'Account settings for Ada Okafor' }).click();
   const card = page.locator('#passkeys');
   await expect(card.getByRole('heading', { name: 'Face ID & passkeys' })).toBeVisible();
@@ -51,7 +51,7 @@ test('add a passkey on the Account page, sign out, sign in with it alone, then r
 
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
-  await expect(page.getByRole('heading', { name: 'What are we drinking?' })).toBeVisible();
+  await expect(page.locator('.venue-bar h1')).toBeVisible();
   expect((await devtools.send('WebAuthn.getCredentials', { authenticatorId })).credentials[0].signCount).toBeGreaterThan(0);
 
   await page.getByRole('button', { name: 'Account settings for Ada Okafor' }).click();

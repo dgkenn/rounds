@@ -1172,7 +1172,7 @@ export class RoundsService {
         .run(disputeId, order.venue_id, actor.id, id, kind, note, Date.now());
       this.#event(order.venue_id, id, 'guest.dispute_opened', actor.id, null, { disputeId, kind });
       this.#queueNotice(order.venue_id, { role: 'manager' }, { kind: 'dispute', title: 'A guest says something went wrong',
-        body: `#${order.number} ${order.word}: ${disputeWords[kind]}`, url: '/' }, { transports: ['apns'] });
+        body: `#${order.number}: ${disputeWords[kind]}`, url: '/' }, { transports: ['apns'] });
     });
     return this.getOrder(actor, id);
   }
@@ -2626,7 +2626,7 @@ export class RoundsService {
 
   #pickupCode(order) {
     const title = (value) => String(value).toLowerCase().replace(/(^|[\s-])\p{L}/gu, (letter) => letter.toUpperCase());
-    return `${title(colors[order.number % colors.length])} ${title(order.word)} ${order.number}`;
+    return `${title(colors[order.number % colors.length])} ${order.number}`;
   }
 
   // First name of the bartender who owns an order, for the guest. Null for the owner account or anyone unknown.
@@ -3135,11 +3135,11 @@ export class RoundsService {
       ORDER BY number`).all(venueId, date);
     const isMember = this.#db.prepare('SELECT 1 FROM closeout_members WHERE venue_id = ? AND kind = ? AND ref = ?');
     const blockers = orders.filter((order) => /requested|unknown/.test(order.payment_state))
-      .map((order) => ({ orderId: order.id, word: order.word, businessDate: order.business_date, reason: order.payment_state }));
+      .map((order) => ({ orderId: order.id, number: order.number, word: order.word, businessDate: order.business_date, reason: order.payment_state }));
     // A tab still open has drinks already served whose sale is not on any sheet yet: close it before issuing its night.
-    blockers.push(...this.#db.prepare(`SELECT id, word, business_date FROM tabs WHERE venue_id = ? AND state IN ('opening','open')
+    blockers.push(...this.#db.prepare(`SELECT id, number, word, business_date FROM tabs WHERE venue_id = ? AND state IN ('opening','open')
       AND business_date <= ? ORDER BY number`).all(venueId, date)
-      .map((tab) => ({ tabId: tab.id, word: tab.word, businessDate: tab.business_date, reason: 'tab_open' })));
+      .map((tab) => ({ tabId: tab.id, number: tab.number, word: tab.word, businessDate: tab.business_date, reason: 'tab_open' })));
     const succeededRefunds = this.#db.prepare(`SELECT * FROM payment_operations WHERE order_id = ? AND kind = 'refund' AND state = 'succeeded'`);
     const sales = orders.filter((order) => capturedPayments.has(order.payment_state) && !isMember.get(venueId, 'sale', order.id)).map((order) => {
       const money = JSON.parse(order.money);

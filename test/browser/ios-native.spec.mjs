@@ -88,11 +88,10 @@ test('guest and bartender in the app: buzzes, tones, notifications, a bright pic
   await expect.poll(() => apns.sent.filter((entry) => entry.device === barToken).map((entry) => entry.kind)).toEqual(['new-order']);
 
   await bar.getByRole('button', { name: /Claim$/ }).click();
-  await bar.getByRole('dialog').getByRole('checkbox').check();
   const success = async () => (await calls(guest, 'Haptics', 'notification')).filter((call) => call.options.type === 'SUCCESS').length;
   const impacts = async (style) => (await calls(guest, 'Haptics', 'impact')).filter((call) => call.options.style === style).length;
   const before = { success: await success(), medium: await impacts('MEDIUM'), heavy: await impacts('HEAVY') };
-  await bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await bar.getByRole('button', { name: /^ID checked · Charge / }).click();
   await expect.poll(async () => (await calls(bar, 'Haptics', 'notification')).some((call) => call.options.type === 'SUCCESS')).toBe(true);
   expect(await bar.evaluate(() => window.__tones)).toBe(0);
 
@@ -118,8 +117,7 @@ test('guest and bartender in the app: buzzes, tones, notifications, a bright pic
   await expect.poll(() => apns.sent.filter((entry) => entry.device === guestToken).map((entry) => entry.kind)).toEqual(['claimed', 'ready']);
 
   await bar.getByRole('button', { name: 'Hand off', exact: true }).click();
-  await bar.getByRole('dialog').getByRole('checkbox').check();
-  await bar.getByRole('button', { name: 'Mark handed off', exact: true }).click();
+  await bar.getByRole('button', { name: 'Right guest · Hand off', exact: true }).click();
   await expect.poll(async () => (await calls(guest, 'Haptics', 'impact')).some((call) => call.options.style === 'LIGHT'), { timeout: 10000 }).toBe(true);
   await expect.poll(async () => (await calls(guest, 'RoundsDevice', 'requestReview')).length, { timeout: 8000 }).toBe(1);
   // Off the pickup screen: brightness back to the guest's own level.
@@ -190,7 +188,7 @@ for (const reader of ['vision', 'older app without the plugin']) {
       await page.goto(address);
       await page.getByRole('button', { name: 'Bartender', exact: true }).click();
       await page.getByRole('button', { name: /^Scan guest QR/ }).click();
-      await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('heading', { name: 'Check ID & claim' })).toBeVisible({ timeout: 15000 });
       await expect(page.getByText('QR matched this order.', { exact: false })).toBeVisible();
       expect((await calls(page, 'RoundsDevice', 'detectQR')).length).toBeGreaterThan(0);
       // Vision read it, so the bundled decoder was never loaded; an older app falls back to it.

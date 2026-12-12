@@ -71,9 +71,10 @@ test('with Square on, the guest types a card into Square’s field, the round is
   const dialog = page.getByRole('region', { name: 'Checkout' });
   await expect(dialog.getByRole('group', { name: 'Pay with' })).toBeVisible();
   await expect(dialog.getByRole('radio', { name: /Card/ })).toBeChecked();
-  await expect(dialog.getByRole('radio', { name: /Venmo/ })).toBeDisabled();
-  await expect(dialog.getByRole('radio', { name: /Apple Pay/ })).toBeDisabled();
-  await expect(dialog.locator('.pay-tile[data-method="apple_pay"]')).toContainText('Unavailable');
+  // Rule change (2026-12-12, user): ways to pay that cannot be used on this device are hidden, not greyed out.
+  await expect(dialog.locator('.pay-tile[data-method="venmo"]')).toHaveCount(0);
+  await expect(dialog.locator('.pay-tile[data-method="apple_pay"]')).toBeHidden();
+  await expect(dialog.locator('input[name="method"][value="apple_pay"]')).toBeDisabled();
   await expect(dialog.getByRole('radio', { name: /Google Pay/ })).toBeEnabled();
   expect(await page.evaluate(() => window.__square)).toEqual({ applicationId: 'sandbox-sq0idb-test', locationId: 'LOC1' });
 

@@ -12,7 +12,7 @@ test.beforeEach(async () => {
 });
 test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
 
-test('the pickup QR is big enough to scan, the word code is the fallback, and staff can find the order by last name', async ({ page }) => {
+test('the pickup QR is big enough to scan, last name and number are the fallback, and staff can find the order by last name', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(address);
@@ -29,10 +29,10 @@ test('the pickup QR is big enough to scan, the word code is the fallback, and st
   // The fallback now spells out this guest's own code, so they can read it aloud.
   const fallback = page.locator('.pickup-fallback');
   await expect(fallback).toBeVisible();
-  await expect(fallback).toContainText(/QR not scanning\? Tell the bartender [A-Z][a-z]+ \d+, [A-Z][a-z]+ and your last name\./);
+  await expect(fallback).toContainText(/QR not scanning\? Tell the bartender your last name and [A-Z][a-z]+ \d+\./);
 
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('searchbox', { name: /word, color, number or last name/i }).fill('okafor');
+  await page.getByRole('searchbox', { name: /last name or number/i }).fill('okafor');
   await expect(page.locator('.claim-row')).toHaveCount(1);
   await expect(page.locator('.claim-row')).toContainText('Okafor');
   expect(errors).toEqual([]);

@@ -45,8 +45,7 @@ test('for every order colour, the colour named on screen is the colour shown, fo
   for (const [name, fill] of tiles) expect(fill, `bartender tile for ${name}`).toBe(promised[name]);
   for (let i = 0; i < orderColors.length; i++) {
     await bar.getByRole('button', { name: /Claim$/ }).first().click();
-    await bar.getByRole('dialog').getByRole('checkbox').check();
-    await bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+    await bar.getByRole('button', { name: /^ID checked · Charge / }).click();
     await expect(bar.locator('.claim-row')).toHaveCount(orderColors.length - i - 1);
   }
 

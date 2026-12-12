@@ -88,16 +88,14 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await page.getByRole('button', { name: /Claim$/ }).click();
-  await page.getByRole('checkbox').check();
   await context.setOffline(true);
-  await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await page.getByRole('button', { name: /^ID checked · Charge / }).click();
   await expect(page.locator('.toast')).toContainText('Nothing was sent');
   expect(app.service.listOrders({ venueId: 'oconnors', role: 'bartender', id: 'bartender-a' })[0].ownerId).toBeNull();
   await context.setOffline(false);
   await expect(page.locator('.notice', { hasText: 'Connection unavailable' })).toHaveCount(0);
   await page.getByRole('button', { name: /Claim$/ }).click();
-  await page.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await page.getByRole('button', { name: /^ID checked · Charge / }).click();
   // By drink is the default view; the round's ticket is under By customer.
   await page.getByRole('button', { name: 'By customer', exact: true }).click();
   await expect(page.locator('.ticket')).toBeVisible();
@@ -112,8 +110,7 @@ async function walkUp(id, lastName) {
 }
 async function claimInUi(page) {
   await page.getByRole('button', { name: /Claim$/ }).first().click();
-  await page.getByRole('dialog').getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await page.getByRole('button', { name: /^ID checked · Charge / }).click();
 }
 
 test('the bartender sees claims paused, a failed capture as a warning, and a manager refund mid-preparation', async ({ page }) => {

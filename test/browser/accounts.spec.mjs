@@ -230,10 +230,11 @@ test('a guest edits settings: the default tip starts the next round, the bar is 
   await expect(page.getByLabel('Last name', { exact: true })).toHaveValue('C.');
   await expect(page.getByRole('group', { name: 'Pay with' })).toBeVisible();
   await expect(page.locator('input[name="method"][value="simulated"]')).toBeChecked();
-  for (const method of ['card', 'apple_pay', 'google_pay', 'venmo']) await expect(page.locator(`input[name="method"][value="${method}"]`)).toBeDisabled();
+  // Rule change (2026-12-12, user): ways to pay that cannot be used here are not shown, in place of greyed-out tiles.
+  for (const method of ['card', 'apple_pay', 'google_pay', 'venmo']) await expect(page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(0);
   await page.screenshot({ path: 'test-results/pay-with.png' });
   await page.getByRole('button', { name: /^Place demo order · / }).click();
-  await expect(page.getByText(/authoriz/i).first()).toBeVisible();
+  await expect(page.getByText('Card held, not charged').first()).toBeVisible();
 
   // The remembered bar opens first after signing out and back in, without the picker.
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();

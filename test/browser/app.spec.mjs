@@ -21,21 +21,19 @@ test('customer checkout, persisted QR, staff claim, preparation, handoff and rec
   await page.getByLabel('Last name', { exact: true }).fill('Okafor');
   await page.getByLabel('First name', { exact: true }).fill('Jamie');
   await page.getByRole('button', { name: /^Place demo order · / }).click();
-  await expect(page.getByText('Authorization confirmed', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Card held, not charged', { exact: true }).first()).toBeVisible();
   await expect(page.locator('img[src^="blob:"]')).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: /^My orders/ }).click();
-  await expect(page.getByText('Authorization confirmed', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Card held, not charged', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await page.getByRole('button', { name: /Claim$/ }).click();
-  await page.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await page.getByRole('button', { name: /^ID checked · Charge / }).click();
   // By drink is the default view; these checks read one round's ticket.
   await page.getByRole('button', { name: 'By customer', exact: true }).click();
   await page.getByRole('button', { name: /^Mark prepared THE Espresso Marini for order/ }).click();
   await page.getByRole('button', { name: 'Hand off', exact: true }).click();
-  await page.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Mark handed off', exact: true }).click();
+  await page.getByRole('button', { name: 'Right guest · Hand off', exact: true }).click();
   await page.getByRole('button', { name: 'Customer', exact: true }).click();
   await page.getByRole('button', { name: /^My orders/ }).click();
   await page.getByRole('button', { name: 'Confirm receipt', exact: true }).click();

@@ -44,8 +44,7 @@ test('once the bartender takes the order, the guest screen fills with the order 
   await bar.goto(address);
   await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
   await bar.getByRole('button', { name: /Claim$/ }).click();
-  await bar.getByRole('dialog').getByRole('checkbox').check();
-  await bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await bar.getByRole('button', { name: /^ID checked · Charge / }).click();
 
   const screen = guest.getByRole('region', { name: 'Show this screen to collect your drinks' });
   await expect(screen).toBeVisible({ timeout: 10000 });

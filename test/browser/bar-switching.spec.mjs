@@ -84,10 +84,10 @@ test('a pickup code from another bar is turned away by name at the bar device, a
     { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, customerName: 'Ada Okafor', idempotencyKey: crypto.randomUUID() });
   await page.goto(`${address}/?venue=fitzpatricks`);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await expect(page.getByRole('searchbox', { name: /word, color, number or last name/i })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: /last name or number/i })).toBeVisible();
   await page.goto(`${address}/#claim=${order.id}.${order.claimToken}.oconnors`);
   await expect(page.locator('#toast')).toHaveText('Wrong bar: this round is for O’Connor’s, not Fitzpatrick’s. Nothing was charged here.');
-  await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Check ID & claim' })).toHaveCount(0);
   // An older code without its bar is still refused by the server's own bar check.
   await page.goto(`${address}/#claim=${order.id}.${order.claimToken}`);
   await expect(page.locator('#toast')).toContainText('not waiting here');

@@ -137,8 +137,7 @@ test.describe('open local app (no accounts)', () => {
       await page.locator('.bar-board .claim-row').first().click();
       const sheet = page.locator('dialog[open]');
       if (!round) await audit(page, 'bartender: claim sheet');
-      await sheet.getByRole('checkbox').check();
-      await sheet.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+      await sheet.getByRole('button', { name: /^ID checked · Charge / }).click();
       await expect(lanes.getByRole('button', { name: /^Making/ })).toHaveAttribute('aria-pressed', 'true');
     }
     await audit(page, 'bartender: Making, by drink');
@@ -149,8 +148,7 @@ test.describe('open local app (no accounts)', () => {
     await audit(page, 'bartender: Ready to hand off');
     await page.getByRole('button', { name: 'Hand off', exact: true }).click();
     await audit(page, 'bartender: hand-off sheet');
-    await page.locator('dialog[open]').getByRole('checkbox').check();
-    await page.locator('dialog[open]').getByRole('button', { name: 'Mark handed off', exact: true }).click();
+    await page.locator('dialog[open]').getByRole('button', { name: 'Right guest · Hand off', exact: true }).click();
     await expect(page.getByText('Handed off. Wrong guest? Undo it in History.')).toBeVisible();
     await lanes.getByRole('button', { name: /^History/ }).click();
     await audit(page, 'bartender: History');

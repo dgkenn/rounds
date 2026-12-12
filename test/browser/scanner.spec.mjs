@@ -87,13 +87,12 @@ test('the scanner fills the screen and, with Keep scanning on, claims two guests
     const claimed = new Set();
     for (let round = 0; round < 2; round += 1) {
       const sheet = page.locator('#dialog');
-      await expect(sheet.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible({ timeout: 15000 });
+      await expect(sheet.getByRole('heading', { name: 'Check ID & claim' })).toBeVisible({ timeout: 15000 });
       await expect(sheet.getByText('QR matched this order.', { exact: false })).toBeVisible();
       // The sheet is over the camera, which stays open underneath.
       await expect(scanner).toBeVisible();
       const name = await sheet.locator('.dialog-order h3, .dialog-order strong').first().textContent();
-      await sheet.getByLabel(/I matched the guest/).check();
-      await sheet.getByRole('button', { name: 'Claim & capture demo payment' }).click();
+      await sheet.getByRole('button', { name: /^ID checked · Charge / }).click();
       await expect(sheet).toBeHidden();
       claimed.add(name);
     }
@@ -123,7 +122,7 @@ test('a small QR held a hand away in a wide frame still reads, through the centr
     await page.goto(address);
     await page.getByRole('button', { name: 'Bartender', exact: true }).click();
     await page.getByRole('button', { name: /^Scan guest QR/ }).click();
-    await expect(page.locator('#dialog').getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#dialog').getByRole('heading', { name: 'Check ID & claim' })).toBeVisible({ timeout: 15000 });
     // Keep scanning is off by default: the camera closed on the read.
     await expect(page.getByRole('dialog', { name: 'Scan guest QR' })).toBeHidden();
   } finally {
@@ -146,12 +145,12 @@ test('123 Number finds a round by the last digits and colour with no camera, and
   await page.keyboard.press('Backspace');
   await page.keyboard.press(digits.at(-1));
   await scanner.getByRole('button', { name: order.color.charAt(0) + order.color.slice(1).toLowerCase(), exact: true }).click();
-  const match = scanner.getByRole('button', { name: new RegExp(`${order.number}, ${order.word}, `, 'i') });
+  const match = scanner.getByRole('button', { name: new RegExp(`${order.color} ${order.number}, `, 'i') });
   await expect(match).toHaveCount(1);
   for (const key of await scanner.locator('.keypad-key').all()) expect((await key.boundingBox()).height).toBeGreaterThanOrEqual(72);
   await match.click();
   await expect(scanner).toBeHidden();
-  await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Check ID & claim' })).toBeVisible();
 });
 
 test('the torch button shows where the camera has a light, and switches it; focus is set to continuous', async ({ page }) => {

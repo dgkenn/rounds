@@ -36,20 +36,19 @@ test('bartender holds a captured order for an absent guest and resumes it withou
   const order = await app.service.checkout(customer, { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 0, customerName: 'Riley', idempotencyKey: 'absent-guest-checkout' });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: new RegExp(`^${order.color} ${order.number}, ${order.word} .*Claim$`, 'i') }).click();
-  await page.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
+  await page.getByRole('button', { name: new RegExp(`^${order.color} ${order.number} .*Claim$`, 'i') }).click();
+  await page.getByRole('button', { name: /^ID checked · Charge / }).click();
   // By drink is the default view; More sits on the round's ticket, under By customer.
   await page.getByRole('button', { name: 'By customer', exact: true }).click();
   // Report issue and Transfer sit under More, away from the main button.
-  await page.getByRole('button', { name: `More for order ${order.word} ${order.number}` }).click();
-  await page.getByRole('button', { name: `Report issue for order ${order.word} ${order.number}` }).click();
+  await page.getByRole('button', { name: `More for order ${order.color} ${order.number}` }).click();
+  await page.getByRole('button', { name: `Report issue for order ${order.color} ${order.number}` }).click();
   await page.getByLabel('Guest not at pickup').check();
   await page.getByRole('button', { name: 'Hold order', exact: true }).click();
   await expect(page.getByText('Order held for follow-up.', { exact: true })).toBeVisible();
   await expect(page.getByText('Guest not at pickup', { exact: true }).first()).toBeVisible();
   expect(app.service.getOrder(customer, order.id).fulfillment).toBe('held');
-  await page.getByRole('button', { name: `Resume order ${order.word} ${order.number}` }).click();
+  await page.getByRole('button', { name: `Resume order ${order.color} ${order.number}` }).click();
   await page.getByRole('button', { name: 'Resume service', exact: true }).click();
   await expect(page.getByText('Order resumed.', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /^Mark prepared THE Espresso Marini for order/ })).toBeVisible();
@@ -92,7 +91,7 @@ test('a lost checkout response and a throttled retry reuse one authorization req
   await expect(page.getByText('Retry later.', { exact: true })).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: 'Retry authorization', exact: true }).click();
-  await expect(page.getByText('Authorization confirmed', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Card held, not charged', { exact: true }).first()).toBeVisible();
   expect(bodies).toHaveLength(3);
   expect(bodies[0].idempotencyKey).toBeTruthy();
   expect(bodies[1]).toEqual(bodies[0]);
