@@ -32,10 +32,14 @@ async function switchTo(page, name) {
   await page.getByRole('button', { name: new RegExp(name) }).click();
   await expect(page.locator('.venue-name')).toContainText(name);
   // A bar that runs tabs asks how the guest is drinking first.
+  // The choice can replace the menu a moment after the bar's name shows (2026-12-12: the single check here was passed by
+  // the menu, the choice then appeared and nobody answered it). Answer it whenever it shows, until the menu is up.
   const rounds = page.getByRole('button', { name: /Order a round/ });
-  await expect(rounds.or(page.getByRole('button', { name: 'Change bar' }))).toBeVisible();
-  if (await rounds.isVisible()) await rounds.click();
-  await expect(page.getByRole('button', { name: 'Change bar' })).toBeVisible();
+  await expect(async () => {
+    if (await rounds.isVisible()) await rounds.click();
+    await expect(page.getByRole('button', { name: 'Change bar' })).toBeVisible({ timeout: 1000 });
+    await expect(rounds).toBeHidden({ timeout: 500 });
+  }).toPass({ timeout: 10000 });
 }
 
 test('a basket, its session and its menu stay with their bar when the guest switches bars and back', async ({ page }) => {

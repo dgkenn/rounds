@@ -11,10 +11,14 @@ const venueId = 'oconnors';
 const guest = { venueId, id: 'guest-chen', role: 'customer' };
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 const manager = { venueId, id: 'manager-a', role: 'manager' };
+// Tabs are refused for a few hours after last call (02:00 by default), so last call is put twelve hours away, as in tabs.spec.
+// Without it this test failed between 2 and 6 AM bar time (found 2026-12-12, 07:05 UTC).
+const farLastCall = () => (Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' }).format(new Date())) + 12) % 24;
 let app, address, directory;
 test.beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'rounds-browser-tab-remove-'));
   app = await createApplication({ dataDir: directory, workerInterval: 1000 });
+  app.service.updateConfig(manager, { tabCloseHour: farLastCall() });
   address = await app.listen(0);
 });
 test.afterEach(async () => { await app?.close(); if (directory) await rm(directory, { recursive: true, force: true }); });

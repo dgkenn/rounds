@@ -106,3 +106,7 @@ Tests select by role and label, never by CSS class, so they survive the rewrite.
 
 - Square Web Payments SDK behavior inside a Preact-rendered page (iframe, CSP). Check it in the Square sandbox milestone.
 - Wake Lock on installed iOS home-screen apps needs iOS 18.4+. Other iOS versions get a "screen may sleep" notice.
+
+## Bartender ease pass (2026-12-12)
+
+Ten changes to the bartender screens for ease of use: shift mode, a waiting strip in Making, tap a tile to mark one made with Undo on the message, the scan as the hand-off, bigger type with glass icons, tiles that hold their places, an edge pulse and a red screen, one pace line, the number pad beside the search box, and a count on the empty board. The list, the rule changes and what is not verified are in [PROJECT_STATUS.md](PROJECT_STATUS.md) under "Bartender ease pass".

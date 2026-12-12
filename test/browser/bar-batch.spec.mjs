@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApplication } from '../../src/server.mjs';
 
-// Making, By drink (the default): one tile per drink with a count, a batch sheet that marks the oldest N made, an undo
-// bar, and "By customer" for one round at a time. docs/superpowers/specs/2026-12-11-bartender-app-strategy.md §6.
+// Making, By drink (the default): one tile per drink with a count. A tap on the drink marks one made; the strip under it
+// ("All 3", or whose it is) opens the batch sheet that marks the oldest N made (rule change, user, 2026-12-12: the tap
+// used to open the sheet). "By customer" shows one round at a time. docs/superpowers/specs/2026-12-11-bartender-app-strategy.md §6.
 const venueId = 'oconnors';
 const bartender = { venueId, id: 'bartender-a', role: 'bartender' };
 let app, address, directory;
@@ -51,7 +52,8 @@ test('By drink groups my paid drinks into counted tiles, oldest first, and Made 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   // The sheet lists whose drinks they are, oldest first, and starts at all of them.
-  await espresso.click();
+  await expect(espresso.locator('.tile-all')).toHaveText('All 3');
+  await espresso.locator('.tile-all').click();
   const sheet = page.getByRole('dialog');
   await expect(sheet.locator('.batch-guest')).toHaveText(['Okafor', 'Patel']);
   await expect(sheet.locator('.batch-n')).toHaveText(['× 2', '× 1']);
@@ -67,9 +69,12 @@ test('By drink groups my paid drinks into counted tiles, oldest first, and Made 
   expect(mine().find(order => order.lastName === 'Patel').items[0].prepared).toBe(false);
   await expect(espresso.locator('.tile-count')).toHaveText('1');
 
-  // Undo lives in History (rule change, user, 2026-12-11) and puts exactly those two back.
-  await expect(page.getByText('2 THE Espresso Marini made. Wrong? Undo it in History.')).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0);
+  // Undo sits on the message for five seconds (rule change, user, 2026-12-12; since 2026-12-11 it was in History only).
+  // After that it lives in History, which asks first and puts exactly those two back.
+  const message = page.locator('#toast');
+  await expect(message).toContainText('2 THE Espresso Marini made.');
+  await expect(message.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0, { timeout: 9000 });
   await page.getByRole('navigation', { name: 'Bar lanes' }).getByRole('button', { name: 'History' }).click();
   const undo = page.getByRole('button', { name: 'Undo: 2 THE Espresso Marini made' });
   await expect(undo).toBeVisible();
@@ -82,7 +87,7 @@ test('By drink groups my paid drinks into counted tiles, oldest first, and Made 
   await expect(espresso.locator('.tile-count')).toHaveText('3');
 
   // A full batch that finishes a round sends it to Ready.
-  await espresso.click();
+  await espresso.locator('.tile-all').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Made 3', exact: true }).click();
   await expect.poll(() => mine().find(order => order.lastName === 'Patel').fulfillment).toBe('ready');
   await expect(page.locator('.held-queue > h3')).toHaveText('Ready to hand off (1)');
@@ -101,7 +106,9 @@ test('drinks that arrive while the batch sheet is open are offered, not slipped 
   await claimed('guest-1', 'Okafor', [{ itemId: 'm0', quantity: 1 }]);
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await tile(page, 'THE Espresso Marini').click();
+  // One drink: the strip under it says whose it is, and opens the same sheet.
+  await expect(tile(page, 'THE Espresso Marini').locator('.tile-all')).toHaveText('For Okafor');
+  await tile(page, 'THE Espresso Marini').locator('.tile-all').click();
   const sheet = page.getByRole('dialog');
   await expect(sheet.getByRole('button', { name: 'Made 1', exact: true })).toBeVisible();
   await claimed('guest-2', 'Lindqvist', [{ itemId: 'm0', quantity: 2 }]);
@@ -119,7 +126,7 @@ test('a round that changes mid-batch is listed and skipped; the others are made'
   const second = await claimed('guest-2', 'Lindqvist', [{ itemId: 'm0', quantity: 1 }]);
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await tile(page, 'THE Espresso Marini').click();
+  await tile(page, 'THE Espresso Marini').locator('.tile-all').click();
   const sheet = page.getByRole('dialog');
   // A manager refunds Lindqvist's round while the sheet is open.
   await app.service.refund({ venueId, role: 'manager', id: 'manager-a' }, second.id, { version: second.version, amount: second.money.total, idempotencyKey: randomUUID() });

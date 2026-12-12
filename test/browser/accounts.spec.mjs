@@ -100,6 +100,15 @@ test('the owner invites a bartender by link; the bartender joins with their own 
   await expect(samPage.getByRole('heading', { name: 'Sam Reyes’s queue' })).toBeVisible();
   await expect(samPage.getByRole('button', { name: 'Manager', exact: true })).toHaveCount(0);
   await expect(samPage.getByRole('button', { name: 'Bartender A' })).toHaveCount(0);
+  // Shift mode (user, 2026-12-12): on a phone a signed-in bartender's board has no logo row and no role tabs. Menu
+  // brings the header back; Hide menu puts it away again.
+  await expect(samPage.locator('.topbar')).toBeHidden();
+  await expect(samPage.getByRole('navigation', { name: 'Workspaces' })).toBeHidden();
+  await samPage.getByRole('button', { name: 'Menu', exact: true }).click();
+  await expect(samPage.locator('.topbar .brand')).toBeVisible();
+  await expect(samPage.getByRole('button', { name: 'Customer', exact: true })).toBeVisible();
+  await samPage.getByRole('button', { name: 'Hide menu', exact: true }).click();
+  await expect(samPage.locator('.topbar')).toBeHidden();
 
   // The owner sees Sam on the team and removes him; Sam's bar screen stops working.
   await ownerPage.getByRole('button', { name: 'Staff & bar QR' }).click();
@@ -165,7 +174,14 @@ test('a staff member who made their own account is added by the owner by email',
   await ownerPage.getByLabel('Their Rounds email').fill('nobody@example.com');
   await ownerPage.getByRole('button', { name: 'Add to staff' }).click();
   await expect(ownerPage.getByText('No Rounds account uses that email', { exact: false })).toBeVisible();
-  await ownerPage.getByLabel('Their Rounds email').fill('kim@example.com');
+  // A background refresh that lands while the owner is typing waits for them (found 2026-12-12: the redraw replaced
+  // the email field mid-entry and the new address was appended to the old one). Select all, a refresh, then type.
+  const email = ownerPage.getByLabel('Their Rounds email');
+  await email.evaluate(node => { node.focus(); node.select(); });
+  await ownerPage.evaluate(() => window.dispatchEvent(new Event('online')));
+  await ownerPage.waitForTimeout(350);
+  await ownerPage.keyboard.insertText('kim@example.com');
+  await expect(email).toHaveValue('kim@example.com');
   await ownerPage.locator('#grant-role').selectOption('manager');
   await ownerPage.getByRole('button', { name: 'Add to staff' }).click();
   await expect(ownerPage.getByText('kim@example.com was added to the staff.')).toBeVisible();

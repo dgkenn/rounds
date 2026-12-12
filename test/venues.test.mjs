@@ -236,6 +236,13 @@ test('layer 5: a checkout or tab key already used at one bar is refused at anoth
   assert.equal((await app.service.checkout(sameGuest('oconnors'), round)).id, first.id);
   assert.equal(app.service.simulator.effects('fitzpatricks').length, 0);
   const tabKey = randomUUID();
+  // Tabs are refused for a few hours after last call (02:00 by default), so last call is put twelve hours away at both bars.
+  // Without it this test failed between 2 and 6 AM bar time (found 2026-12-12, 07:08 UTC).
+  for (const venueId of ['oconnors', 'fitzpatricks']) {
+    const { timeZone } = app.service.config(venueId);
+    const hourNow = Number(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(Date.now()));
+    app.service.updateConfig({ venueId, id: 'manager-a', role: 'manager' }, { tabCloseHour: (hourNow + 12) % 24 });
+  }
   await app.service.openTab(sameGuest('oconnors'), { firstName: 'Ada', lastName: 'Guest', idempotencyKey: tabKey });
   await assert.rejects(app.service.openTab(sameGuest('fitzpatricks'), { firstName: 'Ada', lastName: 'Guest', idempotencyKey: tabKey }),
     (error) => error.code === 'wrong_bar');

@@ -2,6 +2,45 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Bartender ease pass: ten changes to the screens bartenders already use (2026-12-12, user: "Do all")
+
+The user asked for ease of use on the current bartender UI, not new jobs for the app. All of it is `public/app.js`, `public/styles.css` and the service worker cache (`rounds-shell-v60`). No server code, route, payment or order state changed: a hand-off is the same `serve` call, a made drink the same `prepare` call.
+
+- **Built:**
+  1. **Shift mode.** On a phone the logo row and the Simulation pill step aside while the board is up; a signed-in bartender loses the role tabs too. "Menu" brings the header back. The first drink starts about 80 px higher. Wide screens keep their header.
+  2. **One home screen.** A strip above the lane bar in Making, Tabs and History: how many are waiting, who is next (the list's own order), and Claim, which is the same ID check and charge as in New. A bar that claims by scanning gets Scan there.
+  3. **Tap the drink.** A tap on a By drink tile marks one made, oldest first; taps made while one is being saved queue up. The strip under the drink ("All 3", or "For Okafor" when there is one) opens the batch sheet. Every "made" shows Undo on the message for five seconds.
+  4. **The scan is the hand-off.** A ready round read from the guest's own QR fills the screen in the round's colour with the count, the name and the drinks, and marks itself handed off after 2.2 seconds. "Wrong guest" stops it; "Done" sends it at once. Nothing is sent until then, so closing the screen any other way leaves the round ready.
+  5. **Readable from arm's length.** Bigger counts and names on tiles and rows, the option (no ice, double) in a gold pill, and the menu's glass icon on every tile and row.
+  6. **Nothing moves under the thumb.** A tile holds its slot until its last drink is made, then fades where it stood. Background refreshes wait for a finger to lift (1.2 s at most) and for typing to pause (0.7 s; 5 s at most in all).
+  7. **A signal for eyes that are up.** A new round pulses the screen edge once in its colour. A scan that is not this bartender's to hand over turns the screen red with the reason.
+  8. **One calm clock.** One line for the board ("On pace · oldest 1:40", "Getting busy" from 3 min, "Behind" from 6 min). A tile shows a time and takes colour only from 3 minutes.
+  9. **Number pad beside the search box.** "123" opens the scanner's number pad directly, with no camera asked for.
+  10. **Good endings.** The hand-off screen ends on a tick and the name and slides away. An empty board says "All caught up" with tonight's rounds handed off and the fastest one. Counts, not money.
+- **Already there before this pass (not rebuilt):** the whole row as the tap target in By customer; the option pill on tiles; the number pad inside the scanner; the tablet layout with New beside Making (from 900 px); sounds and buzzes for a new round, a made drink and a hand-off.
+- **Rule changes (deliberate, by the user's "Do all" on 2026-12-12):**
+  - **Undo.** On 2026-12-11 the user moved every undo to History, behind a question. Undo is now also on the "made" message for five seconds, with no question. History keeps its undo and its question. Tests changed to match: `bar-batch.spec` expected no Undo button outside History.
+  - **Hand-off without a tap.** A scanned ready round is handed off when the count ends, where it used to need "Right guest · Hand off". The count ending is recorded as the bartender's word (`eligible`), as the tap was. A round found by typing, the keypad or the Hand off button still asks first. Undo in History is unchanged.
+  - **Tile tap.** A tap on a tile used to open the batch sheet; it now marks one made. `bar-batch.spec` opens the sheet from the strip.
+  - **Tile order.** Tiles were sorted oldest drink first on every redraw; they now keep the order they arrived in. The longest wait is still easy to find: it is the pace line, and a late tile is coloured.
+  - **Copy.** "Queue is clear" reads "All caught up" when nothing is waiting (`service-exceptions.spec`).
+- **Found and fixed on the way:**
+  - **A redraw during typing corrupted an email field.** A background refresh replaced the field between "select all" and the typing, and an email field's selection cannot be read back, so the new address was appended to the old one. This is why `accounts.spec` "added by the owner by email" failed in three of five runs. Fixed by item 6; the test now does it on purpose.
+  - **The logo sat 2 px under the iPhone status bar when the page was scrolled** (look pass, the shrinking header). `iphone-safe-area.spec` caught it once the scroll class was applied in time.
+  - **`bar-switching.spec` helper race.** The wait for the new bar's screen was satisfied by the old one. The helper now answers the rounds-or-tab choice whenever it shows.
+  - **Two more tests failed by the clock, fixed in their setup (no assertion changed).** Tabs are refused for four hours after last call (2 AM by default). `test/browser/tab-remove.spec.mjs` and `test/venues.test.mjs` "layer 5" open a tab at the real time without moving last call, so both failed between 2 and 6 AM bar time (seen 2026-12-12 from 07:00 UTC). They now put last call twelve hours away, as the other tab tests already did. No `src/` file changed.
+- **App Store screenshots retaken** in the new look (`ios-app/store/screenshots/iphone-6.9`, five pictures, checked by eye; `test/app-store-listing.test.mjs` 5 of 5). The bartender picture now shows shift mode. They are bigger files (about 9 MB in all) because of the background grain. Pushing them to `main` sends them to the App Store draft, as before; nothing is submitted.
+- **New tests:** `test/browser/bar-ease.spec.mjs` (8) and additions to `accounts.spec` (shift mode for a signed-in bartender; typing through a refresh).
+- **Mutation checks (2026-12-12), each guard broken on purpose, a red test seen, then restored. 18 of 18 caught:**
+  - the scan hands off at once with no count; "Wrong guest" does not stop the count; a typed or keypad look-up hands off without asking (missed on the first try: `bar-ease.spec` only covered the scan, so a keypad check was added, then caught);
+  - a tile tap makes the newest drink, not the oldest; a quick second tap is dropped; tiles re-sort by age; Undo on the message does nothing;
+  - a background redraw does not wait for the finger, or for typing;
+  - shift mode off; a signed-in bartender keeps the role tabs on shift;
+  - the strip offers the newest guest; the strip also shows in New; the number pad asks for the camera;
+  - no edge pulse for a new round; no red screen for a wrong scan; the pace line never turns slow; the empty board has no count.
+- **Runs on 2026-12-12 for this change:** `npm test` 491 tests (490 pass, 1 skipped). Full browser suite 142 tests: first run 141 passed and `tab-remove.spec` failed by the clock (above); after the setup fix, 142 of 142 in one run. `bar-ease.spec` alone three times over: 24 of 24. The unit suite was also run with the clock moved two hours ahead: 490 pass, 1 skipped. A sweep of the other hours of the day is not finished.
+- **Not verified:** a real phone and a real bar. That matters most for the 2.2-second count (is it long enough to stop a wrong hand-off, short enough not to wait on), the edge pulse in a bright room, and tapping tiles with wet hands. The hand-off screen has no automated contrast check (the count ends before the checker can run); it uses the order colours' own ink pairs, which are checked on the guest's ticket. The claim list still re-sorts when the manager's ranking changes, so a row can move there; the claim sheet names the guest before anything is charged.
+
 ## Look pass: ten aesthetic choices, and the QR ticket recomposed (2026-12-12, user: "Do all", then "make the customer QR code screen more aesthetic")
 
 The ten choices and their rules are in [AESTHETICS_STRATEGY.md](AESTHETICS_STRATEGY.md) under "Look pass". Nothing about money, orders or sign-in changed; this is `public/styles.css`, markup in `public/app.js`, and the service worker cache (`rounds-shell-v59`).
@@ -23,7 +62,7 @@ The ten choices and their rules are in [AESTHETICS_STRATEGY.md](AESTHETICS_STRAT
 - **Found by the tests while building:** a sheet that scaled while rising made the close button measure 54 px for a moment (the bar screens need 56), so sheets only slide. A see-through header fill made axe read the role tabs against the wrong colour, so the glass is a layer behind the header's content.
 - **New tests:** `test/browser/look-pass.spec.mjs` (5): a glass on every row, a can drawn as a can in amber, no filters; the flight starts and cleans up, the count ticks once and not again on a later redraw; reduced motion stops the flight, the tick and the sheet; the ticket's order of parts, tear line, two notches per half, code size and centring, a full-size Cancel, and the colour band on the enlarged code; selected chip white, chosen tip gold, glass header that steps back on scroll; the bar's face keeps its hue across reloads and adds no height.
 - **A test that failed by the clock, fixed (not loosened):** `test/undo.test.mjs` U2 and U3 step three hours ahead and expect the same night. With the default 4 AM close-out they failed whenever the suite ran between 1 and 4 AM bar time (seen 2026-12-12, 06:04 UTC). The setup now puts the close-out twelve hours from the run, and every assertion is unchanged. Checked at twelve shifted hours: 8 of 8 pass at each; the old file fails 2 of 8 at +0 h and +2 h. No `src/` file changed.
-- **Runs on 2026-12-12 for this change:** `npm test` 491 tests (490 pass, 1 skipped). Full browser run 134 tests: 132 passed, 2 failed while screenshot scripts ran beside it (`accounts.spec` staff-by-email, `break-fixes.spec` offline QR); both specs then passed alone with `look-pass` and `a11y` (25 of 25). A clean full run after the last style fix is still owed before this goes to `main`. Mutation checks of the look-pass guards are not done yet.
+- **Runs on 2026-12-12 for this change:** `npm test` 491 tests (490 pass, 1 skipped). Full browser run 134 tests: 132 passed, 2 failed while screenshot scripts ran beside it (`accounts.spec` staff-by-email, `break-fixes.spec` offline QR); both specs then passed alone with `look-pass` and `a11y` (25 of 25). The clean full run is in the bartender ease pass's numbers ("Latest re-run" below). Mutation checks, 6 of 6 caught: no glass on menu rows; the flight ignores reduced motion; a guest gets a lone role tab; the bar's hue changes between visits; no colour band on the enlarged code; sheets scale as they rise.
 - **Not verified:** a real phone. That matters most for the frosted header and bottom bars (blur cost while the sign animates), the grain at 3× and the ticket's notches in the app's WebKit. The WebKit lane in CI runs the phone checks but not this spec's pixel look. No bar has a photo yet, so the bar's face is a drawing.
 
 ## Pickup code simplified, and a UI pass on seven screens (2026-12-12, user: "Yes to all")
@@ -1729,8 +1768,8 @@ Bug found and fixed while testing: on Staff & bar QR, the staff list arrived aft
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 491 tests: 490 pass, 1 skipped, 0 fail |
-| `npm run test:browser` | 129 tests: 129 pass in a single run |
+| `npm test` | 491 tests: 490 pass, 1 skipped, 0 fail (07:20 UTC, inside the after-last-call hours) |
+| `npm run test:browser` | 142 tests: 142 pass in a single run (8.1 min) |
 | `npm run mutation` | 92.68% (114 of 123 mutants killed; 9 survivors explained above) |
 
 Limitation: the container had Chromium build 1243, not the build the project's Playwright version expects. The browser suite ran through a temporary config that set `launchOptions.executablePath` to that Chromium. The specs and assertions were unchanged. The counts are higher than in the Windows table below because tests were added after that run.

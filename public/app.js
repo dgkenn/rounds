@@ -630,16 +630,18 @@ function syncDevice(wantBright, wantAwake) {
   if (wantAwake !== deviceState.awake) { deviceState.awake = wantAwake; native('RoundsDevice', 'keepAwake', { on: wantAwake }).catch(() => {}); }
 }
 
-function toast(message, type = '') {
+function toast(message, type = '', action = null) {
   // The scanner covers the page: a message while it's open is shown over the camera as well.
   if (scanner?.open && message) setScanNote(message, type, 4000);
   const element = $('#toast');
-  element.className = `toast${type ? ` toast-${type}` : ''}`;
-  element.textContent = message;
+  element.className = `toast${type ? ` toast-${type}` : ''}${action ? ' toast-has-action' : ''}`;
+  // An action (Undo) is a real button on the message for five seconds; a plain message stays text.
+  if (action) element.innerHTML = `<span>${escape(message)}</span>${option(action.label, action.action, action.value, { className: 'toast-action' })}`;
+  else element.textContent = message;
   // A cue that just played already buzzed for this moment.
   if (message && Date.now() - lastCueAt > 700) haptic(type === 'error' ? 'ERROR' : type === 'warning' ? 'WARNING' : 'SUCCESS');
   clearTimeout(toastTimer);
-  if (message) toastTimer = setTimeout(() => { element.textContent = ''; }, 4500);
+  if (message) toastTimer = setTimeout(() => { element.textContent = ''; }, action ? 5000 : 4500);
 }
 
 function setConnection(online) {
@@ -775,6 +777,32 @@ async function restoreWorkspace(version, actor) {
 }
 
 const activeRefreshes = new Set();
+// A redraw replaces every button and field. One that lands between finger-down and finger-up loses the tap, and one
+// that lands while a field is being typed in can put the caret in the wrong place (an email field's selection cannot be
+// read back, so "select all, then type" appended to the old text). Background refreshes wait for the finger to lift
+// (at most 1.2 s) and for typing to pause (0.7 s), and never longer than 5 seconds in all.
+let pressAt = 0;
+let typeAt = 0;
+let selfFocus = false;
+let renderOwed = 0;
+const pressing = () => Date.now() - pressAt < 1200;
+const typing = () => Date.now() - typeAt < 700;
+function flushOwed() {
+  if (!renderOwed) return;
+  if ((pressing() || typing()) && Date.now() - renderOwed < 5000) { setTimeout(flushOwed, 250); return; }
+  renderOwed = 0;
+  if (!state.busy) render();
+}
+function renderWhenFree() {
+  if (!pressing() && !typing()) return render();
+  if (!renderOwed) { renderOwed = Date.now(); setTimeout(flushOwed, 300); }
+}
+for (const type of ['keydown', 'input', 'select', 'focusin']) document.addEventListener(type, event => {
+  if (!selfFocus && event.target?.matches?.('input, textarea, select')) typeAt = Date.now();
+}, { capture: true, passive: true });
+document.addEventListener('pointerdown', () => { pressAt = Date.now(); }, { capture: true, passive: true });
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { pressAt = 0; if (renderOwed) setTimeout(flushOwed, 80); }, { capture: true, passive: true });
+
 async function refresh({ quiet = true, forceRender = false } = {}) {
   const version = workspaceVersion;
   if (!navigator.onLine || activeRefreshes.has(version) || state.loading || state.sessionExpired || state.busy || state.signIn) return;
@@ -830,7 +858,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     // A bartender hears a new order join the waiting list (at most every five seconds, only while the board is on screen).
     if (actor.role === 'bartender' && state.revalidated && !document.hidden) {
       const fresh = orders.filter(order => order.fulfillment === 'waiting' && !order.ownerId && !state.orders.some(previous => previous.id === order.id));
-      if (fresh.length && Date.now() - lastNewOrderCue > 5000) { lastNewOrderCue = Date.now(); cue('new-order'); }
+      if (fresh.length && Date.now() - lastNewOrderCue > 5000) { lastNewOrderCue = Date.now(); cue('new-order'); flashScreen('edge', colorClass(fresh[0])); }
     }
     // A manager's refund or cancel closes a round the bartender may be making: say so instead of letting the ticket vanish.
     // Compared with the last saved list, even after a failed poll or a reload, for rounds closed in the last half hour.
@@ -878,7 +906,7 @@ async function refresh({ quiet = true, forceRender = false } = {}) {
     if (!quiet) toast(error.message, 'warning');
   } finally {
     activeRefreshes.delete(version);
-    if (version === workspaceVersion && rerender && !state.busy) render();
+    if (version === workspaceVersion && rerender && !state.busy) renderWhenFree();
   }
 }
 
@@ -929,7 +957,13 @@ function restoreTypedFields(fields) {
 }
 
 function render() {
-  document.body.classList.toggle('bar-mode', state.role === 'bartender' && !state.pickBar && !state.signIn && !state.accountPage);
+  const barMode = state.role === 'bartender' && !state.pickBar && !state.signIn && !state.accountPage;
+  document.body.classList.toggle('bar-mode', barMode);
+  // Shift mode: on a phone the logo row steps aside while the board is up; a signed-in bartender loses the role tabs too.
+  const shift = barMode && !barWide();
+  if (!shift) state.shiftMenu = false;
+  document.body.classList.toggle('on-shift', shift && !state.shiftMenu);
+  document.body.classList.toggle('shift-bare', shift && !state.shiftMenu && hosted());
   const typed = typedFields();
   const focus = document.activeElement;
   const focusId = focus?.id;
@@ -970,7 +1004,10 @@ function render() {
   if (!dialog.open && focus && !focus.isConnected) {
     const replacement = focusId ? document.getElementById(focusId) : [...document.querySelectorAll('[data-action]')].find(element => element.dataset.action === focusAction && element.dataset.value === focusValue && !element.disabled);
     if (replacement) {
+      // Our own refocus is not the person typing.
+      selfFocus = true;
       replacement.focus({ preventScroll: true });
+      selfFocus = false;
       if (previousPosition && replacement instanceof HTMLInputElement) replacement.setSelectionRange(...previousPosition);
     }
   }
@@ -1825,16 +1862,62 @@ function bartenderWorkspace() {
   const staffSwitch = `<div class="station-switch" role="group" aria-label="Demo bartender">${['bartender-a', 'bartender-b'].map(id => option(escape(staffName(id)), 'staff', id, { className: `category${state.staff === id ? ' selected' : ''}`, disabled: state.busy, pressed: state.staff === id })).join('')}</div>`;
   const making = () => {
     const by = captured.length ? `<div class="make-by" role="group" aria-label="Show drinks">${[['drink', 'By drink'], ['round', 'By customer']].map(([key, label]) => option(label, 'make-by', key, { className: `make-by-button${makeBy() === key ? ' selected' : ''}`, pressed: makeBy() === key })).join('')}</div>` : '';
-    const list = makeBy() === 'drink' && captured.length ? drinkBoard(captured) : captured.length ? captured.map(ticket).join('') : empty('Queue is clear', 'Claim a waiting order to start preparing drinks.');
+    const list = makeBy() === 'drink' && captured.length ? drinkBoard(captured) : captured.length ? captured.map(ticket).join('') : caughtUp();
     return `${remakeQueue()}${by}${list}${held.length ? `<section class="held-queue"><h3>Orders on hold</h3>${held.map(heldRow).join('')}</section>` : ''}`;
   };
   const main = lane === 'tabs' ? tabsBoard() : lane === 'history' ? historyBoard() : making();
   const label = lane === 'tabs' ? 'Tabs' : lane === 'history' ? 'History' : 'Making';
+  const strip = lane === 'new' ? '' : nextStrip();
   const board = barWide()
     ? `<div class="bar-board is-wide"><section class="bar-main stack" aria-label="${label}">${laneBar(lane, counts)}${main}</section>${claimPanel()}</div>`
-    : `<div class="bar-board is-phone">${lane === 'new' ? claimPanel() : `<section class="bar-main stack" aria-label="${label}">${main}</section>`}${laneBar(lane, counts)}</div>`;
+    : `<div class="bar-board is-phone${strip ? ' has-next' : ''}">${lane === 'new' ? claimPanel() : `<section class="bar-main stack" aria-label="${label}">${main}</section>`}${strip}${laneBar(lane, counts)}</div>`;
+  const pace = barPace(mine);
+  const who = `<div class="station-who"><h2>${escape(hosted() ? state.account.name : staffName(state.staff))}’s queue</h2><p class="pace pace-${pace.level}">${escape(pace.text)}</p></div>`;
+  // On a phone the header steps aside for the shift (user, 2026-12-12); Menu brings it back.
+  const menu = barWide() ? '' : option(state.shiftMenu ? 'Hide menu' : 'Menu', 'shift-menu', '', { className: 'shift-menu', pressed: Boolean(state.shiftMenu) });
   return `<h1 class="sr-only">Service board</h1>
-    <div class="bar-station"><h2>${escape(hosted() ? state.account.name : staffName(state.staff))}’s queue</h2>${hosted() ? '' : staffSwitch}</div>${board}`;
+    <div class="bar-station">${who}${hosted() || onShift() ? '' : staffSwitch}${menu}</div>${board}`;
+}
+
+const onShift = () => state.role === 'bartender' && !barWide() && !state.shiftMenu;
+
+// One calm clock for the board (user, 2026-12-12): how long the longest-waiting guest has waited, across rounds to
+// claim and my rounds being made. A tile only takes colour and a time once it passes three minutes.
+function barPace(mine) {
+  const open = [...waitingOrders(), ...paidRounds(mine).filter(order => order.fulfillment === 'preparing')];
+  if (!open.length) return { level: 'clear', text: 'Nothing waiting' };
+  const age = waitAge(Math.min(...open.map(order => Number(order.createdAt))));
+  return { level: age.level, text: `${age.level === 'late' ? 'Behind' : age.level === 'slow' ? 'Getting busy' : 'On pace'} · oldest ${age.text}` };
+}
+
+// Tonight, for the empty board: rounds I handed off and my fastest from order to hand-off. Counts, not money.
+function myNight() {
+  const mine = state.orders.filter(order => order.ownerId === state.session?.actor.id && order.fulfillment === 'served' && order.closedAt && !order.fromTab);
+  const fastest = Math.min(...mine.map(order => Number(order.closedAt) - Number(order.createdAt)).filter(ms => ms > 0));
+  return { rounds: mine.length, fastest: Number.isFinite(fastest) ? waitAge(Date.now() - fastest).text : '' };
+}
+function caughtUp() {
+  if (waitingOrders().length) return empty('Queue is clear', 'Claim a waiting order to start preparing drinks.');
+  const night = myNight();
+  return empty('All caught up', night.rounds ? `${count(night.rounds, 'round')} handed off tonight${night.fastest ? `, fastest ${night.fastest}` : ''}.` : 'New rounds show up here.');
+}
+
+// Waiting rounds without leaving Making (user, 2026-12-12): how many, who is next, and one button to take them.
+function nextStrip() {
+  if (barWide()) return '';
+  const waiting = waitingOrders();
+  const requests = openRequests();
+  if (!waiting.length && !requests) return '';
+  const all = option(`<strong>${waiting.length + requests}</strong> <span>waiting</span>`, 'bar-view', 'new', { className: 'next-all', ariaLabel: `${waiting.length + requests} waiting: see all` });
+  const next = waiting[0];
+  if (!next) return `<aside class="next-strip" aria-label="Waiting">${all}<div class="next-who"><strong>${count(requests, 'tab drink')}</strong><span>Asked for from a tab</span></div>${option('See', 'bar-view', 'new', { className: 'btn next-claim' })}</aside>`;
+  const guest = next.lastName || (next.customerName !== 'Guest' ? next.customerName : '') || tag(next);
+  const drinks = count(next.items.reduce((sum, line) => sum + line.quantity, 0), 'drink');
+  // A bar that claims by scanning takes the next guest with the camera.
+  const take = state.config?.pickupScan
+    ? (scannerReady() ? option('Scan', 'scan', '', { className: 'btn btn-primary next-claim', disabled: prohibited(), ariaLabel: 'Scan the next guest' }) : '')
+    : option('Claim', 'claim', next.id, { className: 'btn btn-primary next-claim', disabled: prohibited() || Boolean(state.config?.paused), ariaLabel: `Claim next: ${tag(next)}, ${guest}` });
+  return `<aside class="next-strip c-${colorClass(next)}" aria-label="Waiting to claim">${all}<div class="next-who"><strong>${escape(guest)}</strong><span>${escape(tag(next))} · ${drinks} · ${waitAge(Number(next.createdAt)).text}</span></div>${take}</aside>`;
 }
 
 // Preferences: a bar can keep hand-offs to managers.
@@ -1876,7 +1959,7 @@ function claimPanel() {
   const demo = hosted() || state.demo ? '' : `<section class="demo-scanner" id="demo-scanner" aria-label="Demo scanner"><p class="fine-print">No camera? Read the QR on this browser’s Customer tab.</p>${option('Scan the guest’s QR', 'demo-scan', '', { className: 'btn btn-quiet', disabled: prohibited() || Boolean(state.config?.paused) })}<p class="fine-print" id="demo-scan-note" role="status"></p></section>`;
   const scanned = state.scanToken ? `<p class="inline-success">Pickup QR detected. Select the order that matches the guest’s name and number.</p>${option('Use manual matching', 'clear-scan', '', { className: 'btn' })}` : '';
   const waiting = waitingOrders().length;
-  return `<aside class="claim stack" aria-label="Find an order">${scanner}${scanned}${requestQueue()}<div class="lane-heading"><h3>Rounds to claim</h3>${waiting ? `<span class="lane-total">${waiting}</span>` : ''}</div><div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by last name or number" placeholder="Last name or number" autocomplete="off"></div>${demo}<div id="waiting-orders" class="waiting-orders">${claimRows()}</div></aside>`;
+  return `<aside class="claim stack" aria-label="Find an order">${scanner}${scanned}${requestQueue()}<div class="lane-heading"><h3>Rounds to claim</h3>${waiting ? `<span class="lane-total">${waiting}</span>` : ''}</div><div class="lookup-row"><div class="search-field">${icon('search')}<input id="lookup" type="search" value="${escape(state.lookup)}" aria-label="Find an order by last name or number" placeholder="Last name or number" autocomplete="off"></div>${option('123', 'open-keypad', '', { className: 'btn lookup-pad', disabled: prohibited(), ariaLabel: '123: find by number pad' })}</div>${demo}<div id="waiting-orders" class="waiting-orders">${claimRows()}</div></aside>`;
 }
 
 // One edit apart (a typo, a dropped or doubled letter): "tigr", "tigger" and "tiger" all find TIGER.
@@ -1918,13 +2001,14 @@ function ticket(order) {
     ${extra}<div class="ticket-lines">${order.items.map(line => lineTask(order, line)).join('')}</div>${next}</article>`;
 }
 
-// A drink is one big row: tap it when it's made. Undo is in History.
+const lineGlass = line => { const item = state.menu.find(entry => entry.id === line.itemId); return item ? glass(item) : ''; };
+// A drink is one big row: tap it when it's made. Undo is on the message for five seconds, then in History.
 function prepLine(order, line, text, ariaLabel) {
-  return `<button type="button" class="prep-line${line.prepared ? ' is-done' : ''}" data-action="prepare" data-value="${escape(`${order.id}/${line.id}`)}" aria-pressed="${Boolean(line.prepared)}" aria-label="${escape(ariaLabel)}"${prohibited() ? ' disabled' : ''}><span class="prep-tick" aria-hidden="true">${line.prepared ? icon('check') : ''}</span><span class="prep-name">${text}</span></button>`;
+  return `<button type="button" class="prep-line${line.prepared ? ' is-done' : ''}" data-action="prepare" data-value="${escape(`${order.id}/${line.id}`)}" aria-pressed="${Boolean(line.prepared)}" aria-label="${escape(ariaLabel)}"${prohibited() ? ' disabled' : ''}><span class="prep-tick" aria-hidden="true">${line.prepared ? icon('check') : ''}</span><span class="prep-name">${text}</span>${lineGlass(line)}</button>`;
 }
 
 function lineTask(order, line) {
-  const text = `<strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}</strong>${line.modifier ? `<small>${escape(line.modifier)}</small>` : ''}`;
+  const text = `<strong>${line.quantity > 1 ? `${line.quantity} × ` : ''}${escape(line.name)}</strong>${line.modifier ? `<small class="mod">${escape(line.modifier)}</small>` : ''}`;
   return prepLine(order, line, text, `${line.prepared ? 'Made:' : 'Mark prepared'} ${line.name} for order ${tag(order)}`);
 }
 
@@ -2032,17 +2116,86 @@ function waitAge(since) {
 function drinkBoard(orders) {
   const waiting = new Map();
   for (const order of waitingOrders()) for (const line of order.items ?? []) waiting.set(drinkKey(line), (waiting.get(drinkKey(line)) ?? 0) + 1);
-  const tiles = drinkGroups(orders).map(group => {
+  const tiles = slotted(drinkGroups(orders)).map(group => {
+    if (group.ghost) return `<div class="drink-tile is-gone"${fx(`gone:${group.key}:${group.goneAt}`, 1100)} aria-hidden="true"><span class="tile-main"><span class="tile-top"><span class="tile-count">${group.made ? icon('check') : ''}</span></span><span class="tile-name">${escape(group.name)}</span></span></div>`;
     const age = waitAge(group.oldest);
     const more = waiting.get(group.key);
-    // The name starts with the tile's visible words (count, drink, option, wait, waiting to claim), then says what they mean.
-    const label = `${group.lines.length} ${group.name}${group.modifier ? `, ${group.modifier}` : ''}, ${age.text}${more ? `, +${more} waiting to claim` : ''}: ${group.lines.length} to make, oldest ${age.text}. Open batch`;
-    return `<button type="button" class="drink-tile age-${age.level}" data-action="batch" data-value="${escape(group.key)}" aria-label="${escape(label)}">
-      <span class="tile-count">${group.lines.length}</span> <span class="tile-name">${escape(group.name)}</span>${group.modifier ? `<span class="tile-mod"><span aria-hidden="true">◆</span> ${escape(group.modifier)}</span>` : ''}
-      <span class="tile-age"><span class="age-bar" aria-hidden="true"></span>${age.text}</span>${more ? `<span class="tile-waiting">+${more} waiting to claim</span>` : ''}</button>`;
+    const total = group.lines.length;
+    const item = state.menu.find(entry => entry.id === group.lines[0].line.itemId);
+    const option_ = group.modifier ? `, ${group.modifier}` : '';
+    // The name starts with the tile's visible words (count, drink, option, wait, waiting to claim), then says what a tap does.
+    const label = `${total} ${group.name}${option_}, ${age.text}${more ? `, +${more} waiting to claim` : ''}: ${total} to make, oldest ${age.text}. Tap when one is made`;
+    // The strip under the drink opens the batch: "All 3" to mark several, or whose it is when there is one.
+    const first = group.lines[0].order;
+    const whose = total > 1 ? `All ${total}` : `For ${first.lastName || (first.customerName !== 'Guest' ? first.customerName : '') || tag(first)}`;
+    // Stays tappable while a tap is being saved, so quick taps queue up (see makeOne).
+    const off = prohibited() && !state.busy;
+    return `<div class="drink-tile age-${age.level}">
+      <button type="button" class="tile-main" data-action="made-one" data-value="${escape(group.key)}" aria-label="${escape(label)}"${off ? ' disabled' : ''}>
+      <span class="tile-top"><span class="tile-count"${fx(`tile:${group.key}:${total}`, 420)}>${total}</span>${item ? glass(item) : ''}</span> <span class="tile-name">${escape(group.name)}</span>${group.modifier ? `<span class="tile-mod">${escape(group.modifier)}</span>` : ''}
+      ${age.level === 'ok' ? '' : `<span class="tile-age">${age.text}</span>`}${more ? `<span class="tile-waiting">+${more} waiting to claim</span>` : ''}</button>
+      ${option(escape(whose), 'batch', group.key, { className: 'tile-all', disabled: prohibited(), ariaLabel: `${whose}: ${group.name}${option_}, see whose and mark several made` })}</div>`;
   }).join('');
   const ready = orders.filter(order => order.fulfillment === 'ready');
   return `${tiles ? `<div class="drink-tiles">${tiles}</div>` : empty('Nothing to make', ready.length ? 'Hand off the ready rounds below.' : 'Claim a waiting order to start.')}${ready.length ? `<section class="held-queue"><h3>Ready to hand off (${ready.length})</h3>${ready.map(ticket).join('')}</section>` : ''}`;
+}
+
+// Tiles keep their places (user, 2026-12-12): a drink takes the next free slot when it first shows and holds it until its
+// last one is made, so nothing moves under a thumb. A finished tile fades where it stood, then the gap closes.
+let tileSlots = [];
+let tileSlotsFor = '';
+let tileSlotTimer = 0;
+const tileMadeAt = new Map();
+function slotted(groups) {
+  const actor = state.session?.actor.id ?? '';
+  if (tileSlotsFor !== actor) { tileSlots = []; tileSlotsFor = actor; }
+  const live = new Map(groups.map(group => [group.key, group]));
+  const now = Date.now();
+  for (const slot of tileSlots) {
+    if (live.has(slot.key)) slot.goneAt = 0;
+    else if (!slot.goneAt) { slot.goneAt = now; slot.made = now - (tileMadeAt.get(slot.key) ?? 0) < 4000; }
+  }
+  tileSlots = tileSlots.filter(slot => !slot.goneAt || now - slot.goneAt < 1100);
+  for (const group of groups) if (!tileSlots.some(slot => slot.key === group.key)) tileSlots.push({ key: group.key, name: group.name, goneAt: 0, made: false });
+  if (tileSlots.some(slot => slot.goneAt)) {
+    clearTimeout(tileSlotTimer);
+    tileSlotTimer = setTimeout(() => { if (state.role === 'bartender' && !state.busy) render(); }, 1150);
+  }
+  return tileSlots.map(slot => live.get(slot.key) ?? { ghost: true, ...slot });
+}
+
+// A tap on a tile: one of that drink is made, the oldest first. Taps while one is being saved queue up, so three quick
+// taps mark three. Each is its own request on the round's latest version.
+const tapQueue = [];
+let tapping = false;
+async function makeOne(key) {
+  tapQueue.push(key);
+  if (tapping) return;
+  tapping = true;
+  const done = [];
+  const names = new Set();
+  try {
+    await perform(async () => {
+      try {
+        while (tapQueue.length) {
+          const next = tapQueue.shift();
+          const group = drinkGroups(paidRounds(myRounds())).find(entry => entry.key === next);
+          const entry = group?.lines.find(({ line }) => !done.some(made => made.lineId === line.id));
+          if (!entry) continue;
+          const order = findOrder(entry.order.id);
+          await saveOrder(await request(`/orders/${encodeURIComponent(order.id)}/prepare`, { method: 'POST', body: { version: order.version, itemId: entry.line.id, prepared: true } }));
+          done.push({ orderId: order.id, lineId: entry.line.id });
+          names.add(group.name);
+          tileMadeAt.set(next, Date.now());
+        }
+      } finally {
+        if (done.length) { cue('tick'); recordMade(`${done.length} ${names.size === 1 ? [...names][0] : 'drinks'} made`, done); }
+      }
+    });
+  } finally {
+    tapping = false;
+    tapQueue.length = 0;
+  }
 }
 
 // The batch sheet. Its drinks are fixed when it opens, so nothing moves under the bartender's thumb; drinks that come in
@@ -2118,7 +2271,7 @@ async function makeBatch() {
         }
       }
     } finally {
-      if (done.length) { cue('tick'); recordMade(`${done.length} ${name} made`, done); }
+      if (done.length) { cue('tick'); tileMadeAt.set(batch?.key, Date.now()); recordMade(`${done.length} ${name} made`, done); }
     }
   });
   if (!batch) return;
@@ -2135,10 +2288,20 @@ async function makeBatch() {
 // asks first and is a new action with its own event in the manager's log.
 let recentMade = [];
 let madeCount = 0;
-function recordMade(text, lines) {
+// Undo sits on the message for five seconds (user, 2026-12-12: undo in place of asking first). After that it is in
+// History, which asks before undoing (user, 2026-12-11).
+function recordMade(text, lines, say = `${text}.`) {
   madeCount += 1;
-  recentMade = [{ key: String(madeCount), text, lines, at: Date.now() }, ...recentMade].slice(0, 10);
-  toast(`${text}. Wrong? Undo it in History.`);
+  const key = String(madeCount);
+  recentMade = [{ key, text, lines, at: Date.now() }, ...recentMade].slice(0, 10);
+  toast(say, '', { label: 'Undo', action: 'undo-now', value: key });
+}
+function undoNow(key) {
+  const entry = liveMade().find(item => item.key === key);
+  toast('');
+  if (!entry) return;
+  recentMade = recentMade.filter(item => item.key !== key);
+  return unmake(entry.lines);
 }
 const liveMade = () => recentMade.filter(entry => entry.lines.some(({ orderId, lineId }) => { const order = findOrder(orderId); return ['preparing', 'ready'].includes(order?.fulfillment) && order.items.find(item => item.id === lineId)?.prepared; }));
 function undoMade(key) {
@@ -3830,6 +3993,7 @@ function mutateOrder(order, action, body, message) {
 function prepareAll(id) {
   const first = findOrder(id);
   if (!first || prohibited()) return;
+  const lines = first.items.filter(entry => !entry.prepared).map(line => ({ orderId: id, lineId: line.id }));
   return perform(async () => {
     let order = first;
     for (const line of first.items.filter(entry => !entry.prepared)) {
@@ -3838,7 +4002,7 @@ function prepareAll(id) {
     }
     cue('tick');
     return order;
-  }, 'All made. Hand it off.');
+  }, () => { recordMade(`All made for ${tag(first)}`, lines, 'All made. Hand it off.'); return ''; });
 }
 
 function orderDialog(order, action) {
@@ -4044,6 +4208,7 @@ async function applyScan(raw) {
     // Never claimed, charged or rung up here: the guest is at the wrong bar, or this device is.
     cue('scan-miss');
     const there = state.options?.venues?.[elsewhere] ?? 'another bar';
+    flashScreen('wrong', '', `Wrong bar: this is for ${there}.`);
     toast(`Wrong bar: this ${scan.tab ? 'tab' : 'round'} is for ${there}, not ${barName()}. Nothing was charged here.`, 'warning');
     return true;
   }
@@ -4060,7 +4225,7 @@ async function applyScan(raw) {
   if (known && known.ownerId && known.ownerId === state.session?.actor.id && !known.closedAt && !['served', 'cancelled'].includes(known.fulfillment)) {
     state.scanToken = '';
     state.scanOrder = '';
-    openMyRound(known);
+    openMyRound(known, true);
     return true;
   }
   state.scanToken = order || !scan.id ? scan.token : '';
@@ -4070,9 +4235,10 @@ async function applyScan(raw) {
   else if (scan.id && scanner.open) {
     // Keep scanning: say why over the camera and stay on it for the next guest.
     cue('scan-miss');
+    flashScreen('wrong', '', scanMiss(known));
     toast(scanMiss(known), 'warning');
   } else {
-    if (scan.id) { cue('scan-miss'); toast(scanMiss(known), 'warning'); }
+    if (scan.id) { cue('scan-miss'); flashScreen('wrong', '', scanMiss(known)); toast(scanMiss(known), 'warning'); }
     if (!$('#lookup')) { state.barView = 'new'; render(); }
     $('#lookup')?.focus();
   }
@@ -4282,16 +4448,18 @@ function stopCamera(session) {
   session.track = null;
 }
 
-async function scanPickup() {
+async function scanPickup(mode) {
+  // 'keypad' opens straight on the number pad, with no camera asked for.
+  const pad = mode === 'keypad';
   if (prohibited() || scanner.open) return;
-  if (!state.demo && !navigator.mediaDevices?.getUserMedia) return;
+  if (!pad && !state.demo && !navigator.mediaDevices?.getUserMedia) return;
   const session = { run: 0, closed: false, stream: null, track: null, torch: false, timer: 0, demoTimer: 0, startedAt: 0, strangers: 0,
-    lastRaw: '', quietUntil: 0, hit: false, keypad: false };
+    lastRaw: '', quietUntil: 0, hit: false, keypad: pad };
   scanSession = session;
   keypad.digits = '';
   keypad.color = '';
   scanNoteUntil = 0;
-  scanner.innerHTML = scannerView();
+  scanner.innerHTML = pad ? keypadView() : scannerView();
   scanner.showModal();
   scanner.addEventListener('close', () => {
     session.closed = true;
@@ -4299,6 +4467,7 @@ async function scanPickup() {
     if (scanSession === session) scanSession = null;
     scanner.innerHTML = '';
   }, { once: true });
+  if (pad) { $('[data-action="keypad-key"][data-value="1"]')?.focus(); return; }
   await startCamera(session);
 }
 
@@ -4374,7 +4543,7 @@ function scanFrames(session, video, read) {
   };
   const tick = async () => {
     if (!live()) return;
-    if (session.hit || dialog.open) { session.timer = setTimeout(next, 200); return; }
+    if (session.hit || dialog.open || $('#handoff')?.open) { session.timer = setTimeout(next, 200); return; }
     let results;
     try {
       results = await read(video);
@@ -4423,7 +4592,8 @@ async function scanHit(session, raw) {
       session.quietUntil = Date.now() + 2000;
       $('.scanner-reticle')?.classList.remove('hit');
     };
-    if (session.closed) { /* closed: nothing to resume */ } else if (dialog.open) dialog.addEventListener('close', resume, { once: true });
+    const over = dialog.open ? dialog : $('#handoff')?.open ? $('#handoff') : null;
+    if (session.closed) { /* closed: nothing to resume */ } else if (over) over.addEventListener('close', resume, { once: true });
     else setTimeout(resume, 900);
   }
 }
@@ -4510,13 +4680,14 @@ function keypadPick(id) {
 }
 
 // My own round, found by a scan or the keypad: hand it off if it's all made, else show its ticket in Making.
-function openMyRound(order) {
+function openMyRound(order, scanned = false) {
   if (order.payment.state !== 'capture_confirmed' || order.fulfillment === 'held') {
     cue('scan-miss');
+    flashScreen('wrong', '', 'Payment is still being checked. Don’t hand it off yet.');
     toast('Payment is still being checked for this round. Don’t make or hand it off yet.', 'error');
     return;
   }
-  if (order.fulfillment === 'ready') return orderDialog(order, 'serve');
+  if (order.fulfillment === 'ready') return scanned ? scanHandoff(order) : orderDialog(order, 'serve');
   closeScanner();
   state.barView = 'making';
   state.makeBy = 'round';
@@ -4524,6 +4695,77 @@ function openMyRound(order) {
   render();
   $(`#ticket-${CSS.escape(order.id)}`)?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   setTimeout(() => { if (state.flashTicket === order.id) { state.flashTicket = ''; $(`#ticket-${CSS.escape(order.id)}`)?.classList.remove('ticket-flash'); } }, 2600);
+}
+
+// The scan is the hand-off (user, 2026-12-12). A ready round read from the guest's own QR fills the screen with the
+// round's colour, the name and the drinks, and is marked handed off after a short count unless the bartender taps
+// "Wrong guest". Nothing is sent until the count ends or Done is tapped, so closing it any other way leaves the round
+// ready. A round found by typing, or the Hand off button, still asks first: no QR was read. Undo stays in History.
+const handoffMs = 2200;
+let handoff = null;
+function handoffSheet() {
+  let sheet = $('#handoff');
+  if (sheet) return sheet;
+  sheet = document.createElement('dialog');
+  sheet.id = 'handoff';
+  document.body.append(sheet);
+  sheet.addEventListener('close', () => { clearTimeout(handoff?.timer); clearTimeout(handoff?.away); handoff = null; sheet.innerHTML = ''; });
+  return sheet;
+}
+function scanHandoff(order) {
+  const sheet = handoffSheet();
+  const drinks = order.items.reduce((sum, line) => sum + line.quantity, 0);
+  const [lead, second] = order.lastName ? [order.lastName, order.firstName] : [order.firstName || order.customerName, ''];
+  // One line per drink and option, counted: the tray is checked at a glance.
+  const tally = new Map();
+  for (const line of order.items) { const name = `${line.name}${line.modifier ? `, ${line.modifier}` : ''}`; tally.set(name, (tally.get(name) ?? 0) + line.quantity); }
+  const items = [...tally].map(([name, number]) => `<li>${number} × ${escape(name)}</li>`).join('');
+  sheet.className = `handoff-screen c-${colorClass(order)}`;
+  sheet.setAttribute('aria-label', `Hand off ${tag(order)}`);
+  sheet.innerHTML = `<div class="ho-body"><p class="ho-kicker">Hand over</p><p class="ho-count">${count(drinks, 'drink')}</p><p class="ho-name">${escape(lead)}</p>${second ? `<p class="ho-first">${escape(second)}</p>` : ''}<p class="ho-tag">${escape(tag(order))}</p><ul class="ho-items">${items}</ul></div>
+    <div class="ho-actions"><p class="ho-note" role="status">Marks itself handed off in a moment.</p><div class="ho-timer" aria-hidden="true"><span style="animation-duration:${handoffMs}ms"></span></div>
+    ${option('Done', 'handoff-now', order.id, { className: 'ho-done' })}${option('Wrong guest', 'handoff-wrong', '', { className: 'ho-wrong' })}</div>`;
+  if (!sheet.open) sheet.showModal();
+  clearTimeout(handoff?.timer);
+  handoff = { id: order.id, sending: false, timer: setTimeout(() => finishHandoff(order.id), handoffMs), away: 0 };
+  sheet.querySelector('.ho-done')?.focus();
+}
+function cancelHandoff() {
+  const sheet = $('#handoff');
+  if (!sheet?.open || handoff?.sending) return;
+  sheet.close();
+  toast('Not handed off. The round is still ready.', 'warning');
+}
+async function finishHandoff(id) {
+  const sheet = $('#handoff');
+  if (!handoff || handoff.id !== id || handoff.sending || !sheet?.open) return;
+  clearTimeout(handoff.timer);
+  handoff.sending = true;
+  const order = findOrder(id);
+  if (!order || order.fulfillment !== 'ready' || order.payment.state !== 'capture_confirmed') { sheet.close(); toast('That round changed. Nothing was handed off; check it in Making.', 'warning'); return; }
+  // Reading the guest's QR and letting the count run is the bartender's word that this is the guest.
+  await mutateOrder(order, 'serve', { version: order.version, eligible: !doorCheck() }, 'Handed off. Wrong guest? Undo it in History.');
+  if (!sheet.open) return;
+  if (findOrder(id)?.fulfillment !== 'served') { sheet.close(); return; }
+  // A good ending: the colour, a tick and the name, then it slides away.
+  const name = order.lastName || order.firstName || order.customerName;
+  sheet.classList.add('is-done');
+  sheet.innerHTML = `<div class="ho-body">${icon('check')}<p class="ho-count">Handed off</p><p class="ho-name">${escape(name)}</p></div>`;
+  if (handoff) handoff.away = setTimeout(() => { if (sheet.open) sheet.close(); }, 1000);
+}
+
+// A whole-screen signal for eyes that are on the guest, not the phone: a pulse round the edge in a new round's colour,
+// or red for a scan that is not this bartender's to hand over. It takes no taps and blocks nothing.
+function flashScreen(kind, color = '', why = '') {
+  const host = scanner.open ? scanner : document.body;
+  host.querySelectorAll(':scope > .screen-flash').forEach(old => old.remove());
+  const flash = document.createElement('div');
+  flash.className = `screen-flash is-${kind}${color ? ` c-${color}` : ''}`;
+  flash.setAttribute('aria-hidden', 'true');
+  // The reason is drawn by the stylesheet from this attribute; the message itself stays in the toast for screen readers.
+  if (kind === 'wrong') { flash.innerHTML = '<span>✕</span>'; flash.dataset.why = why; }
+  host.append(flash);
+  setTimeout(() => flash.remove(), kind === 'wrong' ? 1800 : 1300);
 }
 
 async function demoPickGuest() {
@@ -4955,6 +5197,12 @@ const actionHandlers = {
   'batch-step': step => { if (batch) { batch.made = Math.min(batch.lines.length, Math.max(1, batch.made + Number(step))); redrawBatch(); } },
   'batch-add': () => { if (batch) { const added = batchNew(); batch.lines.push(...added.map(({ order, line }) => ({ orderId: order.id, lineId: line.id }))); batch.made += added.length; redrawBatch(); } },
   'undo-made': key => undoMade(key),
+  'undo-now': key => undoNow(key),
+  'made-one': key => makeOne(key),
+  'shift-menu': () => { state.shiftMenu = !state.shiftMenu; render(); window.scrollTo({ top: 0 }); },
+  'open-keypad': () => scanPickup('keypad'),
+  'handoff-now': id => finishHandoff(id),
+  'handoff-wrong': () => cancelHandoff(),
   'tonight-edit': () => { state.tonightDraft = tonightLayout(); render(); },
   'tonight-cancel': () => { state.tonightDraft = null; render(); },
   'tonight-reset': () => { state.tonightDraft = structuredClone(tonightDefaults); render(); },
@@ -5139,7 +5387,7 @@ const actionHandlers = {
     const order = findOrder(orderId);
     const line = order?.items.find(item => item.id === itemId);
     if (line?.prepared) { toast('Already made. To undo it, open History.'); return; }
-    if (line) return mutateOrder(order, 'prepare', { version: order.version, itemId, prepared: true }, 'Preparation recorded.');
+    if (line) return mutateOrder(order, 'prepare', { version: order.version, itemId, prepared: true }, () => { recordMade(`${line.name} made`, [{ orderId, lineId: itemId }]); return ''; });
   },
   refund: id => refundReview(guestOrder(id)),
   'refund-line': value => guestRefund('line', value),

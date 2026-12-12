@@ -59,7 +59,8 @@ test('bartender holds a captured order for an absent guest and resumes it withou
   current = app.service.reportIssue({ venueId, role: 'bartender', id: 'bartender-a' }, order.id, { version: current.version, reason: 'unable_to_serve' });
   await app.service.refund(manager, order.id, { version: current.version, amount: current.money.total, idempotencyKey: 'absent-guest-refund' });
   await page.reload();
-  await expect(page.getByText('Queue is clear', { exact: true })).toBeVisible();
+  // Nothing waiting and nothing to make (copy change, 2026-12-12: this read "Queue is clear").
+  await expect(page.getByText('All caught up', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Orders on hold' })).toHaveCount(0);
   expect(errors).toEqual([]);
 });

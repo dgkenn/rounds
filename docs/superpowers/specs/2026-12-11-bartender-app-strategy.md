@@ -15,6 +15,8 @@ new route, state, column or rule in `src/`, with tests written first.
 
 ---
 
+> **Changed on 2026-12-12 (user: "Do all", the bartender ease pass).** Four rules in this document moved: a tap on a By drink tile marks one drink made (the batch sheet opens from the strip under the drink); Undo is also on the "made" message for five seconds, with History still asking first; a ready round read from the guest's QR is handed off after a 2.2-second count unless "Wrong guest" is tapped (typed look-ups and the Hand off button still ask); and tiles keep the order they arrived in. See "Bartender ease pass" in [PROJECT_STATUS.md](../../PROJECT_STATUS.md).
+
 ## 1. Where we are today
 
 What the bartender gets now (from `public/app.js` `bartenderWorkspace`, `claimPanel`, `ticket`, `groupedDrinks`,
