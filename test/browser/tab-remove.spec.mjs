@@ -28,7 +28,7 @@ test('Remove on an open tab asks first; Keep it changes nothing; the removal is 
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await page.getByRole('button', { name: /^Tabs/ }).click();
-  await page.getByRole('button', { name: /^Open tab/ }).click();
+  await page.getByRole('button', { name: /Open$/ }).click();
   await page.getByRole('button', { name: `Remove ${name}` }).click();
   const ask = page.getByRole('dialog');
   await expect(ask).toContainText('Chen’s tab');

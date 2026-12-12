@@ -87,7 +87,7 @@ test('guest and bartender in the app: buzzes, tones, notifications, a bright pic
   await expect.poll(async () => (await calls(bar, 'Haptics', 'impact')).some((call) => call.options.style === 'MEDIUM'), { timeout: 10000 }).toBe(true);
   await expect.poll(() => apns.sent.filter((entry) => entry.device === barToken).map((entry) => entry.kind)).toEqual(['new-order']);
 
-  await bar.getByRole('button', { name: /^Review order / }).click();
+  await bar.getByRole('button', { name: /Claim$/ }).click();
   await bar.getByRole('dialog').getByRole('checkbox').check();
   const success = async () => (await calls(guest, 'Haptics', 'notification')).filter((call) => call.options.type === 'SUCCESS').length;
   const impacts = async (style) => (await calls(guest, 'Haptics', 'impact')).filter((call) => call.options.style === style).length;
@@ -189,7 +189,7 @@ for (const reader of ['vision', 'older app without the plugin']) {
       await page.addInitScript(() => { delete window.BarcodeDetector; });
       await page.goto(address);
       await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-      await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+      await page.getByRole('button', { name: /^Scan guest QR/ }).click();
       await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible({ timeout: 15000 });
       await expect(page.getByText('QR matched this order.', { exact: false })).toBeVisible();
       expect((await calls(page, 'RoundsDevice', 'detectQR')).length).toBeGreaterThan(0);

@@ -87,7 +87,7 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
     { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, firstName: 'Sam', lastName: 'W'.repeat(40), idempotencyKey: randomUUID() });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: /^Review order / }).click();
+  await page.getByRole('button', { name: /Claim$/ }).click();
   await page.getByRole('checkbox').check();
   await context.setOffline(true);
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
@@ -95,7 +95,7 @@ test('a claim submitted while offline says nothing was sent, and a long last nam
   expect(app.service.listOrders({ venueId: 'oconnors', role: 'bartender', id: 'bartender-a' })[0].ownerId).toBeNull();
   await context.setOffline(false);
   await expect(page.locator('.notice', { hasText: 'Connection unavailable' })).toHaveCount(0);
-  await page.getByRole('button', { name: /^Review order / }).click();
+  await page.getByRole('button', { name: /Claim$/ }).click();
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
   // By drink is the default view; the round's ticket is under By customer.
@@ -111,7 +111,7 @@ async function walkUp(id, lastName) {
   return app.service.checkout({ venueId: venue, role: 'customer', id }, { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 2000, firstName: 'Sam', lastName, idempotencyKey: randomUUID() });
 }
 async function claimInUi(page) {
-  await page.getByRole('button', { name: /^Review order / }).first().click();
+  await page.getByRole('button', { name: /Claim$/ }).first().click();
   await page.getByRole('dialog').getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
 }
@@ -126,9 +126,9 @@ test('the bartender sees claims paused, a failed capture as a warning, and a man
   await expect(page.locator('#waiting-orders .claim-row .guest-last')).toHaveText(['Early', 'Later']);
   app.service.updateConfig(managerActor, { paused: true });
   await expect(page.getByText('Claims are paused', { exact: true })).toBeVisible({ timeout: 10000 });
-  await expect(page.getByRole('button', { name: /^Review order / }).first()).toBeDisabled();
+  await expect(page.getByRole('button', { name: /Claim$/ }).first()).toBeDisabled();
   app.service.updateConfig(managerActor, { paused: false, captureFailure: true });
-  await expect(page.getByRole('button', { name: /^Review order / }).first()).toBeEnabled({ timeout: 10000 });
+  await expect(page.getByRole('button', { name: /Claim$/ }).first()).toBeEnabled({ timeout: 10000 });
   await claimInUi(page);
   await expect(page.locator('.toast')).toContainText('Capture failed, so the order is closed and nothing was charged');
   await expect(page.locator('.toast')).toHaveClass(/toast-warning/);

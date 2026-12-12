@@ -27,7 +27,7 @@ test('customer checkout, persisted QR, staff claim, preparation, handoff and rec
   await page.getByRole('button', { name: /^My orders/ }).click();
   await expect(page.getByText('Authorization confirmed', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: /^Review order / }).click();
+  await page.getByRole('button', { name: /Claim$/ }).click();
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
   // By drink is the default view; these checks read one round's ticket.

@@ -52,7 +52,7 @@ test('in the iPhone app nothing sits under the status bar, the Dynamic Island or
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await expect(page.getByRole('navigation', { name: 'Bar lanes' })).toBeVisible();
   expect(under(await pinned(page))).toEqual([]);
-  await page.getByRole('button', { name: /^Review order / }).first().click();
+  await page.getByRole('button', { name: /Claim$/ }).first().click();
   await expect(page.locator('dialog[open]')).toBeVisible();
   const sheet = await page.locator('dialog[open]').boundingBox();
   expect(sheet.y).toBeGreaterThanOrEqual(top);

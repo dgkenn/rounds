@@ -74,7 +74,7 @@ test('in the demo, the bartender scan finds a guest even with no camera and nobo
   await page.getByRole('button', { name: /Start a tab/ }).click();
   await expect(page.getByRole('button', { name: /Open a tab/ })).toBeVisible();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Bartender', exact: true }).click();
-  const scan = page.getByRole('button', { name: 'Scan pickup QR' });
+  const scan = page.getByRole('button', { name: /^Scan guest QR/ });
   await expect(scan).toBeVisible();
   await expect(page.getByRole('region', { name: 'Demo scanner' })).toHaveCount(0);
   // The workspace re-renders as data arrives, so measure once it settles.
@@ -138,7 +138,7 @@ test('a demo token the server has forgotten opens a fresh demo session instead o
   await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Customer', exact: true })).toBeVisible();
   await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('button', { name: 'Bartender', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Scan pickup QR' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Scan guest QR/ })).toBeVisible();
   await page.waitForTimeout(1500);
   await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toHaveCount(0);
 });

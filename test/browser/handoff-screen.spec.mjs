@@ -43,7 +43,7 @@ test('once the bartender takes the order, the guest screen fills with the order 
   const bar = await context.newPage();
   await bar.goto(address);
   await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await bar.getByRole('button', { name: /^Review order / }).click();
+  await bar.getByRole('button', { name: /Claim$/ }).click();
   await bar.getByRole('dialog').getByRole('checkbox').check();
   await bar.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
 

@@ -59,7 +59,7 @@ test('scan a seat code, open a tab, order from the phone; the bartender pours on
   await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
   await bar.locator('dialog[open]').getByRole('button', { name: 'Poured', exact: true }).click();
   await expect(bar.getByText('Vodka soda is on Maya’s tab.')).toBeVisible();
-  await bar.getByRole('button', { name: 'Can’t make Whiskey ginger for Maya · Bar 7' }).click();
+  await bar.getByRole('button', { name: 'Can’t make it: Whiskey ginger for Maya · Bar 7' }).click();
   await expect(bar.locator('.request-row')).toHaveCount(0);
 
   await expect(guest.locator('.receipt-line', { hasText: 'Vodka soda' })).toBeVisible({ timeout: 15_000 });
@@ -68,7 +68,7 @@ test('scan a seat code, open a tab, order from the phone; the bartender pours on
   const subtotal = app.service.getTab(manager, (await app.service.listTabs(manager))[0].id).money.subtotal;
   const total = subtotal + Math.floor((subtotal * 625 + 5000) / 10000) + Math.floor((subtotal * 2000 + 5000) / 10000) + 99;
   const dollars = `$${(total / 100).toFixed(2)}`;
-  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByRole('button', { name: /Open$/ }).click();
   await expect(bar.getByRole('button', { name: `Close tab · ${dollars}` })).toBeVisible({ timeout: 15_000 });
   await bar.getByRole('button', { name: `Close tab · ${dollars}` }).click();
   await bar.getByRole('button', { name: `Close & charge ${dollars}` }).click();

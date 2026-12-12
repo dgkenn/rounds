@@ -647,6 +647,8 @@ button.bar-option:hover, button.bar-option:focus-visible { background: #1E3460; 
 .account-button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 12px 4px 4px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--bartop); color: var(--text); cursor: pointer; font: inherit; }
 .account-button:hover, .account-button:focus-visible, .account-button.current { border-color: var(--amber); background: var(--amber-wash); }
 .account-avatar { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--amber); color: var(--amber-ink); font-weight: 600; font-size: .8rem; flex: none; }
+/* The header avatar's initials are drawn by CSS: the button is named "Account settings for <name>", and the initials are a picture of that, not its label. */
+.account-avatar[data-initials]::before { content: attr(data-initials); }
 .account-avatar.large { width: 64px; height: 64px; font-size: 1.4rem; font-family: var(--display); }
 @media (max-width: 600px) { .account-button { padding-right: 4px; } }
 

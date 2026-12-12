@@ -36,7 +36,7 @@ test('bartender holds a captured order for an absent guest and resumes it withou
   const order = await app.service.checkout(customer, { items: [{ itemId: 'm0', quantity: 1 }], tipBps: 0, customerName: 'Riley', idempotencyKey: 'absent-guest-checkout' });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: `Review order ${order.word} ${order.number}` }).click();
+  await page.getByRole('button', { name: new RegExp(`^${order.color} ${order.number}, ${order.word} .*Claim$`, 'i') }).click();
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
   // By drink is the default view; More sits on the round's ticket, under By customer.

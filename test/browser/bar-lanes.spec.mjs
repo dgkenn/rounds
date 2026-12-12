@@ -54,7 +54,7 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
   await expect(lanes.getByRole('button', { name: /^New/ })).toContainText('3');
   await expect(lanes.getByRole('button', { name: 'Scan QR code' })).toBeVisible();
   // The big scan stays the largest thing in New.
-  expect((await page.getByRole('button', { name: 'Scan pickup QR' }).boundingBox()).height).toBeGreaterThanOrEqual(100);
+  expect((await page.getByRole('button', { name: /^Scan guest QR/ }).boundingBox()).height).toBeGreaterThanOrEqual(100);
   const bar = await lanes.boundingBox();
   expect(bar.y + bar.height).toBeGreaterThanOrEqual(843);
   await expect(page.locator('.request-row')).toHaveCount(1);
@@ -64,7 +64,7 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
   await shot(page, 'bar-390-new');
 
   // The confirm opens as a sheet at the bottom, under the thumb.
-  await page.getByRole('button', { name: /^Review order / }).first().click();
+  await page.getByRole('button', { name: /Claim$/ }).first().click();
   const sheet = page.locator('dialog[open]');
   const box = await sheet.boundingBox();
   expect(box.y + box.height).toBeGreaterThanOrEqual(843);
@@ -83,7 +83,7 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
   await expect(page.getByRole('button', { name: /^Report issue/ })).toHaveCount(0);
   expect(await smallTargets(page)).toEqual([]);
   await shot(page, 'bar-390-making');
-  await page.getByRole('button', { name: /^Mark every drink made/ }).click();
+  await page.getByRole('button', { name: /^All made/ }).click();
   await expect(page.getByRole('button', { name: 'Hand off', exact: true })).toBeEnabled();
   await shot(page, 'bar-390-ready');
   await page.getByRole('button', { name: 'Hand off', exact: true }).click();
@@ -101,7 +101,7 @@ test('phone: lanes at the bottom, the lane follows the work, and every target is
   await expect(page.locator('.request-row')).toHaveCount(1);
   expect(await smallTargets(page)).toEqual([]);
   await shot(page, 'bar-390-tabs');
-  await page.getByRole('button', { name: /^Open tab/ }).click();
+  await page.getByRole('button', { name: /Open$/ }).click();
   await page.getByLabel('I checked this guest’s ID and can serve them.').check();
   await expect(page.getByRole('button', { name: /^Add .* to the tab$/ }).first()).toBeEnabled();
   expect(await smallTargets(page)).toEqual([]);
@@ -124,11 +124,11 @@ for (const width of [820, 1280]) {
       await expect(page.getByRole('complementary', { name: 'Find an order' })).toBeVisible();
       await expect(page.getByRole('region', { name: 'Making' })).toBeVisible();
       await expect(lanes.getByRole('button', { name: /^New/ })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Scan pickup QR' })).toHaveCount(1);
+      await expect(page.getByRole('button', { name: /^Scan guest QR/ })).toHaveCount(1);
     } else {
       await expect(lanes.getByRole('button', { name: /^New/ })).toHaveAttribute('aria-pressed', 'true');
     }
-    await page.getByRole('button', { name: /^Review order / }).first().click();
+    await page.getByRole('button', { name: /Claim$/ }).first().click();
     await page.locator('dialog[open]').getByRole('checkbox').check();
     await page.locator('dialog[open]').getByRole('button', { name: 'Claim & capture demo payment', exact: true }).click();
     // By drink is the default view; these checks read one round's ticket.
@@ -140,7 +140,7 @@ for (const width of [820, 1280]) {
     expect(await noSideScroll(page)).toBe(true);
     await shot(page, `bar-${width}-making`);
     await lanes.getByRole('button', { name: /^Tabs/ }).click();
-    await page.getByRole('button', { name: /^Open tab/ }).click();
+    await page.getByRole('button', { name: /Open$/ }).click();
     expect(await smallTargets(page)).toEqual([]);
     await shot(page, `bar-${width}-tab`);
     expect(errors).toEqual([]);

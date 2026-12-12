@@ -60,7 +60,7 @@ for (const [invert, zxing] of [[false, true], [true, true], [false, false]]) {
       const errors = []; page.on('pageerror', error => errors.push(error.message));
       await page.goto(address);
       await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-      await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+      await page.getByRole('button', { name: /^Scan guest QR/ }).click();
       await expect(page.getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible({ timeout: 15000 });
       await expect(page.getByText('QR matched this order.', { exact: false })).toBeVisible();
       expect(await page.evaluate(() => typeof window.jsQR)).toBe('function');
@@ -77,7 +77,7 @@ test('when the camera is refused, the scanner drops straight into the code searc
   });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+  await page.getByRole('button', { name: /^Scan guest QR/ }).click();
   await expect(page.locator('#toast')).toContainText('Camera access is off for Rounds');
   await expect(page.getByRole('searchbox', { name: /word, color, number or last name/i })).toBeFocused();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
@@ -87,7 +87,7 @@ test('"Last name" closes the camera and puts the cursor in the code search', asy
   await page.addInitScript(() => { navigator.mediaDevices.getUserMedia = () => new Promise(() => {}); });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+  await page.getByRole('button', { name: /^Scan guest QR/ }).click();
   await page.getByRole('button', { name: 'Find by last name' }).click();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   await expect(page.getByRole('searchbox', { name: /word, color, number or last name/i })).toBeFocused();

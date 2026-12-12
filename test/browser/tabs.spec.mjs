@@ -50,7 +50,7 @@ test('a guest opens a tab, the bartender rings drinks on and closes it at the gu
   await bar.getByRole('button', { name: /^Tabs/ }).click();
   await expect(bar.locator('.guest-last', { hasText: 'Chen' })).toBeVisible();
   await shot(bar, '4-bar-tabs');
-  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByRole('button', { name: /Open$/ }).click();
   // Nothing can be rung on before the ID check.
   await bar.getByLabel('Find a drink to add').fill('vodka soda');
   await expect(bar.getByRole('button', { name: 'Add Vodka soda to the tab' })).toBeDisabled();
@@ -102,7 +102,7 @@ test('a guest who walks out is asked first, then closed at 25% after 15 minutes;
   await bar.goto(address);
   await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
   await bar.getByRole('button', { name: /^Tabs/ }).click();
-  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByRole('button', { name: /Open$/ }).click();
   await expect(bar.getByText(/on a \$80\.00 limit/)).toBeVisible();
   await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
   await bar.getByLabel('Find a drink to add').fill('vodka soda');
@@ -122,7 +122,7 @@ test('a guest who walks out is asked first, then closed at 25% after 15 minutes;
   try { db.prepare('UPDATE tabs SET left_asked_at = left_asked_at - 900000').run(); } finally { db.close(); }
   await bar.reload();
   await bar.getByRole('button', { name: /^Tabs/ }).click();
-  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByRole('button', { name: /Open$/ }).click();
   await bar.getByRole('button', { name: 'Guest left: close at 25%' }).click();
   await expect(bar.getByText(/with the 25% auto-close tip because the guest left/)).toBeVisible();
   await bar.getByRole('button', { name: /^Close & charge/ }).click();
@@ -144,7 +144,7 @@ test('a drink whose answer was lost is retried with the same key, so the tab get
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
   await page.getByRole('button', { name: /^Tabs/ }).click();
-  await page.getByRole('button', { name: /^Open tab/ }).click();
+  await page.getByRole('button', { name: /Open$/ }).click();
   await page.getByLabel('I checked this guest’s ID and can serve them.').check();
   await page.getByLabel('Find a drink to add').fill('vodka soda');
   await page.getByRole('button', { name: 'Add Vodka soda to the tab' }).click();
@@ -176,7 +176,7 @@ test('over the hold, the guest is asked on their phone, approves more room in on
   const bar = await phone(1280);
   await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
   await bar.getByRole('button', { name: /^Tabs/ }).click();
-  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByRole('button', { name: /Open$/ }).click();
   await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
   // Four $11 drinks fit in the $60 hold at a 25% tip; the fifth does not.
   for (let added = 1; added <= 4; added += 1) {
@@ -230,7 +230,7 @@ test('a guest who saves their card never has to approve more room: the bartender
   const bar = await phone(1280);
   await bar.getByRole('button', { name: 'Bartender', exact: true }).click();
   await bar.getByRole('button', { name: /^Tabs/ }).click();
-  await bar.getByRole('button', { name: /^Open tab/ }).click();
+  await bar.getByRole('button', { name: /Open$/ }).click();
   await expect(bar.getByText('The guest saved their card: the tab adds room by itself.')).toBeVisible();
   await bar.getByLabel('I checked this guest’s ID and can serve them.').check();
   // Four $11 drinks fit the first hold; the fifth and sixth go on after the saved card adds room, with no ask.

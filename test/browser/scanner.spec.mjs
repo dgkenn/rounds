@@ -72,7 +72,7 @@ test('the scanner fills the screen and, with Keep scanning on, claims two guests
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(address);
     await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-    await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+    await page.getByRole('button', { name: /^Scan guest QR/ }).click();
     const scanner = page.getByRole('dialog', { name: 'Scan guest QR' });
     await expect(scanner).toBeVisible();
     const box = await scanner.boundingBox();
@@ -122,7 +122,7 @@ test('a small QR held a hand away in a wide frame still reads, through the centr
     await page.addInitScript(() => { delete window.BarcodeDetector; });
     await page.goto(address);
     await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-    await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+    await page.getByRole('button', { name: /^Scan guest QR/ }).click();
     await expect(page.locator('#dialog').getByRole('heading', { name: 'Check eligibility & claim' })).toBeVisible({ timeout: 15000 });
     // Keep scanning is off by default: the camera closed on the read.
     await expect(page.getByRole('dialog', { name: 'Scan guest QR' })).toBeHidden();
@@ -136,7 +136,7 @@ test('123 Number finds a round by the last digits and colour with no camera, and
   const order = await guestOrder('Okafor');
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+  await page.getByRole('button', { name: /^Scan guest QR/ }).click();
   const scanner = page.getByRole('dialog', { name: 'Scan guest QR' });
   await scanner.getByRole('button', { name: 'Find by number' }).click();
   await expect(scanner.getByRole('heading', { name: 'Find by number' })).toBeVisible();
@@ -169,7 +169,7 @@ test('the torch button shows where the camera has a light, and switches it; focu
   });
   await page.goto(address);
   await page.getByRole('button', { name: 'Bartender', exact: true }).click();
-  await page.getByRole('button', { name: 'Scan pickup QR' }).click();
+  await page.getByRole('button', { name: /^Scan guest QR/ }).click();
   const torch = page.getByRole('dialog', { name: 'Scan guest QR' }).getByRole('button', { name: 'Torch' });
   await expect(torch).toHaveAttribute('aria-pressed', 'false');
   await torch.click();
