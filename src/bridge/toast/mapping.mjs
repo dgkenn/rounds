@@ -39,12 +39,24 @@ function modifierFlags(item, raw) {
   return { hasRequiredModifiers: required, hasPricedModifiers: priced };
 }
 
+const wholeCents = (value, cents) => {
+  const number = typeof value === 'string' ? Number(value) : value ?? 0;
+  return Math.abs(number * 100 - cents) <= 1e-6 * Math.max(1, Math.abs(number));
+};
+
 // Check amounts must be whole cents: a fraction of a cent is never rounded away into a "match".
 function exactCents(value) {
   const cents = toCents(value);
-  const number = typeof value === 'string' ? Number(value) : value ?? 0;
-  if (Math.abs(number * 100 - cents) > 1e-6 * Math.max(1, Math.abs(number))) throw schema(`amount ${value} is not in whole cents`);
+  if (!wholeCents(value, cents)) throw schema(`amount ${value} is not in whole cents`);
   return cents;
+}
+
+// A menu price becomes the guest's price, so it is never rounded either (review item h). A price that is not whole cents
+// has no exact charge: the item gets no price, which blocks it from sale like any price Rounds cannot take.
+function menuCents(value) {
+  if (value === null || value === undefined) return null;
+  const cents = toCents(value);
+  return wholeCents(value, cents) ? cents : null;
 }
 
 export function mapMenu(raw) {
@@ -56,7 +68,7 @@ export function mapMenu(raw) {
       if (items.has(item.guid)) continue;
       items.set(item.guid, {
         externalId: item.guid, name: item.name.trim(), description: typeof item.description === 'string' ? item.description : '',
-        group: group.name ?? '', menu: menu.name ?? '', price: item.price === null || item.price === undefined ? null : toCents(item.price),
+        group: group.name ?? '', menu: menu.name ?? '', price: menuCents(item.price),
         pricingStrategy: item.pricingStrategy ?? 'BASE_PRICE', ...modifierFlags(item, raw),
         taxRateGuids: list(item.taxInfo).map(String).sort(), visible: !Array.isArray(item.visibility) || item.visibility.length > 0,
         // Only items shown on the Toast register (POS visibility) can be rung in at close-out.

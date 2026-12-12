@@ -86,9 +86,11 @@ export class ProviderSimulator {
 
   close() { this.#db.close(); }
 
-  // Test-only fault injection. A lost response happens after the provider transaction commits.
+  // Test-only fault injection. A lost response happens after the provider transaction commits. A declined refund is the
+  // provider's recorded "no" (as Square's REJECTED or FAILED): it is kept under the key and moves no money.
   armFault(kind, mode) {
-    if (![...kinds, ...cardKinds].includes(kind) || !['lose_response', 'unavailable'].includes(mode)) {
+    if (![...kinds, ...cardKinds].includes(kind) || !['lose_response', 'unavailable', 'decline'].includes(mode) ||
+      (mode === 'decline' && kind !== 'refund')) {
       throw new RangeError('Unsupported simulator fault');
     }
     this.#db.prepare('INSERT INTO faults(kind, mode) VALUES (?, ?)').run(kind, mode);
@@ -188,7 +190,8 @@ export class ProviderSimulator {
       const fault = this.#db.prepare('SELECT * FROM faults WHERE kind = ? ORDER BY sequence LIMIT 1').get(kind);
       if (fault) this.#db.prepare('DELETE FROM faults WHERE sequence = ?').run(fault.sequence);
       if (fault?.mode === 'unavailable') return { error: 'provider_unavailable' };
-      const result = kind.startsWith('pos_') ? this.#pos(kind, params) : this.#payment(kind, params);
+      const result = fault?.mode === 'decline' ? { state: 'declined', providerId: params.providerId ?? null, amount: params.amount,
+        currency: params.currency, reason: 'simulated_refund_decline' } : kind.startsWith('pos_') ? this.#pos(kind, params) : this.#payment(kind, params);
       this.#db.prepare(`INSERT INTO effects(key, venue_id, order_id, kind, params, result)
         VALUES (?, ?, ?, ?, ?, ?)`).run(key, params.venueId, params.orderId, kind, encoded, JSON.stringify(result));
       return { result, error: fault?.mode === 'lose_response' ? 'response_lost' : undefined };
