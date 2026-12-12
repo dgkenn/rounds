@@ -1,6 +1,6 @@
 # Browser check: this commit on a local server
 
-Taken 2026-12-12T00:46:51.782Z at 237a132.
+Taken 2026-12-12T01:09:29.208Z at 6433d37.
 
 ## webkit-iphone (webkit 27.2)
 
@@ -28,8 +28,8 @@ Screenshots: chromium-phone-logo-400ms.png, chromium-phone-logo-1600ms.png, chro
 
 ## webkit-iphone-app-launch (webkit 27.2)
 
-Launch: launch screen hidden at 128 ms (font in), lit by the 250 ms frame
+Launch: launch screen hidden at 139 ms (font in), lit by the 250 ms frame, landed 0 px from the header's sign
 
 - no problems
 
-Screenshots: webkit-iphone-app-launch-250ms.png, webkit-iphone-app-launch-600ms.png, webkit-iphone-app-launch-1000ms.png, webkit-iphone-app-launch-1400ms.png, webkit-iphone-app-launch-1900ms.png, webkit-iphone-app-launch-2500ms.png, webkit-iphone-app-launch-3200ms.png, webkit-iphone-app-launch-4000ms.png
+Screenshots: webkit-iphone-app-launch-250ms.png, webkit-iphone-app-launch-600ms.png, webkit-iphone-app-launch-1000ms.png, webkit-iphone-app-launch-1400ms.png, webkit-iphone-app-launch-1900ms.png, webkit-iphone-app-launch-2500ms.png, webkit-iphone-app-launch-3200ms.png, webkit-iphone-app-launch-4000ms.png, webkit-iphone-app-launch-4800ms.png, webkit-iphone-app-launch-5300ms.png, webkit-iphone-app-launch-5600ms.png, webkit-iphone-app-launch-5900ms.png, webkit-iphone-app-launch-6200ms.png, webkit-iphone-app-launch-7000ms.png
