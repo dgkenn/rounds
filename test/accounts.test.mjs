@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { hashPassword } from '../src/accounts.mjs';
 import { createApplication } from '../src/server.mjs';
-import { appleClientSecret, oauthSettings } from '../src/oauth.mjs';
+import { appleClientSecret, oauthSettings, tokenSealer } from '../src/oauth.mjs';
 
 // Test-only credentials, never used anywhere else.
 const owner = { username: 'owner-test', password: 'correct horse 42' };
@@ -639,4 +639,17 @@ test('only the owner waives a close-out with a Toast discrepancy', async (t) => 
   const waived = await ownerCall(`/api/closeouts/${issued.id}/waive`, { revision: flagged.revision, reason: 'Tip corrected in Toast by hand' });
   assert.equal(waived.status, 200, JSON.stringify(waived.body));
   assert.equal(waived.body.data.state, 'waived');
+});
+
+test('sealed Apple tokens open only with the same key and the full 16-byte tag', () => {
+  const [one, two] = [generateKeyPairSync('ec', { namedCurve: 'P-256' }), generateKeyPairSync('ec', { namedCurve: 'P-256' })]
+    .map(({ privateKey }) => tokenSealer(privateKey.export({ type: 'pkcs8', format: 'pem' })));
+  const sealed = one.seal('rt-secret');
+  assert.equal(one.open(sealed), 'rt-secret');
+  assert.notEqual(one.seal('rt-secret'), sealed);
+  assert.equal(two.open(sealed), null);
+  const [version, iv, body, tag] = sealed.split('.');
+  assert.equal(one.open([version, iv, body, Buffer.from(tag, 'base64url').subarray(0, 4).toString('base64url')].join('.')), null);
+  assert.equal(one.open([version, iv, body.slice(0, -2) + (body.endsWith('A') ? 'BA' : 'AA'), tag].join('.')), null);
+  assert.equal(one.open('rt-secret'), null);
 });

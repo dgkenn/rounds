@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import QRCode from 'qrcode';
-import { createApplication, toastSettings } from '../src/server.mjs';
+import { createApplication, toastProblem, toastSettings } from '../src/server.mjs';
 
 async function setup(t) {
   const dataDir = await mkdtemp(join(tmpdir(), 'rounds-http-'));
@@ -188,6 +188,12 @@ test('live Toast reads need every credential and the explicit opt-in flag', () =
   const live = toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1' });
   assert.equal(live.mode, 'live_read');
   assert.equal(live.credentials.restaurantGuid, 'guid');
+  // A Toast restaurant belongs to one bar: live reads must name it, and it must be a real bar.
+  assert.match(toastProblem(live), /ROUNDS_TOAST_VENUE/);
+  assert.equal(toastProblem(toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1', ROUNDS_TOAST_VENUE: 'oconnors' })), null);
+  assert.equal(toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1', ROUNDS_TOAST_VENUE: 'oconnors' }).venue, 'oconnors');
+  assert.match(toastProblem(toastSettings({ ROUNDS_TOAST_VENUE: 'nowhere' })), /names no bar/);
+  assert.equal(toastProblem(toastSettings({})), null);
 });
 
 test('closing the server does not wait for a browser connection that never sent a request', async () => {

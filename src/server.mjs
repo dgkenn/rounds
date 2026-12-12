@@ -100,19 +100,29 @@ export function replicatedStorage(env = process.env) {
   return Boolean(env.LITESTREAM_BUCKET) && env.ROUNDS_REPLICATING === '1';
 }
 
+// A Toast connection reads one restaurant, so it belongs to one bar: ROUNDS_TOAST_VENUE names it, and no other bar may import
+// that menu or read its checks. Required with live Toast; optional with the simulator (unset: every bar shares the simulator).
 export function toastSettings(env = process.env) {
   const live = env.ROUNDS_TOAST_LIVE_READ === '1' && Boolean(env.TOAST_CLIENT_ID && env.TOAST_CLIENT_SECRET && env.TOAST_RESTAURANT_GUID);
+  const venue = env.ROUNDS_TOAST_VENUE ? currentVenueId(env.ROUNDS_TOAST_VENUE) : null;
   return live
-    ? { mode: 'live_read', credentials: { clientId: env.TOAST_CLIENT_ID, clientSecret: env.TOAST_CLIENT_SECRET, restaurantGuid: env.TOAST_RESTAURANT_GUID,
+    ? { mode: 'live_read', venue, credentials: { clientId: env.TOAST_CLIENT_ID, clientSecret: env.TOAST_CLIENT_SECRET, restaurantGuid: env.TOAST_RESTAURANT_GUID,
       ...(env.TOAST_API_HOST ? { host: env.TOAST_API_HOST } : {}) } }
-    : { mode: 'simulated', credentials: SIMULATED_TOAST_CREDENTIALS };
+    : { mode: 'simulated', venue, credentials: SIMULATED_TOAST_CREDENTIALS };
+}
+
+// Why these Toast settings can't start, or null.
+export function toastProblem({ mode, venue }) {
+  if (venue && !Object.hasOwn(venues, venue)) return `ROUNDS_TOAST_VENUE names no bar (${venue}).`;
+  if (mode === 'live_read' && !venue) return 'Live Toast reads need ROUNDS_TOAST_VENUE: the one bar whose Toast restaurant this is.';
+  return null;
 }
 
 export function openToast(dataDir, env = process.env, { readOnly = false } = {}) {
   const settings = toastSettings(env);
   const simulator = settings.mode === 'simulated' ? new ToastSimulator(resolve(dataDir, 'toast-sim.sqlite'), { readOnly }) : null;
   const client = new ToastClient({ ...settings.credentials, ...(simulator && { fetchImpl: (url, init) => simulator.fetch(url, init) }) });
-  return { mode: settings.mode, simulator, adapter: createToastAdapter(client) };
+  return { mode: settings.mode, venue: settings.venue, simulator, adapter: createToastAdapter(client) };
 }
 
 async function bodyOf(req) {
@@ -201,6 +211,8 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   // The simulated outbox is for a local computer only; a hosted server must use a real provider or say it has none.
   if (publicHost && mailer.simulated) throw new Error('A public address cannot use the simulated email outbox.');
   await mkdir(dataDir, { recursive: true });
+  const toastIssue = toastProblem(toastSettings());
+  if (toastIssue) throw new Error(toastIssue);
   const toast = openToast(dataDir);
   const sessions = new SessionStore(resolve(dataDir, 'sessions.sqlite'));
   const diagnostics = new DiagnosticsStore(resolve(dataDir, 'diagnostics.sqlite'), { clock, ...diagnosticsLimits });
@@ -215,7 +227,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const connections = square?.platform ? new SquareConnections({ environment: square.environment, applicationId: square.applicationId,
     applicationSecret: square.applicationSecret, tokenKey: square.tokenKey, redirectUrl: squareReturn, domain: publicHost,
     dbPath: resolve(dataDir, 'square-journal.sqlite'), ...(square.fetchImpl && { fetchImpl: square.fetchImpl }) }) : null;
-  const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, black, bigTip,
+  const service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, toastVenue: toast.venue, black, bigTip,
     ...(identity && { staff: identity }),
     // Bar-close notices go out only from the hosted app, signed for its public address.
     ...(publicHost && { push: { fetchImpl: fetch, subject: `https://${publicHost}` } }),
@@ -270,16 +282,26 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
   const appleSealer = providers.apple ? tokenSealer(oauth.apple.privateKey) : null;
   const signInClaims = (claims) => ({ ...claims, appleGrant: appleSealer && claims.refreshToken ? { clientId: claims.clientId, sealed: appleSealer.seal(claims.refreshToken) } : null });
   let revoking = null;
+  let revokeAgain = false;
+  let closing = false;
   const revokeAppleGrants = ({ now = Date.now() } = {}) => {
     if (!identity || !providers.apple) return Promise.resolve(0);
-    revoking ??= (async () => {
+    // A deletion while a pass is running gets its own pass right after, not the next 10-minute sweep (review minor 1).
+    if (revoking) { revokeAgain = true; return revoking; }
+    revoking = (async () => {
       let revoked = 0;
-      for (const due of identity.dueAppleRevocations(now)) {
-        const token = appleSealer.open(due.sealed);
-        const done = token ? await providers.apple.revoke({ token, clientId: due.clientId }) : true;
-        if (token && done) revoked += 1;
-        identity.settleAppleRevocation(due.id, done, now);
-      }
+      do {
+        revokeAgain = false;
+        for (const due of identity.dueAppleRevocations(now)) {
+          if (closing) break;
+          const token = appleSealer.open(due.sealed);
+          // Sealed with another key (the Apple key was replaced): it can never be sent. Said once, without the token.
+          if (!token) console.error('Apple token revocation dropped: sealed with a different Apple key', { id: due.id });
+          const done = token ? await providers.apple.revoke({ token, clientId: due.clientId }) : true;
+          if (token && done) revoked += 1;
+          identity.settleAppleRevocation(due.id, done, now);
+        }
+      } while (revokeAgain && !closing);
       return revoked;
     })().catch((error) => { console.error('Apple token revocation skipped', { error: error?.message }); return 0; }).finally(() => { revoking = null; });
     return revoking;
@@ -1112,7 +1134,7 @@ export async function createApplication({ dataDir = resolve(root, 'data'), host 
       // A browser may hold spare connections that never carry a request; give in-flight requests a second, then drop the rest.
       server.closeIdleConnections();
       setTimeout(() => server.closeAllConnections(), 1000).unref();
-    }); await activeTick; await alerts.idle(); await revoking; sessions.close(); diagnostics.close(); service.close(); connections?.close(); toast.simulator?.close();
+    }); await activeTick; await alerts.idle(); closing = true; await revoking; sessions.close(); diagnostics.close(); service.close(); connections?.close(); toast.simulator?.close();
       if (demoWorld) { demoWorld.sessions.close(); demoWorld.service.close(); demoWorld.toast.simulator?.close(); } },
   };
 }

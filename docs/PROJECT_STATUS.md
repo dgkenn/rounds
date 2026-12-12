@@ -90,6 +90,16 @@ The independent review's "Minor (deferred)" items ([ASTRA_REVIEW.md](ASTRA_REVIE
   - `app.js` falls from about 397 KB to under a third (test: `http.test` "static text files are sent with Brotli or gzip…", which also checks the bytes unpack identical).
 - **`/.well-known/security.txt`** (RFC 9116): contact, a one-year expiry, the canonical URL and the support page. It is served only when `ROUNDS_SUPPORT_EMAIL` is a valid address, so a setting with a line break can't add fields (`legal-pages.test`).
 - **Tests on every push:** `.github/workflows/test.yml` runs `npm test` and the Playwright suite (Chromium) on pushes to `main` and `main-h84f36` and on pull requests. Failing test names become annotations on the commit.
+- **Toast belongs to one bar** (the money agent's open question 1, closed conservatively). A Toast connection reads one restaurant, so `ROUNDS_TOAST_VENUE` names the bar it belongs to.
+  - With it set, no other bar's manager can import that menu, preview it or verify a night against its checks (`toast_unavailable`). The background re-check reads only that bar's nights.
+  - The server and the bridge CLI refuse to start live Toast reads without it, or with a bar id that doesn't exist (`toastProblem`). With the simulator it is optional, so every bar can still rehearse.
+  - Tests: `review-leftovers.test` "(g) a Toast connection bound to one bar…", and `http.test` for the settings. Mutant caught: the binding ignored.
+- **Independent review of the Apple and compression change:** nothing important. Its minor points, fixed:
+  - a deletion during a running revocation pass now gets its own pass straight after;
+  - a token sealed with a replaced Apple key is dropped with a log line (id only), not silently;
+  - the sealer accepts only its own 12-byte IV and full 16-byte GCM tag (new test);
+  - shutdown stops the pass between requests rather than working through the queue.
+  - Left as is: one grant per account (the newest of web or app), and an unparsable `q=` value read as 1.
 - **Dependabot** (`.github/dependabot.yml`): weekly update pull requests for the server's npm packages, the iPhone app's packages (Capacitor grouped) and the GitHub Actions. Nothing merges by itself. Square's iPhone SDK stays pinned and is updated by hand.
 
 ## Native Apple Pay in the iPhone app (2026-12-11, user request: "Do this")

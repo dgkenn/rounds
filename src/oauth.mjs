@@ -82,9 +82,13 @@ export function tokenSealer(privateKey) {
     open(value) {
       const [version, iv, sealed, tag] = String(value).split('.');
       if (version !== 'v1' || !iv || !tag) return null;
+      const nonce = Buffer.from(iv, 'base64url');
+      const check = Buffer.from(tag, 'base64url');
+      // Only the full 16-byte tag and 12-byte IV this sealer writes: a short tag would weaken the check.
+      if (nonce.length !== 12 || check.length !== 16) return null;
       try {
-        const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'));
-        decipher.setAuthTag(Buffer.from(tag, 'base64url'));
+        const decipher = createDecipheriv('aes-256-gcm', key, nonce, { authTagLength: 16 });
+        decipher.setAuthTag(check);
         return Buffer.concat([decipher.update(Buffer.from(sealed, 'base64url')), decipher.final()]).toString('utf8');
       } catch { return null; }
     },

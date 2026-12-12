@@ -301,6 +301,8 @@ function paymentPostings(kind, money, amount) {
 export class RoundsService {
   #db;
   #toast;
+  // A Toast connection reads one restaurant. When set, only this bar may use it (ROUNDS_TOAST_VENUE; required with live Toast).
+  #toastVenue = null;
   // Rounds Black is experimental and off unless a demo switches it on (AGENTS.md). Recognition is display only.
   #black = null;
   #staff;
@@ -318,7 +320,7 @@ export class RoundsService {
 
   // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
   // staff: { isBartender(venueId, id) }, who may own and work orders. Defaults to the local Bartender A and B.
-  constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
+  constructor({ dbPath, providerPath, toast = null, toastVenue = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
     payments = (simulator) => new SimulatorPayments(simulator), push = null, apns = null,
     holdLimits = { perHour: maxHoldsPerHour, declinesPerHour: maxDeclinesPerHour } }) {
     this.#staff = staff;
@@ -360,6 +362,7 @@ export class RoundsService {
       throw error;
     }
     this.#toast = toast;
+    this.#toastVenue = toastVenue;
     // Settings kept under a renamed bar's old id move to its new one (src/venues.mjs). History stays where it was written.
     transaction(this.#db, () => moveRenamedVenues(this.#db, ['venue_config', 'push_subscriptions', 'apns_devices']));
     for (const venue of venueList) this.#seedCatalog(venue.id, starterCatalog(venue.menu));
@@ -508,12 +511,18 @@ export class RoundsService {
     }
   }
 
+  // The Toast connection, for a bar allowed to use it (see #toastVenue); otherwise null.
+  #toastAt(venueId) {
+    return this.#toast && (!this.#toastVenue || venueId === this.#toastVenue) ? this.#toast : null;
+  }
+
   // Reads Toast (menu, restaurant settings, payment types) and maps items; no writes.
-  async #readToastMenu() {
-    requireCondition(this.#toast, 409, 'toast_unavailable', 'No Toast connection is configured.');
-    const items = await this.#fromToast(() => this.#toast.fetchMenu());
-    const settings = await this.#fromToast(() => this.#toast.readConfig());
-    const paymentTypes = await this.#fromToast(() => this.#toast.listOtherPaymentTypes());
+  async #readToastMenu(venueId) {
+    const toast = this.#toastAt(venueId);
+    requireCondition(toast, 409, 'toast_unavailable', 'No Toast connection is configured for this bar.');
+    const items = await this.#fromToast(() => toast.fetchMenu());
+    const settings = await this.#fromToast(() => toast.readConfig());
+    const paymentTypes = await this.#fromToast(() => toast.listOtherPaymentTypes());
     const taxCounts = new Map();
     for (const item of items) taxCounts.set(item.taxRateGuids.join(','), (taxCounts.get(item.taxRateGuids.join(',')) ?? 0) + 1);
     const standardTax = [...taxCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -555,13 +564,13 @@ export class RoundsService {
   // Dry run for the bridge CLI: the diff an import would produce, without recording an import.
   async previewMenuImport(actor) {
     requireActor(actor, this.#staff, 'manager');
-    const { imported, config } = await this.#readToastMenu();
+    const { imported, config } = await this.#readToastMenu(actor.venueId);
     return { diff: this.#importDiff(actor.venueId, imported, config), stored: false };
   }
 
   async importMenu(actor) {
     requireActor(actor, this.#staff, 'manager');
-    const { imported, config } = await this.#readToastMenu();
+    const { imported, config } = await this.#readToastMenu(actor.venueId);
     return transaction(this.#db, () => {
       const diff = this.#importDiff(actor.venueId, imported, config);
       this.#db.prepare(`UPDATE catalog_imports SET state = 'rejected' WHERE venue_id = ? AND state = 'pending_review'`).run(actor.venueId);
@@ -3228,16 +3237,17 @@ export class RoundsService {
       .flatMap((row) => JSON.parse(row.matched_checks));
   }
 
-  async #compareWithToast(sheet, roundsPaymentGuid, claimedGuids) {
-    requireCondition(this.#toast, 409, 'toast_unavailable', 'No Toast connection is configured.');
+  async #compareWithToast(venueId, sheet, roundsPaymentGuid, claimedGuids) {
+    const connection = this.#toastAt(venueId);
+    requireCondition(connection, 409, 'toast_unavailable', 'No Toast connection is configured for this bar.');
     requireCondition(roundsPaymentGuid, 409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
-    const read = (date) => this.#fromToast(() => this.#toast.listChecks({ businessDate: date, roundsPaymentGuid }));
+    const read = (date) => this.#fromToast(() => connection.listChecks({ businessDate: date, roundsPaymentGuid }));
     const toast = { checksForDate: await read(sheet.businessDate), checksForNextDate: await read(nextDate(sheet.businessDate)), claimedGuids };
     return { ...verifyCloseout(sheet, toast), matched: matchChecks(sheet, toast).matched };
   }
 
   async #verify(row, actorId) {
-    const result = await this.#compareWithToast(JSON.parse(row.sheet), this.config(row.venue_id).roundsPaymentGuid, this.#claimedChecks(row.id));
+    const result = await this.#compareWithToast(row.venue_id, JSON.parse(row.sheet), this.config(row.venue_id).roundsPaymentGuid, this.#claimedChecks(row.id));
     transaction(this.#db, () => {
       const now = Date.now();
       // Another night may have claimed the same Toast check while Toast was being read: one check never settles two nights.
@@ -3275,11 +3285,11 @@ export class RoundsService {
       ORDER BY revision DESC LIMIT 1`).get(actor.venueId, date);
     const sheet = current ? JSON.parse(current.sheet) : this.#buildSheet(actor.venueId, date);
     let roundsPaymentGuid = this.config(actor.venueId).roundsPaymentGuid;
-    if (!roundsPaymentGuid && this.#toast) {
-      const rounds = (await this.#fromToast(() => this.#toast.listOtherPaymentTypes()))?.filter((type) => type.name.trim().toLowerCase() === 'rounds') ?? [];
+    if (!roundsPaymentGuid && this.#toastAt(actor.venueId)) {
+      const rounds = (await this.#fromToast(() => this.#toastAt(actor.venueId).listOtherPaymentTypes()))?.filter((type) => type.name.trim().toLowerCase() === 'rounds') ?? [];
       roundsPaymentGuid = rounds.length === 1 ? rounds[0].guid : null;
     }
-    const result = await this.#compareWithToast(sheet, roundsPaymentGuid, this.#claimedChecks(current?.id ?? null));
+    const result = await this.#compareWithToast(actor.venueId, sheet, roundsPaymentGuid, this.#claimedChecks(current?.id ?? null));
     return { businessDate: date, sheetSource: current ? 'closeout' : 'draft', closeoutId: current?.id ?? null, revision: current?.revision ?? null,
       closeoutState: current?.state ?? null, result: result.state, findings: result.findings, stored: false };
   }
@@ -3315,8 +3325,9 @@ export class RoundsService {
     if (!force && Date.now() < this.#toastPausedUntil) return;
     // Verified nights of the last week are re-read too, less often: a Toast check voided or edited after verification must surface.
     const due = this.#db.prepare(`SELECT * FROM closeouts WHERE ((state IN ('entered','discrepancy') AND (? OR last_checked_at IS NULL OR last_checked_at <= ?))
-      OR (state = 'verified' AND business_date >= ? AND (? OR last_checked_at IS NULL OR last_checked_at <= ?)))`)
-      .all(Number(force), Date.now() - reverifyInterval, addDays(new Date().toISOString().slice(0, 10), -7), Number(force), Date.now() - verifiedReverifyInterval);
+      OR (state = 'verified' AND business_date >= ? AND (? OR last_checked_at IS NULL OR last_checked_at <= ?))) AND (? IS NULL OR venue_id = ?)`)
+      .all(Number(force), Date.now() - reverifyInterval, addDays(new Date().toISOString().slice(0, 10), -7), Number(force), Date.now() - verifiedReverifyInterval,
+        this.#toastVenue, this.#toastVenue);
     for (const row of due) {
       try {
         await this.#verify(row, 'closeout-worker');

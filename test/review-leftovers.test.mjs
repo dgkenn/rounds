@@ -24,7 +24,7 @@ const oconnors = actors('oconnors');
 const fitz = actors('fitzpatricks');
 
 // Toast reads go through a stand-in fetch, so a test can make Toast rate-limit and count what was read.
-function setup(t, { withToast = false } = {}) {
+function setup(t, { withToast = false, toastVenue = null } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'rounds-leftovers-'));
   const paths = { dbPath: join(folder, 'app.sqlite'), providerPath: join(folder, 'provider.sqlite') };
   const toastSim = withToast ? new ToastSimulator(join(folder, 'toast.sqlite')) : null;
@@ -42,7 +42,7 @@ function setup(t, { withToast = false } = {}) {
   // A menu filter, so a test can take an item off the Toast menu.
   const hidden = new Set();
   const toast = real && { ...real, fetchMenu: async () => (await real.fetchMenu()).filter((item) => !hidden.has(item.externalId)) };
-  const service = new RoundsService({ ...paths, ...(toast && { toast }) });
+  const service = new RoundsService({ ...paths, ...(toast && { toast }), ...(toastVenue && { toastVenue }) });
   t.after(() => { service.close(); toastSim?.close(); rmSync(folder, { recursive: true, force: true }); });
   return { service, toastSim, network, hidden, paths };
 }
@@ -288,4 +288,18 @@ test('(h) a Toast menu price that is not whole cents is not rounded into a guest
   assert.equal(items.get('a').price, 1250);
   assert.equal(items.get('c').price, 30, 'binary noise on a whole-cent price is still that price');
   assert.equal(items.get('b').price, null, 'no price Rounds could charge exactly');
+});
+
+// Open question 1, closed conservatively: a Toast connection reads one restaurant, so on a server bound to one bar
+// (ROUNDS_TOAST_VENUE, required with live Toast) no other bar's manager can import its menu or read its checks.
+test('(g) a Toast connection bound to one bar: another bar cannot import its menu, preview it, or verify against its checks', async (t) => {
+  const { service } = setup(t, { withToast: true, toastVenue: 'oconnors' });
+  const [item] = await toastVenue(service, oconnors);
+  await assert.rejects(service.importMenu(fitz.manager), code('toast_unavailable'));
+  await assert.rejects(service.previewMenuImport(fitz.manager), code('toast_unavailable'));
+  // The other bar's night can't be checked against this restaurant's checks either.
+  await assert.rejects(service.previewVerification(fitz.manager, new Date().toISOString().slice(0, 10)), code('toast_unavailable'));
+  // The bound bar still works.
+  assert.ok(item);
+  assert.ok((await service.previewMenuImport(oconnors.manager)).diff);
 });
