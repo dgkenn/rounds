@@ -1,7 +1,7 @@
 {
   "url": "local",
-  "at": "2026-12-12T02:45:34.474Z",
-  "commit": "077298c8d5f9e807e83a7279ae303d29a44adb84",
+  "at": "2026-12-12T03:05:51.610Z",
+  "commit": "ec11321ff3875cb06fb9e98dc83a5ac0c49172ea",
   "results": [
     {
       "target": "webkit-iphone",
@@ -82,9 +82,7 @@
       "target": "webkit-iphone-app-launch",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [
-        "launch: the sign landed 13.2 px off the header's sign"
-      ],
+      "problems": [],
       "notes": [],
       "screenshots": [
         "webkit-iphone-app-launch-250ms.png",
@@ -107,17 +105,17 @@
         "splashHidden": [
           {
             "call": "SplashScreen.hide",
-            "at": 337,
+            "at": 198,
             "font": true
           }
         ],
-        "litBy": 250,
+        "litBy": 600,
         "overlayLeft": 0,
         "landing": {
-          "off": 13.2,
+          "off": 0,
           "headerShown": true
         },
-        "report": "no visit record"
+        "report": "no visit record (0 reports read)"
       }
     }
   ]
