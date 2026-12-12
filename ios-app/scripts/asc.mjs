@@ -230,10 +230,17 @@ if (command === 'team') {
 
   // Notes for Apple's reviewer. The contact person and any sign-in for a test account are entered by the account owner.
   const review = await api('GET', `/v1/appStoreVersions/${version.id}/appStoreReviewDetail`);
-  const reviewSaved = review.ok && review.data
-    ? await api('PATCH', `/v1/appStoreReviewDetails/${review.data.id}`, { type: 'appStoreReviewDetails', id: review.data.id, attributes: { notes } })
-    : await api('POST', '/v1/appStoreReviewDetails', { type: 'appStoreReviewDetails', attributes: { notes }, relationships: { appStoreVersion: ref('appStoreVersions', version.id) } });
-  if (reviewSaved.ok) done('Reviewer notes saved. The review contact is still yours to enter.'); else failed('The reviewer notes', reviewSaved);
+  const plain = (text) => String(text ?? '').replace(/\r\n/g, '\n').trim();
+  if (review.ok && review.data && plain(review.data.attributes?.notes) === plain(notes)) done('Reviewer notes are already up to date.');
+  else {
+    const reviewSaved = review.ok && review.data
+      ? await api('PATCH', `/v1/appStoreReviewDetails/${review.data.id}`, { type: 'appStoreReviewDetails', id: review.data.id, attributes: { notes } })
+      : await api('POST', '/v1/appStoreReviewDetails', { type: 'appStoreReviewDetails', attributes: { notes }, relationships: { appStoreVersion: ref('appStoreVersions', version.id) } });
+    if (reviewSaved.ok) done('Reviewer notes saved. The review contact is still yours to enter.');
+    // Apple takes a change to existing notes only once the review contact is filled in, and that is the owner's to enter.
+    else if (reviewSaved.fields.some((field) => field.startsWith('contact'))) console.log('::warning title=App Store listing::The reviewer notes changed but Apple will not take the change until the review contact is filled in. Enter your name, phone and email under App Review Information in App Store Connect, then run this again.');
+    else failed('The reviewer notes', reviewSaved);
+  }
 
   // Screenshots: a set is replaced only when its pictures differ from the ones in the repository.
   if (page) {

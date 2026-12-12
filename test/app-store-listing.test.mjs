@@ -112,7 +112,12 @@ async function fakeAppStoreConnect() {
     }],
     ['GET', /^\/v1\/appStoreVersions\/ver1\/appStoreReviewDetail$/, () => state.review ?? { status: 404, errors: [{ detail: 'There is no review detail.' }] }],
     ['POST', /^\/v1\/appStoreReviewDetails$/, (_, data) => (state.review = { type: 'appStoreReviewDetails', id: 'rev1', attributes: { ...data.attributes } })],
-    ['PATCH', /^\/v1\/appStoreReviewDetails\/rev1$/, (_, data) => Object.assign(state.review.attributes, data.attributes) && state.review],
+    ['PATCH', /^\/v1\/appStoreReviewDetails\/rev1$/, (_, data) => {
+      // Like Apple, take a change only once the review contact is on file.
+      const missing = ['contactFirstName', 'contactLastName', 'contactEmail', 'contactPhone'].filter((field) => !state.review.attributes[field] && !data.attributes[field]);
+      if (missing.length) return { status: 409, errors: missing.map((field) => ({ detail: `You must provide a value for the attribute '${field}' with this request` })) };
+      return Object.assign(state.review.attributes, data.attributes) && state.review;
+    }],
     ['GET', /^\/v1\/appStoreVersionLocalizations\/loc1\/appScreenshotSets$/, () => state.sets],
     ['POST', /^\/v1\/appScreenshotSets$/, (_, data) => { const set = { type: 'appScreenshotSets', id: `set${state.sets.length + 1}`, attributes: data.attributes }; state.sets.push(set); return set; }],
     ['GET', /^\/v1\/appScreenshotSets\/set1\/appScreenshots$/, () => state.shots],
@@ -210,6 +215,27 @@ test('the listing command fills in the draft version, uploads the screenshots on
   assert.ok(!again.some((request) => request.path.startsWith('/upload/')));
   assert.match(second.output, /screenshots are already up to date \(5\)/);
   assert.deepEqual(state.review.attributes, { notes });
+  assert.ok(!again.some((request) => /appStoreReviewDetails/.test(request.path) && request.method !== 'GET'), 'unchanged notes are not sent again');
+
+  // Changed notes: Apple wants the review contact first, which only the owner enters. Said plainly, not a failed run.
+  const changed = join(directory, 'store');
+  await cp(store, changed, { recursive: true });
+  await writeFile(join(changed, 'review-notes.txt'), `${notes}\n\nOne more line for the reviewer.`);
+  const edit = () => new Promise((resolve) => execFile(process.execPath, [join(root, 'ios-app/scripts/asc.mjs'), 'listing', 'com.roundsdrinks.app', changed], {
+    env: { PATH: process.env.PATH, ASC_KEY_ID: 'ABCDEFGHIJ', ASC_ISSUER_ID: '12345678-1234-1234-1234-123456789abc', ASC_KEY_PATH: keyPath, ASC_API_URL: apple.address, ASC_POLL_MS: '5' }
+  }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, output: stdout + stderr })));
+  const waiting = await edit();
+  assert.equal(waiting.code, 0, waiting.output);
+  assert.match(waiting.output, /::warning title=App Store listing::The reviewer notes changed but Apple will not take the change until the review contact is filled in/);
+  assert.equal(state.review.attributes.notes, notes, 'the earlier notes stay');
+  // Once the owner has entered the contact in App Store Connect, the change goes through and the contact is untouched.
+  Object.assign(state.review.attributes, { contactFirstName: 'Pat', contactLastName: 'Owner', contactEmail: 'owner@example.com', contactPhone: '+1 555 0100' });
+  const sent = apple.requests.length;
+  const updated = await edit();
+  assert.equal(updated.code, 0, updated.output);
+  assert.match(state.review.attributes.notes, /One more line for the reviewer\.$/);
+  assert.equal(state.review.attributes.contactEmail, 'owner@example.com');
+  assert.deepEqual(Object.keys(apple.requests.slice(sent).find((request) => request.method === 'PATCH' && /appStoreReviewDetails/.test(request.path)).data.attributes), ['notes'], 'only the notes are ever sent');
 
   // A version Apple already holds is left alone.
   state.version.attributes.appVersionState = 'WAITING_FOR_REVIEW';
