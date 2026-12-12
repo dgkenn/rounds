@@ -23,6 +23,12 @@
   - Test selectors moved from the SVG copy to the baked parts (`.boot-art.lighting`, `.boot-rays`); no assertion was loosened.
 - **By eye:** the fully lit baked sign next to the live sign drawn at the same size matches in glow, colour and position. Each letter's glow is baked alone, so where neighbouring glows overlap the result differs very slightly.
 - **Not verified:** a real iPhone, which is what this is for. The visit record's frame timing for lighting and flight will show it.
+- **Landing follows the header** (the WebKit lane landed 0 px off in one run and 13.2 px off in the next, on the same commit):
+  - The flight aimed where the header's sign was at take-off. When the header shifted during the flight (the page still settling, as on a phone loading over the network), it landed beside the sign, and the cross-fade jumped the gap.
+  - Now it checks the header's sign every frame and updates its end point (`setKeyframes`).
+  - The cross-fade starts only once it is exactly in place: 0.15 s in the same spot, no longer during the last 0.2 s of the move, when it was still about 12 px short.
+  - The record says "N px off (header moved M px in flight)".
+  - Test: the header grows 16 px mid-flight; the last frame and every cross-fade frame are within 1.5 px. Mutation check: no following; the test fails (16 px off).
 
 ## Launch sign: a cross-fade landing and a report of how it ran (2026-12-12, user: "still glitchy but better")
 

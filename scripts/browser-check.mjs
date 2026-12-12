@@ -186,7 +186,7 @@ if (engines.includes('webkit')) {
   // The page's own launch report (its visit record, 15 s after opening): frame timing by phase and any dim part.
   const launchReports = [];
   await page.route('**/api/client-errors', (route) => {
-    try { launchReports.push(...(JSON.parse(route.request().postData() ?? '{}').errors ?? [])); } catch { /* not JSON */ }
+    try { launchReports.push(...(JSON.parse(route.request().postData() ?? route.request().postDataBuffer()?.toString('utf8') ?? '{}').errors ?? [])); } catch { /* not JSON */ }
     return route.fulfill({ status: 202, contentType: 'application/json', body: '{"data":{"received":1}}' });
   });
   try {
@@ -215,7 +215,7 @@ if (engines.includes('webkit')) {
     const visitDue = 16_500 - (Date.now() - started);
     if (visitDue > 0) await page.waitForTimeout(visitDue);
     const visit = launchReports.find((entry) => entry.kind === 'visit');
-    result.launch.report = visit?.message ?? 'no visit record';
+    result.launch.report = visit?.message ?? `no visit record (${launchReports.length} reports read)`;
     const dim = /dim parts: launch sign (\d+|\?), header (\d+)/.exec(result.launch.report);
     if (dim && (dim[1] !== '0' || dim[2] !== '0')) result.problems.push(`launch: ${dim[0]}`);
     if (!calls.length) result.problems.push('launch: the launch screen was never hidden');

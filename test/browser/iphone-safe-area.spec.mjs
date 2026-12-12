@@ -165,11 +165,11 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
   // It doesn't move until the whole sign has lit: rays on, no lighting animation still running.
   expect(frames[moving]).toMatchObject({ rays: 1, running: 0 });
   expect(frames[moving].at - first.at).toBeGreaterThan(4500);
-  // One sign at a time: the header's sign stays unseen while the launch sign lights and for most of the flight. In the last
-  // 0.2 s the two cross-fade (changed 2026-12-12: a one-frame swap could show as a flicker on the phone), and the header's
+  // One sign at a time: the header's sign stays unseen while the launch sign lights and flies. Once it is in place the two
+  // cross-fade in the same spot over 0.15 s (changed 2026-12-12: a one-frame swap could show as a flicker on the phone), and the header's
   // sign is fully shown once it has landed, lit in every part and not animating (a fresh copy, never stopped part way).
   const flightStart = frames[moving - 1].at;
-  expect(frames.filter((frame) => frame.at < flightStart + 650).every((frame) => frame.header === 0 && frame.opacity === 1)).toBe(true);
+  expect(frames.filter((frame) => frame.at < flightStart + 850).every((frame) => frame.header === 0 && frame.opacity === 1)).toBe(true);
   expect(frames.some((frame) => frame.header > 0.1 && frame.header < 0.9)).toBe(true);
   await expect(page.locator('.topbar .logo')).toHaveCSS('opacity', '1');
   expect(await page.locator('.topbar .logo').evaluate((node) => [...node.querySelectorAll('.logo-mug, .logo-arc, .logo-rays, .logo-word tspan')]
@@ -193,7 +193,49 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
   // The visit record says how the launch went on this phone: frame timing by phase and any dim part.
   await expect.poll(() => reports.find((entry) => entry.kind === 'visit')?.message ?? '', { timeout: 20_000 }).toContain('launch sign played');
   const note = reports.find((entry) => entry.kind === 'visit').message.replace(/^opened; checks ok; /, '');
-  expect(note).toMatch(/^launch sign played .*, landed at [\d.]+ s; lighting \d+ frames, slowest \d+ ms, \d+ over 50 ms; flight \d+ frames, slowest \d+ ms, \d+ over 50 ms; dim parts: launch sign 0, header 0$/);
+  expect(note).toMatch(/^launch sign played .*, landed at [\d.]+ s, 0\.\d px off \(header moved 0\.0 px in flight\); lighting \d+ frames, slowest \d+ ms, \d+ over 50 ms; flight \d+ frames, slowest \d+ ms, \d+ over 50 ms; dim parts: launch sign 0, header 0$/);
+});
+
+// WebKit lane, 2026-12-12: one run landed 13.2 px off the header's sign, the next 0 px. The flight aimed where the header's
+// sign was at take-off; when the header shifted during the flight (the page still settling, as on a phone loading over the
+// network), it landed beside it and the cross-fade jumped the gap. Now it follows the header's sign to the end.
+test('in the iPhone app, the launch sign lands on the header sign even when the header moves during the flight', async ({ browser }) => {
+  const page = await iphone(browser);
+  await page.addInitScript(fakeApp);
+  await page.addInitScript(() => {
+    window.landingFrames = [];
+    const frame = () => {
+      const art = document.querySelector('.boot-sign.flying .boot-art');
+      const header = document.querySelector('.topbar .logo');
+      if (art && header) {
+        const a = art.getBoundingClientRect(), h = header.getBoundingClientRect();
+        window.landingFrames.push({ at: performance.now(), dx: a.x - h.x, dy: a.y - h.y, dw: a.width - h.width, headerY: h.y, shown: Number(getComputedStyle(header).opacity) });
+      }
+      if (performance.now() < 12_000) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  const reports = [];
+  await page.route('**/api/client-errors', async (route) => {
+    reports.push(...(JSON.parse(route.request().postData() ?? '{}').errors ?? []));
+    await route.fulfill({ status: 202, contentType: 'application/json', body: '{"data":{"received":1}}' });
+  });
+  await page.goto(address);
+  await expect(page.locator('.boot-sign.flying')).toHaveCount(1, { timeout: 9000 });
+  await page.waitForTimeout(250);
+  // The header grows 16 px taller mid-flight, pushing its sign down.
+  await page.addStyleTag({ content: '.topbar { padding-top: calc(var(--safe-top) + 16px) !important; }' });
+  await expect(page.locator('.boot-sign')).toHaveCount(0, { timeout: 3000 });
+  const frames = await page.evaluate(() => window.landingFrames);
+  expect(frames.at(-1).headerY - frames[0].headerY).toBeGreaterThan(10); // the header did move during the flight
+  // In the last frame of the flight, and through the whole cross-fade, the two signs are on top of each other.
+  const last = frames.at(-1);
+  expect(Math.max(Math.abs(last.dx), Math.abs(last.dy), Math.abs(last.dw))).toBeLessThan(1.5);
+  expect(frames.filter((entry) => entry.shown > 0.05).length).toBeGreaterThan(2);
+  for (const frame of frames.filter((entry) => entry.shown > 0.05)) expect(Math.max(Math.abs(frame.dx), Math.abs(frame.dy), Math.abs(frame.dw))).toBeLessThan(1.5);
+  // The record says it: how far off it landed, and how far the header moved during the flight.
+  await expect.poll(() => reports.find((entry) => entry.kind === 'visit')?.message ?? '', { timeout: 20_000 }).toContain('launch sign played');
+  expect(reports.find((entry) => entry.kind === 'visit').message).toMatch(/, 0\.\d px off \(header moved 1\d\.\d px in flight\); lighting/);
 });
 
 // User screenshot, 2026-12-12: signed out, the sign-in screen put the cursor in its email field on its own, so the keyboard

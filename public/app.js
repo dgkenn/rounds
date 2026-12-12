@@ -5379,14 +5379,19 @@ function bootSign() {
   const opacityOf = part => Number(getComputedStyle(part)[part.tagName === 'tspan' ? 'fillOpacity' : 'opacity']);
   const dimParts = parts => [...parts].filter(part => opacityOf(part) < 0.99).length;
   let artDim = null;
+  let takeOff = null; // where the header's sign was when the flight began
   const land = () => {
     if (landed) return;
     landed = true;
     document.removeEventListener('focusin', keepKeyboardDown, true);
     sign.classList.remove('boot-waiting');
     for (const animation of sign.getAnimations?.() ?? []) animation.cancel();
+    const end = art.getBoundingClientRect();
+    const header = sign.getBoundingClientRect();
+    const off = takeOff ? Math.max(Math.abs(end.left - header.left), Math.abs(end.top - header.top), Math.abs(end.width - header.width)).toFixed(1) : '?';
+    const moved = takeOff ? Math.max(Math.abs(header.left - takeOff.left), Math.abs(header.top - takeOff.top), Math.abs(header.width - takeOff.width)).toFixed(1) : '?';
     boot.remove();
-    if (lit) bootNote += `, landed at ${seconds(performance.now())}; lighting ${timing(gaps.lighting)}; flight ${timing(gaps.flight)}; dim parts: launch sign ${artDim ?? '?'}, header ${dimParts(sign.querySelectorAll('.logo-mug, .logo-arc, .logo-rays, .logo-word tspan'))}`;
+    if (lit) bootNote += `, landed at ${seconds(performance.now())}, ${off} px off (header moved ${moved} px in flight); lighting ${timing(gaps.lighting)}; flight ${timing(gaps.flight)}; dim parts: launch sign ${artDim ?? '?'}, header ${dimParts(sign.querySelectorAll('.logo-mug, .logo-arc, .logo-rays, .logo-word tspan'))}`;
   };
   // Without a lit sign to move (not loaded in time, or a tap before it lit): fade out and show the header's sign.
   const fade = () => {
@@ -5408,15 +5413,30 @@ function bootSign() {
     boot.classList.add('flying');
     phase = 'flight';
     const flight = { duration: 900, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' };
-    const move = art.animate([{ transform: 'none' }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})` }], flight);
+    takeOff = to;
+    const aim = rect => `translate(${rect.left - from.left}px, ${rect.top - from.top}px) scale(${rect.width / from.width})`;
+    const move = art.animate([{ transform: 'none' }, { transform: aim(to) }], flight);
+    // The page may still be settling (the menu arriving over the network): if the header's sign moves during the flight, the
+    // flight follows it, so it lands on the sign rather than beside it (WebKit lane, 2026-12-12: 13.2 px off in one run).
+    let target = to;
+    const follow = () => {
+      if (landed) return;
+      const now = sign.getBoundingClientRect();
+      if (Math.max(Math.abs(now.left - target.left), Math.abs(now.top - target.top), Math.abs(now.width - target.width)) > 0.25) {
+        target = now;
+        move.effect?.setKeyframes?.([{ transform: 'none' }, { transform: aim(now) }]);
+      }
+      requestAnimationFrame(follow);
+    };
+    requestAnimationFrame(follow);
     backdrop.animate([{ opacity: 1 }, { opacity: 0 }], flight);
-    // The last fifth of a second, while it is all but in place, the flying sign hands over to the header's: a cross-fade, so
-    // no single frame swaps one drawing for the other.
-    const handOver = { duration: 200, delay: flight.duration - 200, easing: 'linear', fill: 'forwards' };
-    sign.animate([{ opacity: 0 }, { opacity: 1 }], handOver);
+    // Once it is exactly in place, the flying sign hands over to the header's: a 0.15 s cross-fade in the same spot, so no
+    // single frame swaps one drawing for the other, and no frame shows the two apart.
+    const handOver = { duration: 150, delay: flight.duration, easing: 'linear', fill: 'forwards' };
+    const shown = sign.animate([{ opacity: 0 }, { opacity: 1 }], handOver);
     art.animate([{ opacity: 1 }, { opacity: 0 }], handOver);
-    move.finished.then(land, land);
-    setTimeout(land, flight.duration + 600);
+    shown.finished.then(land, land);
+    setTimeout(land, flight.duration + handOver.duration + 600);
   };
   boot.addEventListener('pointerdown', () => {
     if (!bootNote) bootNote = 'launch sign skipped: tapped';
