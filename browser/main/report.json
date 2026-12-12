@@ -1,7 +1,7 @@
 {
   "url": "local",
-  "at": "2026-12-12T01:09:27.427Z",
-  "commit": "6433d378d4cef02c3989b803fce2682001e8369a",
+  "at": "2026-12-12T01:53:29.387Z",
+  "commit": "a41a0b0d468577d152bdb2415745f343d48e57a7",
   "results": [
     {
       "target": "webkit-iphone",
@@ -105,7 +105,7 @@
         "splashHidden": [
           {
             "call": "SplashScreen.hide",
-            "at": 167,
+            "at": 158,
             "font": true
           }
         ],
