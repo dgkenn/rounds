@@ -1,7 +1,7 @@
 {
   "url": "local",
-  "at": "2026-12-12T05:25:55.698Z",
-  "commit": "5dc5339ebe41ac012b27e37f797163c015dd4897",
+  "at": "2026-12-12T06:13:40.270Z",
+  "commit": "3187c807a558134ca63675c9915a5dfcab12b134",
   "results": [
     {
       "target": "webkit-iphone",
@@ -25,7 +25,7 @@
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.726
+        "litShare": 0.716
       }
     },
     {
@@ -50,7 +50,7 @@
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.728
+        "litShare": 0.706
       }
     },
     {
@@ -75,7 +75,7 @@
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.728
+        "litShare": 0.715
       }
     },
     {
@@ -105,11 +105,11 @@
         "splashHidden": [
           {
             "call": "SplashScreen.hide",
-            "at": 190,
+            "at": 316,
             "font": true
           }
         ],
-        "litBy": 600,
+        "litBy": 250,
         "overlayLeft": 0,
         "landing": {
           "off": 0,
