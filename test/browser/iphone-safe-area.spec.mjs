@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApplication } from '../../src/server.mjs';
 import { venues } from '../../src/domain.mjs';
+import { hashPassword } from '../../src/accounts.mjs';
 
 // The iPhone app draws the page edge to edge (viewport-fit=cover, the status bar over the web view). Chromium emulates the
 // insets of an iPhone 15/16 Pro: 59 px for the status bar and Dynamic Island, 34 px for the home indicator. Nothing the
@@ -174,6 +175,52 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
   expect(Math.abs(last.y - target.y)).toBeLessThan(1.5);
   expect(Math.abs(last.width - target.width)).toBeLessThan(1.5);
   expect(last.backdrop).toBeLessThan(0.1);
+});
+
+// User screenshot, 2026-12-12: signed out, the sign-in screen put the cursor in its email field on its own, so the keyboard
+// and the saved-password bar came up during the launch; iOS slid the page up to show the field and dragged the launch sign up
+// under the clock. On a phone, no screen focuses a field by itself (a tap brings the keyboard), and nothing takes focus while
+// the launch sign is up. A desktop browser still gets the cursor in the field.
+test('in the iPhone app, the sign-in screen keeps the keyboard down during the launch; a desktop browser still focuses the field', async ({ browser }) => {
+  const hostedDirectory = await mkdtemp(join(tmpdir(), 'rounds-browser-safe-hosted-'));
+  const hosted = await createApplication({ dataDir: hostedDirectory, workerInterval: 1000, owner: { username: 'owner-test', passwordHash: await hashPassword('correct horse 42') } });
+  const hostedAddress = await hosted.listen(0);
+  try {
+    const page = await iphone(browser);
+    await page.addInitScript(fakeApp);
+    await page.addInitScript(() => {
+      window.fieldFocus = [];
+      document.addEventListener('focusin', (event) => { if (event.target.matches('input, textarea, select')) window.fieldFocus.push(event.target.id); }, true);
+      // Where the launch sign is on every frame: it must stay clear of the status bar's band.
+      window.bootTops = [];
+      const frame = () => {
+        const sign = document.querySelector('.boot-sign .logo:not(.boot-dark)');
+        if (sign) window.bootTops.push(sign.getBoundingClientRect().top);
+        if (performance.now() < 9000) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.goto(`${hostedAddress}/?venue=oconnors`);
+    await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
+    await expect(page.locator('.boot-sign .logo:not(.boot-dark)')).toHaveCount(1);
+    await expect(page.locator('.boot-sign')).toHaveCount(0, { timeout: 8000 });
+    expect(await page.evaluate(() => window.fieldFocus)).toEqual([]);
+    expect(await page.evaluate(() => document.activeElement?.matches('input, textarea, select') ?? false)).toBe(false);
+    const tops = await page.evaluate(() => window.bootTops);
+    const header = await page.locator('.topbar .logo').boundingBox();
+    expect(Math.min(...tops)).toBeGreaterThanOrEqual(header.y - 1);
+    // A tap on the field still brings the keyboard, as usual.
+    await page.locator('#sign-in-username, #sign-in-password').first().tap();
+    await expect(page.locator('#sign-in-username, #sign-in-password').first()).toBeFocused();
+
+    const desktop = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+    await desktop.goto(`${hostedAddress}/?venue=oconnors`);
+    await expect(desktop.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
+    await expect(desktop.locator('#sign-in-username')).toBeFocused();
+  } finally {
+    await hosted.close();
+    await rm(hostedDirectory, { recursive: true, force: true });
+  }
 });
 
 test('in the iPhone app, a page that arrives after the launch screen has gone, or without its font, skips the sign', async ({ browser }) => {

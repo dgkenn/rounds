@@ -2,6 +2,20 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## No keyboard during the launch (2026-12-12, user screenshot: sign under the clock, keyboard up)
+
+- **What happened:** signed out, the sign-in screen put the cursor in its email field by itself. In the app that opens the keyboard and the saved-password bar at once, so they came up during the launch sign. iOS then slid the page up to show the field, which dragged the launch sign up under the clock. The bar picker's search box did the same.
+- **Now:**
+  - `autoFocus` in `public/app.js`: on a phone (touch, no hover) or in the app, no screen focuses a field by itself. A tap brings the keyboard and saved passwords as usual. On a computer, the cursor still goes into the field.
+  - While the launch sign is up, nothing can take focus (`bootSign` blurs any field that does), so no other path can bring the keyboard up under it.
+- **Test** (`iphone-safe-area.spec` "the sign-in screen keeps the keyboard down during the launch…"), on the hosted sign-in screen:
+  - no field gets focus during or after the launch;
+  - the sign never goes above the header's line;
+  - a tap still focuses the field;
+  - a desktop browser still focuses it by itself.
+- **Mutation check:** the phone exception removed; the test fails.
+- **Not verified:** a real iPhone.
+
 ## The launch sign finishes, then flies into the header (2026-12-12, user report: "takes place halfway up my screen then glitches")
 
 - **Why it glitched:** the sign faded out at a fixed 3 s, but its rays blink on until 4.68 s. So it was cut off mid-blink in the middle of the screen, and the header's sign appeared in the corner while it faded.

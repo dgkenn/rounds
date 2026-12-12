@@ -879,14 +879,14 @@ function render() {
     $('#roles').innerHTML = '';
     $('#notices').innerHTML = '';
     content.innerHTML = barPicker();
-    if (!focus || !focus.isConnected || focus === document.body) $('#bar-search')?.focus();
+    if (!focus || !focus.isConnected || focus === document.body) autoFocus('#bar-search');
     return;
   }
   if (state.signIn) {
     $('#roles').innerHTML = '';
     $('#notices').innerHTML = '';
     content.innerHTML = signInScreen();
-    if (!focus || !focus.isConnected || focus === document.body) $(state.authMode === 'forgot' ? '#forgot-email' : state.authMode === 'reset' ? '#reset-password' : state.signInName ? '#sign-in-password' : '#sign-in-username')?.focus();
+    if (!focus || !focus.isConnected || focus === document.body) autoFocus(state.authMode === 'forgot' ? '#forgot-email' : state.authMode === 'reset' ? '#reset-password' : state.signInName ? '#sign-in-password' : '#sign-in-username');
     return;
   }
   $('#roles').innerHTML = Object.entries(roles).filter(([key]) => allowedRoles().includes(key)).map(([key, label]) => option(label, 'role', key, { className: `role-button${state.role === key && !state.accountPage ? ' current' : ''}`, disabled: state.busy, pressed: state.role === key && !state.accountPage })).join('');
@@ -5294,6 +5294,14 @@ loadAppInfo();
 // - The header's sign waits hidden in its spot until the launch sign lands on it, so there is only ever one sign, and it is
 //   shown lit and still, so it doesn't play a second time. The flight moves the sign as one layer (transform only).
 // What happened is added to the app's visit record (bootNote), so a report of "it looks wrong" can be matched.
+// A screen that opens on a text field puts the cursor there on a computer. On a phone or in the app it doesn't: focusing a
+// field there opens the keyboard unasked, covers half the screen and slides the page up (user screenshot, 2026-12-12, where it
+// dragged the launch sign up under the clock). A tap on the field brings the keyboard and saved passwords as usual.
+function autoFocus(selector) {
+  if (nativeApp || matchMedia('(hover: none) and (pointer: coarse)').matches) return;
+  $(selector)?.focus();
+}
+
 let bootNote = '';
 function bootSign() {
   if (!nativeApp) return;
@@ -5320,13 +5328,18 @@ function bootSign() {
   boot.append(backdrop, dark);
   document.body.append(boot);
   sign.classList.add('logo-still', 'boot-waiting');
+  // Nothing takes focus while the sign is up: a focused field would open the keyboard and slide the page under it.
+  const keepKeyboardDown = event => { if (event.target instanceof Element && event.target.matches('input, textarea, select')) event.target.blur(); };
+  document.addEventListener('focusin', keepKeyboardDown, true);
+  if (document.activeElement?.matches?.('input, textarea, select')) document.activeElement.blur();
   let over = false;
   let lit = null;
-  const land = () => { sign.classList.remove('boot-waiting'); boot.remove(); };
+  const land = () => { document.removeEventListener('focusin', keepKeyboardDown, true); sign.classList.remove('boot-waiting'); boot.remove(); };
   // Without a lit sign to move (no font, or a tap before it lit): fade out and show the header's sign.
   const fade = () => {
     if (over) return;
     over = true;
+    document.removeEventListener('focusin', keepKeyboardDown, true);
     sign.classList.remove('boot-waiting');
     boot.classList.add('done');
     setTimeout(() => boot.remove(), 450);
