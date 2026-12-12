@@ -2,6 +2,51 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Review leftovers closed before real money (2026-12-12)
+
+The independent review's "Minor (deferred)" items ([ASTRA_REVIEW.md](ASTRA_REVIEW.md), Rounds Bridge review) and the untested refund decline on a held round, each checked against the current code. New tests are in `test/review-leftovers.test.mjs`. Each mutation below was applied to the guard, the named test file run red, and the code restored.
+
+- **(a) Close-out subtotal not compared exactly: already fixed** (money audit, commit `2e733ba`). `src/bridge/closeout.mjs` compares the subtotal (`check.subtotal !== sheet.subtotal`) and the payment (`paid !== owed`) to the cent. Covered by `test/closeout.test.mjs` "verification is exact to the cent". Mutants that allow one cent per order on either comparison were caught.
+- **(b) Closing hour or time zone changed mid-night: already fixed.**
+  - `updateConfig` refuses a time-zone or closing-hour change with `409 business_day_change_blocked` while tonight has rounds or an open tab, under either the old or the new settings (`src/domain.mjs`, `#nightBusy` and `updateConfig`).
+  - A menu publish defers Toast's business-day settings on a busy night, and the menu screen shows the mismatch (`publishMenuImport`).
+  - Covered by `test/closeout-service.test.mjs` "business-day settings cannot move while tonight has rounds". A mutant that removed the guard was caught.
+- **(c) Waive before any check: already fixed.** `waiveCloseout` refuses with `409 verify_first` until the night has been checked against Toast at least once (with findings, or with Toast unreachable). Covered by `test/closeout-service.test.mjs` "cannot be waived before it was ever checked". A mutant that removed the guard was caught.
+- **(d) The close-out re-check shares the payment tick and ignores `retryAfterMs`: fixed in part.**
+  - Payments already ran first in each tick. Before this change, though, a rate-limited or unreachable Toast was asked again for every due night, one after another, each read up to Toast's 12 s timeout. Retry-After was dropped.
+  - Now a Toast rate limit, an unreachable Toast or refused credentials stops the background re-check for that tick. Re-checks pause for at least a minute, or as long as Toast's Retry-After asks (`#reverifyCloseouts`; `#fromToast` keeps `retryAfterMs`). A manager's own "check now" is never paused.
+  - Tests:
+    - "a Toast rate limit stops the background re-check for that tick and waits out Retry-After" (one read, not one per night; nothing re-read at 6 min under a 15 min Retry-After; both nights verify at 16 min);
+    - "an unreachable Toast stops the background re-check".
+  - Mutants caught: no stop after an outage, Retry-After ignored, and pause ignored.
+  - **Not done:** the re-check still runs inside the worker tick. Moving it to its own timer is a `src/server.mjs` change, outside this change's files.
+- **(e) Alphabetical sheet order: open, cosmetic.** The sheet is sorted by menu, group and name (`byMenuOrder` in `src/bridge/closeout.mjs`), not in Toast's own menu order. No money effect. Question for the user: should the sheet follow the Toast menu's order, to match the register screens the manager rings in from?
+- **(f) Publishing a menu can delete an item on an open order: checked, no money effect.**
+  - Order and tab lines are immutable snapshots of item id, name, price and Toast id (`order_lines`, `tab_lines`), and a checkout replay returns the stored round before any repricing. The close-out sheet reads those snapshots.
+  - New test "an item removed from the Toast menu while a round holds it": the round is claimed, captured, made, served and listed on the sheet with its Toast id and price, and the night verifies. It passed on the unchanged code.
+  - What is lost is only the item's group and menu name, which sort it on the sheet.
+  - Open question: if Toast itself deleted the item, the manager cannot ring it in, and the night shows a discrepancy until it is waived. Should a publish refuse to remove an item that is on a sale not yet closed out?
+- **(g) Process-wide Toast connection: fixed for the books, open for the venue boundary.**
+  - Every bar in the process reads the same Toast restaurant. Matched checks used to be excluded per bar only, so a check matched by one bar's night could verify a second bar's identical night. The new test "with one Toast connection, a check matched by one bar's night is never matched again" failed (`verified`) on the old code.
+  - Matched checks now count across all bars (`#claimedChecks`). Check GUIDs are unique, so this is also right if each bar later has its own connection. A mutant that restored the per-bar filter was caught.
+  - **Open question:** which bar owns the Toast restaurant? Today a second bar's manager can import that restaurant's menu and read its checks.
+    - The safe option needs a binding in `src/server.mjs`, for example an env var naming the one venue that may use Toast, passed to `RoundsService`, with other venues refused `toast_unavailable`.
+    - Until that is decided, use Toast close-out at one bar per process.
+- **(h) Sub-cent amounts rounded: already fixed for checks, now fixed for menu prices.**
+  - Toast check amounts with a fraction of a cent were already refused (`exactCents` in `src/bridge/toast/mapping.mjs`; `test/toast-adapter.test.mjs` "sub-cent amounts are refused").
+  - Menu prices were still rounded into guest prices. A menu price that is not whole cents now maps to no price, so the item is blocked as `variable_price` and cannot be enabled (`menuCents`). Binary noise on a whole-cent price (0.1 + 0.2) still reads as 30 ¢.
+  - Test: "a Toast menu price that is not whole cents is not rounded". It failed (1251) before the change. A mutant that restored rounding was caught.
+  - The manager screen labels the block "Price varies by size or is entered at the register"; a dedicated label would be a `public/app.js` change.
+- **(i) Refund decline on a held round, untested: now tested.**
+  - The provider simulator accepts `armFault('refund', 'decline')`. It records a declined refund under the operation's key and moves no money; other kinds refuse it.
+  - Tests:
+    - **Held round (open service issue), declined refund:** `402 refund_declined`. The round stays `capture_confirmed` with nothing refunded, stays held with its issue, and can't be made. The decline shows on its history and refund list. Provider, ledger and totals are unchanged. Its key replays the decline with no second provider call, and changed parameters under it get `idempotency_conflict`. A new refund then moves the money exactly once, and reconciliation is clean.
+    - **Refund lost to an outage:** `refund_outcome_unknown`, held, and blocked from preparation and from a second refund. The retry with the same key sends the original operation key and the exact stored parameters, then reports the decline. The round returns to `preparing`, and the worker never resends it.
+  - The code guard was already correct; only the fault was missing.
+  - Mutants caught: the decline does not keep a service-issue round held; the 402 is removed; the decline leaves the payment in `refund_requested`.
+- **Re-run** (2026-12-12, Linux cloud container, Node 24.23.0): `npm test` 479 tests, 478 pass, 1 skipped, 0 fail. No browser tests were run: nothing user-visible changed.
+- **Not changed here:** [FAILURE_MODE_ANALYSIS.md](FAILURE_MODE_ANALYSIS.md) and [LAUNCH_ROADMAP.md](LAUNCH_ROADMAP.md) still call the held-round refund decline untested; it is now covered by the simulator test above, though not yet against the Square sandbox.
+
 ## The iPhone app's launch sign, made steady (2026-12-11, user report: "glitchy")
 
 - What could make it glitch, from the code and the stored reports (no device here):
@@ -31,6 +76,31 @@
 - The WebKit CI lane (`scripts/browser-check.mjs`) now also saves frames of the launch sign in WebKit at 0.25–4 s and reports when the launch screen was hidden and when the sign lit. The results go to the `ci-reports` branch.
 - **Re-run** (2026-12-11, Linux cloud container, Node 24): `npm test` 470 tests, 469 pass, 1 skipped, 0 fail; browser suite 117/117. The new WebKit launch frames run only in CI (no WebKit here).
 - **Not verified:** a real iPhone. The launch screen itself (`LaunchScreen.storyboard`) and the hand-over from it can only be seen on a device. Nothing native changed, so no new TestFlight build is needed: the app loads this page from the server.
+
+## Production readiness pass: what we control (2026-12-12, user request: "brainstorm and do all")
+
+- **Sign in with Apple is revoked when an account is deleted.** App Review guideline 5.1.1(v) asks for this, and the app has account deletion.
+  - The Apple code exchange now keeps Apple's refresh token. It is sealed with AES-256-GCM using a key derived from the Sign in with Apple private key (`tokenSealer` in `src/oauth.mjs`), so a database copy or backup holds no usable token. Only the newest grant per account is kept (`apple_grants`).
+  - Deleting the account deletes it at once and queues the revocation (`apple_revocations`). `POST https://appleid.apple.com/auth/revoke` is sent right away for the client the token was issued to: the bundle ID for the app, the Services ID for the website.
+  - A failed revocation is retried after 1 minute, then 10 minutes, then hourly, and given up after 7 days. A token that can no longer be opened (the Apple key was replaced) is dropped.
+  - Test: `accounts.test` "deleting an account revokes its Sign in with Apple grant…". It covers: no readable token in any database file or WAL; the account is gone even while Apple is down; the retry; the request's client ID and signed secret. Mutants caught: token stored readable, no revocation on delete, a failed revocation dropped.
+  - Not verified: against Apple itself (needs a real Apple sign-in). Accounts that signed in before this change have no stored grant to revoke; they get one at their next Apple sign-in.
+- **Compressed static files.** Text files go out with Brotli, else gzip, as the browser accepts (`acceptedEncoding`, `packFile` in `src/server.mjs`).
+  - Each file is compressed once per version and kept in memory, with `Vary: Accept-Encoding` and the same security headers. Fonts and the WASM file are left as they are.
+  - `app.js` falls from about 397 KB to under a third (test: `http.test` "static text files are sent with Brotli or gzip…", which also checks the bytes unpack identical).
+- **`/.well-known/security.txt`** (RFC 9116): contact, a one-year expiry, the canonical URL and the support page. It is served only when `ROUNDS_SUPPORT_EMAIL` is a valid address, so a setting with a line break can't add fields (`legal-pages.test`).
+- **Tests on every push:** `.github/workflows/test.yml` runs `npm test` and the Playwright suite (Chromium) on pushes to `main` and `main-h84f36` and on pull requests. Failing test names become annotations on the commit.
+- **Toast belongs to one bar** (the money agent's open question 1, closed conservatively). A Toast connection reads one restaurant, so `ROUNDS_TOAST_VENUE` names the bar it belongs to.
+  - With it set, no other bar's manager can import that menu, preview it or verify a night against its checks (`toast_unavailable`). The background re-check reads only that bar's nights.
+  - The server and the bridge CLI refuse to start live Toast reads without it, or with a bar id that doesn't exist (`toastProblem`). With the simulator it is optional, so every bar can still rehearse.
+  - Tests: `review-leftovers.test` "(g) a Toast connection bound to one bar…", and `http.test` for the settings. Mutant caught: the binding ignored.
+- **Independent review of the Apple and compression change:** nothing important. Its minor points, fixed:
+  - a deletion during a running revocation pass now gets its own pass straight after;
+  - a token sealed with a replaced Apple key is dropped with a log line (id only), not silently;
+  - the sealer accepts only its own 12-byte IV and full 16-byte GCM tag (new test);
+  - shutdown stops the pass between requests rather than working through the queue.
+  - Left as is: one grant per account (the newest of web or app), and an unparsable `q=` value read as 1.
+- **Dependabot** (`.github/dependabot.yml`): weekly update pull requests for the server's npm packages, the iPhone app's packages (Capacitor grouped) and the GitHub Actions. Nothing merges by itself. Square's iPhone SDK stays pinned and is updated by hand.
 
 ## Native Apple Pay in the iPhone app (2026-12-11, user request: "Do this")
 
@@ -1880,6 +1950,6 @@ From a walkthrough of every screen at phone and desk width:
 
 - Smart Batch and batch locking (spec §9) are deferred, per [PRODUCT_SPEC.md](PRODUCT_SPEC.md). Only the by-order and by-drink views exist.
 - Pausing individual bartenders or stations is not implemented. Pause is venue-wide.
-- Food, Rounds Black, offline service, webhooks, disputes, settlement, backup/restore and multi-venue operation are absent, as in [FAILURE_MODE_ANALYSIS.md](FAILURE_MODE_ANALYSIS.md).
-- A refund decline on a held round is guarded in code but untested, because the simulator cannot inject refund declines.
-- Square: sandbox contract scaffold and a read-only location check only. Not connected to the order flow.
+- Food, Rounds Black and offline service stay off (AGENTS.md). Webhooks, disputes, backup/restore (Litestream to R2) and multiple bars were added later in this file; settlement against bank payouts is still not verified.
+- A refund decline on a held round: tested since 2026-12-12 with the simulator's refund-decline fault (see "Review leftovers closed before real money" above). Not yet tried against the Square sandbox.
+- Square: the sandbox runs the whole order and tab flow (see "Live sandbox run", 2026-12-10). Production Square is built but off until the user sets it up.

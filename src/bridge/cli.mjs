@@ -4,7 +4,7 @@
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RoundsService } from '../domain.mjs';
-import { openToast, toastSettings } from '../server.mjs';
+import { openToast, toastProblem, toastSettings } from '../server.mjs';
 import { capabilityMatrix } from './capabilities.mjs';
 import { isBusinessDate } from './business-date.mjs';
 import { currentVenueId, defaultVenueId } from '../venues.mjs';
@@ -47,6 +47,8 @@ function configProblems(env, service) {
   if (env.ROUNDS_TOAST_LIVE_READ !== '1' && missing.length < names.length) {
     problems.push({ level: 'warning', code: 'toast_live_read_off', message: 'Toast credentials are set but ROUNDS_TOAST_LIVE_READ is not 1. Using the simulator.' });
   }
+  const toastIssue = toastProblem(toastSettings(env));
+  if (toastIssue) problems.push({ level: 'error', code: 'toast_venue', message: toastIssue });
   const config = service.config(venueId);
   if (!config.roundsPaymentGuid) {
     problems.push({ level: 'warning', code: 'payment_type_missing', message: 'No Toast payment type ID for Rounds yet. Import the Toast menu or set it in Service settings.' });
@@ -59,10 +61,13 @@ async function main(argv, env) {
   const { command, date } = parse(argv);
   const dataDir = env.ROUNDS_DATA_DIR ? resolve(env.ROUNDS_DATA_DIR) : resolve(root, 'data');
   // Read-only: a mistyped ROUNDS_DATA_DIR fails instead of creating an empty database, and nothing is migrated.
+  // Toast settings that can't serve one bar stop every command except the check that explains them.
+  const toastIssue = toastProblem(toastSettings(env));
+  if (toastIssue && command !== 'validate-config') return { code: 1, output: { ok: false, error: toastIssue } };
   const toast = openToast(dataDir, env, { readOnly: true });
   let service;
   try {
-    service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, readOnly: true });
+    service = new RoundsService({ dbPath: resolve(dataDir, 'rounds.sqlite'), providerPath: resolve(dataDir, 'provider.sqlite'), toast: toast.adapter, toastVenue: toast.venue, readOnly: true });
     const toastMode = toastSettings(env).mode;
     if (command === 'health') {
       const matrix = capabilityMatrix().filter((row) => row.provider === 'toast');

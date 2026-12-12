@@ -52,7 +52,7 @@ Phases 1 and 2 can run at the same time. The rough total is 6–9 weeks, dependi
 - **Tests:** a contract suite against the real sandbox:
   - authorize, capture, cancel, full and partial refund;
   - declined test cards;
-  - a refund decline on a held round (untested today);
+  - a refund decline on a held round (tested against the simulator since 2026-12-12; still to try in the sandbox);
   - a lost response retried with the same key;
   - a forced timeout that ends unknown and is then resolved.
 - **Exit:** the suite passes on 3 runs, and an independent review of the payment code finds nothing open.
@@ -131,7 +131,7 @@ Phases 1 and 2 can run at the same time. The rough total is 6–9 weeks, dependi
 
 ## 6. Known gaps carried into this plan
 
-- A refund decline on a held round is guarded in code but untested. Phase 1 covers it.
+- A refund decline on a held round is tested against the simulator (2026-12-12); a Square sandbox run is still to do.
 - The hold/resume browser spec timed out once on a cold start. Watch it in CI.
 - `simple-screens.spec.mjs` was written after the code it tests.
 - Food, Rounds Black, offline handoff, Smart Batch and multi-venue stay off for the pilot.

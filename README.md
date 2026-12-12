@@ -15,7 +15,7 @@ npm start
 
 Open http://127.0.0.1:4317. Data lives in `data/` (three SQLite files). Delete that folder while the server is stopped to start from a clean demo.
 
-Environment overrides: `PORT`, `ROUNDS_DATA_DIR`. `HOST` accepts loopback addresses only. Toast stays simulated unless the `TOAST_*` variables and `ROUNDS_TOAST_LIVE_READ=1` are set (see [.env.example](.env.example)); live reads are read-only.
+Environment overrides: `PORT`, `ROUNDS_DATA_DIR`. `HOST` accepts loopback addresses only. Toast stays simulated unless the `TOAST_*` variables, `ROUNDS_TOAST_LIVE_READ=1` and `ROUNDS_TOAST_VENUE` (the bar it belongs to) are set (see [.env.example](.env.example)); live reads are read-only.
 
 **Demo mode** (hosted servers with sign-in): start with `ROUNDS_DEMO=on` to put a **Try demo mode** button on the sign-in screen and the bar picker. It opens every view (Customer, Bartender, Manager tabs at the top) without an account. The demo is a separate world in `data/demo/`: its own databases, wiped at each start, with simulated payments and Toast and the pretend Bartender A, Bartender B and Manager. Demo sessions cannot reach accounts, staff, real orders or Square. **Exit demo** returns to sign-in. Tests: `test/demo.test.mjs`, `test/browser/demo-mode.spec.mjs`.
 

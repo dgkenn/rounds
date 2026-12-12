@@ -73,6 +73,6 @@ Simulator evidence only: every row runs against the persistent Toast simulator, 
 | Customer absent / unable to serve | Owner holds the captured round; no money moves; owner or manager resumes, or manager refunds | Covered: domain, HTTP and browser hold/resume tests; refund while held |
 | Item unavailable (86) | New checkouts rejected; original authorization replays; staff warned at claim | Covered: domain/HTTP availability tests; browser manager toggle blocks the customer menu |
 | Wrong drink / accidental prep | Undo per-line preparation before handoff | Covered: preparation is a versioned per-line toggle (UI undo); handoff requires all lines prepared |
-| Refund declined while an issue is open | Order stays held | Guarded in code; no test, because the simulator cannot inject a refund decline |
+| Refund declined while an issue is open | Order stays held, charged and visible; a retry replays the same key | Covered since 2026-12-12: `test/review-leftovers.test.mjs` with the simulator's refund-decline fault. Not yet tried against the Square sandbox |
 
 The existing domain, simulation and Square tests do not certify provider behavior, devices or production operations. Update coverage only when a matching executable test exists and passes on this revision.

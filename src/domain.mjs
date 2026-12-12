@@ -130,6 +130,10 @@ const encodeConfig = (value) => (typeof value === 'boolean' ? Number(value) : va
 const prepDefaults = Object.freeze({ Cocktails: 180, Boilermakers: 60, Draft: 45, Cans: 20, Wine: 45, Whiskey: 30 });
 const reverifyInterval = 5 * 60 * 1000;
 const verifiedReverifyInterval = 60 * 60 * 1000;
+// Failures of the Toast connection itself (not of one night's data): the background re-check pauses for at least a minute,
+// or as long as Toast's Retry-After asks.
+const toastOutages = new Set(['toast_rate_limit', 'toast_outcome_unknown', 'toast_credentials']);
+const toastPauseMs = 60 * 1000;
 const closedOutStates = new Set(['entered', 'verified', 'discrepancy', 'waived']);
 // Characters that draw nothing on their own: spaces, default-ignorables (Hangul fillers, CGJ, variation selectors), marks, braille blank.
 const blankLooking = /[\s\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
@@ -297,6 +301,8 @@ function paymentPostings(kind, money, amount) {
 export class RoundsService {
   #db;
   #toast;
+  // A Toast connection reads one restaurant. When set, only this bar may use it (ROUNDS_TOAST_VENUE; required with live Toast).
+  #toastVenue = null;
   // Rounds Black is experimental and off unless a demo switches it on (AGENTS.md). Recognition is display only.
   #black = null;
   #staff;
@@ -314,7 +320,7 @@ export class RoundsService {
 
   // readOnly: for the bridge CLI. No migrations, no seeding, no provider simulator; any write attempt fails in SQLite.
   // staff: { isBartender(venueId, id) }, who may own and work orders. Defaults to the local Bartender A and B.
-  constructor({ dbPath, providerPath, toast = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
+  constructor({ dbPath, providerPath, toast = null, toastVenue = null, readOnly = false, black = null, bigTip = null, staff = localStaff,
     payments = (simulator) => new SimulatorPayments(simulator), push = null, apns = null,
     holdLimits = { perHour: maxHoldsPerHour, declinesPerHour: maxDeclinesPerHour } }) {
     this.#staff = staff;
@@ -356,6 +362,7 @@ export class RoundsService {
       throw error;
     }
     this.#toast = toast;
+    this.#toastVenue = toastVenue;
     // Settings kept under a renamed bar's old id move to its new one (src/venues.mjs). History stays where it was written.
     transaction(this.#db, () => moveRenamedVenues(this.#db, ['venue_config', 'push_subscriptions', 'apns_devices']));
     for (const venue of venueList) this.#seedCatalog(venue.id, starterCatalog(venue.menu));
@@ -494,17 +501,28 @@ export class RoundsService {
     try {
       return await read();
     } catch (error) {
-      if (error instanceof BridgeError) throw new DomainError(502, `toast_${error.code}`, error.message);
+      if (error instanceof BridgeError) {
+        const failure = new DomainError(502, `toast_${error.code}`, error.message);
+        // Toast's Retry-After, for the background re-check (review item d).
+        if (Number.isFinite(error.retryAfterMs)) failure.retryAfterMs = error.retryAfterMs;
+        throw failure;
+      }
       throw error;
     }
   }
 
+  // The Toast connection, for a bar allowed to use it (see #toastVenue); otherwise null.
+  #toastAt(venueId) {
+    return this.#toast && (!this.#toastVenue || venueId === this.#toastVenue) ? this.#toast : null;
+  }
+
   // Reads Toast (menu, restaurant settings, payment types) and maps items; no writes.
-  async #readToastMenu() {
-    requireCondition(this.#toast, 409, 'toast_unavailable', 'No Toast connection is configured.');
-    const items = await this.#fromToast(() => this.#toast.fetchMenu());
-    const settings = await this.#fromToast(() => this.#toast.readConfig());
-    const paymentTypes = await this.#fromToast(() => this.#toast.listOtherPaymentTypes());
+  async #readToastMenu(venueId) {
+    const toast = this.#toastAt(venueId);
+    requireCondition(toast, 409, 'toast_unavailable', 'No Toast connection is configured for this bar.');
+    const items = await this.#fromToast(() => toast.fetchMenu());
+    const settings = await this.#fromToast(() => toast.readConfig());
+    const paymentTypes = await this.#fromToast(() => toast.listOtherPaymentTypes());
     const taxCounts = new Map();
     for (const item of items) taxCounts.set(item.taxRateGuids.join(','), (taxCounts.get(item.taxRateGuids.join(',')) ?? 0) + 1);
     const standardTax = [...taxCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -546,13 +564,13 @@ export class RoundsService {
   // Dry run for the bridge CLI: the diff an import would produce, without recording an import.
   async previewMenuImport(actor) {
     requireActor(actor, this.#staff, 'manager');
-    const { imported, config } = await this.#readToastMenu();
+    const { imported, config } = await this.#readToastMenu(actor.venueId);
     return { diff: this.#importDiff(actor.venueId, imported, config), stored: false };
   }
 
   async importMenu(actor) {
     requireActor(actor, this.#staff, 'manager');
-    const { imported, config } = await this.#readToastMenu();
+    const { imported, config } = await this.#readToastMenu(actor.venueId);
     return transaction(this.#db, () => {
       const diff = this.#importDiff(actor.venueId, imported, config);
       this.#db.prepare(`UPDATE catalog_imports SET state = 'rejected' WHERE venue_id = ? AND state = 'pending_review'`).run(actor.venueId);
@@ -3212,26 +3230,28 @@ export class RoundsService {
     return this.#db.prepare(`SELECT ref FROM closeout_members WHERE closeout_id = ? AND kind = 'sale'`).all(closeoutId).map((row) => row.ref);
   }
 
-  // Toast checks already matched to another of this venue's close-outs never count for this one.
-  #claimedChecks(venueId, closeoutId) {
-    return this.#db.prepare(`SELECT matched_checks FROM closeouts WHERE venue_id = ? AND id IS NOT ? AND state != 'draft'`).all(venueId, closeoutId)
+  // Toast checks already matched to another close-out never count for this one, whichever bar's it is: the Toast connection
+  // serves the whole process (review item g), and check GUIDs are unique across Toast, so a check is only ever one night's.
+  #claimedChecks(closeoutId) {
+    return this.#db.prepare(`SELECT matched_checks FROM closeouts WHERE id IS NOT ? AND state != 'draft'`).all(closeoutId)
       .flatMap((row) => JSON.parse(row.matched_checks));
   }
 
-  async #compareWithToast(sheet, roundsPaymentGuid, claimedGuids) {
-    requireCondition(this.#toast, 409, 'toast_unavailable', 'No Toast connection is configured.');
+  async #compareWithToast(venueId, sheet, roundsPaymentGuid, claimedGuids) {
+    const connection = this.#toastAt(venueId);
+    requireCondition(connection, 409, 'toast_unavailable', 'No Toast connection is configured for this bar.');
     requireCondition(roundsPaymentGuid, 409, 'payment_type_missing', 'Set the Toast payment type ID for Rounds first.');
-    const read = (date) => this.#fromToast(() => this.#toast.listChecks({ businessDate: date, roundsPaymentGuid }));
+    const read = (date) => this.#fromToast(() => connection.listChecks({ businessDate: date, roundsPaymentGuid }));
     const toast = { checksForDate: await read(sheet.businessDate), checksForNextDate: await read(nextDate(sheet.businessDate)), claimedGuids };
     return { ...verifyCloseout(sheet, toast), matched: matchChecks(sheet, toast).matched };
   }
 
   async #verify(row, actorId) {
-    const result = await this.#compareWithToast(JSON.parse(row.sheet), this.config(row.venue_id).roundsPaymentGuid, this.#claimedChecks(row.venue_id, row.id));
+    const result = await this.#compareWithToast(row.venue_id, JSON.parse(row.sheet), this.config(row.venue_id).roundsPaymentGuid, this.#claimedChecks(row.id));
     transaction(this.#db, () => {
       const now = Date.now();
       // Another night may have claimed the same Toast check while Toast was being read: one check never settles two nights.
-      const claimedNow = new Set(this.#claimedChecks(row.venue_id, row.id));
+      const claimedNow = new Set(this.#claimedChecks(row.id));
       if (result.matched.some((guid) => claimedNow.has(guid))) return;
       const changed = this.#db.prepare(`UPDATE closeouts SET state = ?, findings = ?, matched_checks = ?, last_checked_at = ?,
         verified_at = CASE WHEN ? = 'verified' THEN COALESCE(verified_at, ?) ELSE NULL END,
@@ -3265,11 +3285,11 @@ export class RoundsService {
       ORDER BY revision DESC LIMIT 1`).get(actor.venueId, date);
     const sheet = current ? JSON.parse(current.sheet) : this.#buildSheet(actor.venueId, date);
     let roundsPaymentGuid = this.config(actor.venueId).roundsPaymentGuid;
-    if (!roundsPaymentGuid && this.#toast) {
-      const rounds = (await this.#fromToast(() => this.#toast.listOtherPaymentTypes()))?.filter((type) => type.name.trim().toLowerCase() === 'rounds') ?? [];
+    if (!roundsPaymentGuid && this.#toastAt(actor.venueId)) {
+      const rounds = (await this.#fromToast(() => this.#toastAt(actor.venueId).listOtherPaymentTypes()))?.filter((type) => type.name.trim().toLowerCase() === 'rounds') ?? [];
       roundsPaymentGuid = rounds.length === 1 ? rounds[0].guid : null;
     }
-    const result = await this.#compareWithToast(sheet, roundsPaymentGuid, this.#claimedChecks(actor.venueId, current?.id ?? null));
+    const result = await this.#compareWithToast(actor.venueId, sheet, roundsPaymentGuid, this.#claimedChecks(current?.id ?? null));
     return { businessDate: date, sheetSource: current ? 'closeout' : 'draft', closeoutId: current?.id ?? null, revision: current?.revision ?? null,
       closeoutState: current?.state ?? null, result: result.state, findings: result.findings, stored: false };
   }
@@ -3300,10 +3320,14 @@ export class RoundsService {
 
   async #reverifyCloseouts(force) {
     if (!this.#toast) return;
+    // This runs in the payment worker's tick (review item d). While Toast is rate-limiting or unreachable, the remaining
+    // nights are left for later instead of each waiting on Toast in turn, and Toast's Retry-After is honoured.
+    if (!force && Date.now() < this.#toastPausedUntil) return;
     // Verified nights of the last week are re-read too, less often: a Toast check voided or edited after verification must surface.
     const due = this.#db.prepare(`SELECT * FROM closeouts WHERE ((state IN ('entered','discrepancy') AND (? OR last_checked_at IS NULL OR last_checked_at <= ?))
-      OR (state = 'verified' AND business_date >= ? AND (? OR last_checked_at IS NULL OR last_checked_at <= ?)))`)
-      .all(Number(force), Date.now() - reverifyInterval, addDays(new Date().toISOString().slice(0, 10), -7), Number(force), Date.now() - verifiedReverifyInterval);
+      OR (state = 'verified' AND business_date >= ? AND (? OR last_checked_at IS NULL OR last_checked_at <= ?))) AND (? IS NULL OR venue_id = ?)`)
+      .all(Number(force), Date.now() - reverifyInterval, addDays(new Date().toISOString().slice(0, 10), -7), Number(force), Date.now() - verifiedReverifyInterval,
+        this.#toastVenue, this.#toastVenue);
     for (const row of due) {
       try {
         await this.#verify(row, 'closeout-worker');
@@ -3313,9 +3337,16 @@ export class RoundsService {
         if (code === 'internal_error') console.error(`close-out re-verification failed: ${error?.name ?? 'Error'}`);
         const now = Date.now();
         this.#db.prepare('UPDATE closeouts SET last_checked_at = ?, last_error = ?, last_error_at = ? WHERE id = ?').run(now, code, now, row.id);
+        if (toastOutages.has(code)) {
+          this.#toastPausedUntil = now + Math.max(toastPauseMs, error.retryAfterMs ?? 0);
+          return;
+        }
       }
     }
   }
+
+  // The Toast connection is one per process, so one pause covers every bar's re-checks. A manager's "check now" ignores it.
+  #toastPausedUntil = 0;
 
   // ownerApproves: whether the caller is the owner (the server decides; local and demo managers are). Only the owner waives a
   // close-out Toast disagreed with (user decision, 2026-12-11); a night Toast couldn't be reached for, a manager can.

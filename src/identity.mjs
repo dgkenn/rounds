@@ -109,6 +109,12 @@ export class Identity {
     // Which passkey opened a sign-in, so removing the passkey ends the sign-ins it opened on other devices (null: a password,
     // Google or Apple). Added after launch, like the columns above.
     try { db.exec('ALTER TABLE user_sessions ADD COLUMN passkey_id TEXT'); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
+    // Sign in with Apple: the newest refresh token per account (sealed by the server; this module never sees it readable), and
+    // revocations still owed to Apple for deleted accounts. App Review 5.1.1(v) asks for the revocation on delete.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS apple_grants (user_id TEXT PRIMARY KEY, client_id TEXT NOT NULL, sealed TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS apple_revocations (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, sealed TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, created_at INTEGER NOT NULL);`);
     this.sweep();
     // A new owner password in the server settings ends every owner sign-in made with the old one (security finding 10).
     db.exec('CREATE TABLE IF NOT EXISTS identity_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -201,28 +207,59 @@ export class Identity {
   // A known provider account signs straight in. Otherwise a verified email links to the account with that email; if that
   // account was made with a password nobody ever proved owns the address, the password is removed, so whoever set it up
   // with someone else's email cannot keep a way in. With no match, a new account is made.
-  externalSignIn({ provider, sub, email, emailVerified, name }) {
+  // appleGrant: { clientId, sealed } with Apple's refresh token already sealed by the caller, or null.
+  externalSignIn({ provider, sub, email, emailVerified, name, appleGrant = null }) {
     const column = { google: 'google_sub', apple: 'apple_sub' }[provider];
     if (!column || typeof sub !== 'string' || !sub || sub.length > 255) throw fail(400, 'SIGN_IN_FAILED', 'The sign-in could not be confirmed.');
     return this.#tx(() => {
-      const known = this.#db.prepare(`SELECT id FROM users WHERE ${column} = ?`).get(sub);
-      if (known) return known.id;
-      const address = emailVerified ? normalEmail(email) : null;
-      const existing = address ? this.#db.prepare('SELECT id, email_verified FROM users WHERE email = ?').get(address) : null;
-      if (existing) {
-        this.#db.prepare(`UPDATE users SET ${column} = ?, email_verified = 1, password_hash = CASE WHEN email_verified = 1 THEN password_hash END WHERE id = ?`)
-          .run(sub, existing.id);
-        if (!existing.email_verified) {
-          this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(existing.id);
-          this.#forgetPasskeys(existing.id);
-        }
-        return existing.id;
+      const userId = this.#externalUser(column, sub, email, emailVerified, name);
+      if (provider === 'apple' && appleGrant?.sealed && appleGrant.clientId) {
+        this.#db.prepare(`INSERT INTO apple_grants (user_id, client_id, sealed, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET client_id = excluded.client_id, sealed = excluded.sealed, updated_at = excluded.updated_at`)
+          .run(userId, appleGrant.clientId, appleGrant.sealed, Date.now());
       }
-      const id = randomUUID();
-      this.#db.prepare(`INSERT INTO users (id, email, email_verified, ${column}, name, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(id, address, address ? 1 : 0, sub, cleanName(name, address ? address.split('@')[0] : 'Guest'), Date.now());
-      return id;
+      return userId;
     });
+  }
+
+  #externalUser(column, sub, email, emailVerified, name) {
+    const known = this.#db.prepare(`SELECT id FROM users WHERE ${column} = ?`).get(sub);
+    if (known) return known.id;
+    const address = emailVerified ? normalEmail(email) : null;
+    const existing = address ? this.#db.prepare('SELECT id, email_verified FROM users WHERE email = ?').get(address) : null;
+    if (existing) {
+      this.#db.prepare(`UPDATE users SET ${column} = ?, email_verified = 1, password_hash = CASE WHEN email_verified = 1 THEN password_hash END WHERE id = ?`)
+        .run(sub, existing.id);
+      if (!existing.email_verified) {
+        this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(existing.id);
+        this.#forgetPasskeys(existing.id);
+      }
+      return existing.id;
+    }
+    const id = randomUUID();
+    this.#db.prepare(`INSERT INTO users (id, email, email_verified, ${column}, name, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(id, address, address ? 1 : 0, sub, cleanName(name, address ? address.split('@')[0] : 'Guest'), Date.now());
+    return id;
+  }
+
+  // Revocations owed to Apple and due now: [{ id, clientId, sealed }].
+  dueAppleRevocations(now = Date.now()) {
+    return this.#db.prepare('SELECT id, client_id AS clientId, sealed FROM apple_revocations WHERE next_at <= ? ORDER BY created_at LIMIT 50').all(now)
+      .map((row) => ({ ...row }));
+  }
+
+  // done: Apple accepted it, or it can never succeed (the token can't be opened). Otherwise retried with growing waits
+  // (1 min, 10 min, then hourly) and given up after 7 days, when Apple's own token has long expired from disuse.
+  settleAppleRevocation(id, done, now = Date.now()) {
+    const row = this.#db.prepare('SELECT attempts, created_at FROM apple_revocations WHERE id = ?').get(id);
+    if (!row) return;
+    if (done || now - row.created_at > 7 * 86_400_000) {
+      this.#db.prepare('DELETE FROM apple_revocations WHERE id = ?').run(id);
+      if (!done) console.error('Apple token revocation given up after 7 days', { id });
+      return;
+    }
+    const wait = [60_000, 600_000][row.attempts] ?? 3600_000;
+    this.#db.prepare('UPDATE apple_revocations SET attempts = attempts + 1, next_at = ? WHERE id = ?').run(now + wait, id);
   }
 
   // One-time state for a Google or Apple round trip, bound to this browser by a random cookie value (the binder).
@@ -566,6 +603,14 @@ export class Identity {
       throw fail(403, 'WRONG_PASSWORD', 'Your password is not right.');
     }
     this.#tx(() => {
+      // The Apple grant becomes a revocation owed to Apple, sent right after (and retried); the account goes now either way.
+      const grant = this.#db.prepare('SELECT client_id, sealed FROM apple_grants WHERE user_id = ?').get(userId);
+      if (grant) {
+        const now = Date.now();
+        this.#db.prepare('INSERT INTO apple_revocations (id, client_id, sealed, attempts, next_at, created_at) VALUES (?, ?, ?, 0, ?, ?)')
+          .run(randomUUID(), grant.client_id, grant.sealed, now, now);
+        this.#db.prepare('DELETE FROM apple_grants WHERE user_id = ?').run(userId);
+      }
       this.#db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
       this.#db.prepare('DELETE FROM email_tokens WHERE user_id = ?').run(userId);
       this.#forgetPasskeys(userId);

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import QRCode from 'qrcode';
-import { createApplication, toastSettings } from '../src/server.mjs';
+import { createApplication, toastProblem, toastSettings } from '../src/server.mjs';
 
 async function setup(t) {
   const dataDir = await mkdtemp(join(tmpdir(), 'rounds-http-'));
@@ -188,6 +188,12 @@ test('live Toast reads need every credential and the explicit opt-in flag', () =
   const live = toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1' });
   assert.equal(live.mode, 'live_read');
   assert.equal(live.credentials.restaurantGuid, 'guid');
+  // A Toast restaurant belongs to one bar: live reads must name it, and it must be a real bar.
+  assert.match(toastProblem(live), /ROUNDS_TOAST_VENUE/);
+  assert.equal(toastProblem(toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1', ROUNDS_TOAST_VENUE: 'oconnors' })), null);
+  assert.equal(toastSettings({ ...credentials, ROUNDS_TOAST_LIVE_READ: '1', ROUNDS_TOAST_VENUE: 'oconnors' }).venue, 'oconnors');
+  assert.match(toastProblem(toastSettings({ ROUNDS_TOAST_VENUE: 'nowhere' })), /names no bar/);
+  assert.equal(toastProblem(toastSettings({})), null);
 });
 
 test('closing the server does not wait for a browser connection that never sent a request', async () => {
@@ -378,4 +384,46 @@ test('the ZXing QR decoder is served from this server as WebAssembly, cacheable 
   assert.equal(script.status, 200);
   assert.match(await script.text(), /prepareZXingModule/);
   assert.equal((await fetch(`${url}/app.js`)).headers.get('cache-control'), 'no-store');
+});
+
+// Text files go out compressed when the browser accepts it, and byte for byte the same once unpacked.
+test('static text files are sent with Brotli or gzip as the browser accepts, and plain otherwise', async t => {
+  const { url } = await setup(t);
+  const { readFile } = await import('node:fs/promises');
+  const { brotliDecompressSync, gunzipSync } = await import('node:zlib');
+  const { acceptedEncoding } = await import('../src/server.mjs');
+  const raw = (path, acceptEncoding) => new Promise((resolvePromise, reject) => {
+    const target = new URL(path, url);
+    httpRequest(target, { headers: { 'Accept-Encoding': acceptEncoding } }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => resolvePromise({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+    }).on('error', reject).end();
+  });
+  const source = await readFile(new URL('../public/app.js', import.meta.url));
+  const br = await raw('/app.js', 'gzip, deflate, br');
+  assert.equal(br.headers['content-encoding'], 'br');
+  assert.equal(br.headers.vary, 'Accept-Encoding');
+  assert.equal(Number(br.headers['content-length']), br.body.length);
+  assert.ok(br.body.length < source.length / 3, `${br.body.length} of ${source.length}`);
+  assert.deepEqual(brotliDecompressSync(br.body), source);
+  const gz = await raw('/app.js', 'gzip');
+  assert.equal(gz.headers['content-encoding'], 'gzip');
+  assert.deepEqual(gunzipSync(gz.body), source);
+  const plain = await raw('/app.js', 'br;q=0, gzip;q=0');
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.deepEqual(plain.body, source);
+  // Fonts are already compressed and are never wrapped again; the security headers stay on compressed answers.
+  const font = await raw('/fonts/pacifico-latin-400-normal.woff2', 'br');
+  assert.equal(font.headers['content-encoding'], undefined);
+  assert.equal(br.headers['x-content-type-options'], 'nosniff');
+  assert.ok(br.headers['content-security-policy']);
+  // The negotiation itself.
+  assert.equal(acceptedEncoding('gzip, br'), 'br');
+  assert.equal(acceptedEncoding('br;q=0, gzip'), 'gzip');
+  assert.equal(acceptedEncoding('*'), 'br');
+  assert.equal(acceptedEncoding('*;q=0'), null);
+  assert.equal(acceptedEncoding(''), null);
+  assert.equal(acceptedEncoding(undefined), null);
+  assert.equal(acceptedEncoding('identity'), null);
 });
