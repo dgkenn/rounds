@@ -1950,6 +1950,6 @@ From a walkthrough of every screen at phone and desk width:
 
 - Smart Batch and batch locking (spec §9) are deferred, per [PRODUCT_SPEC.md](PRODUCT_SPEC.md). Only the by-order and by-drink views exist.
 - Pausing individual bartenders or stations is not implemented. Pause is venue-wide.
-- Food, Rounds Black, offline service, webhooks, disputes, settlement, backup/restore and multi-venue operation are absent, as in [FAILURE_MODE_ANALYSIS.md](FAILURE_MODE_ANALYSIS.md).
+- Food, Rounds Black and offline service stay off (AGENTS.md). Webhooks, disputes, backup/restore (Litestream to R2) and multiple bars were added later in this file; settlement against bank payouts is still not verified.
 - A refund decline on a held round: tested since 2026-12-12 with the simulator's refund-decline fault (see "Review leftovers closed before real money" above). Not yet tried against the Square sandbox.
-- Square: sandbox contract scaffold and a read-only location check only. Not connected to the order flow.
+- Square: the sandbox runs the whole order and tab flow (see "Live sandbox run", 2026-12-10). Production Square is built but off until the user sets it up.
