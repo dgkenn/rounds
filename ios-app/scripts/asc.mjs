@@ -161,11 +161,12 @@ if (command === 'team') {
     if (response.status === 401) stop('Apple refused the API key. It must be a Team Key with App Manager access that has not been revoked.');
     let body = null;
     try { body = await response.json(); } catch { /* No body (204). */ }
-    return { ok: response.ok, status: response.status, data: body?.data ?? null,
-      detail: response.ok ? '' : body?.errors?.map((error) => error.detail ?? error.title).join(' ').slice(0, 300) || 'no detail' };
+    const said = response.ok ? '' : body?.errors?.map((error) => error.detail ?? error.title).join(' ') || 'no detail';
+    // Fields Apple names in its refusal (it asks for every age rating answer at once, and lists the ones left out).
+    return { ok: response.ok, status: response.status, data: body?.data ?? null, detail: said.slice(0, 300), fields: [...new Set([...said.matchAll(/attribute '(\w+)'/g)].map((match) => match[1]))] };
   };
   let failures = 0;
-  const failed = (what, result) => { failures += 1; console.log(`::error title=App Store listing::${what} was not saved (${result.status}: ${result.detail})`); };
+  const failed = (what, result) => { failures += 1; console.log(`::error title=App Store listing::${what}: not saved (${result.status}: ${result.detail})`); };
   const done = (what) => console.log(`::notice title=App Store listing::${what}`);
   const ref = (type, id) => ({ data: { type, id } });
 
@@ -220,13 +221,10 @@ if (command === 'team') {
 
     const rating = await api('GET', `/v1/appInfos/${info.id}/ageRatingDeclaration`);
     if (!rating.ok || !rating.data) failed('The age rating answers', rating); else {
+      // Apple wants every question answered in the one request, and names any it found missing or did not expect.
       const answered = await api('PATCH', `/v1/ageRatingDeclarations/${rating.data.id}`, { type: 'ageRatingDeclarations', id: rating.data.id, attributes: listing.ageRating ?? {} });
-      if (answered.ok) done('Age rating answers saved (alcohol references: frequent or intense).'); else failed('The age rating answers', answered);
-      // Apple's newer questions, sent apart so an answer it does not take cannot block the ones above.
-      if (answered.ok && listing.ageRatingNewer) {
-        const newer = await api('PATCH', `/v1/ageRatingDeclarations/${rating.data.id}`, { type: 'ageRatingDeclarations', id: rating.data.id, attributes: listing.ageRatingNewer });
-        if (!newer.ok) console.log(`::warning title=App Store listing::Some newer age rating questions were not answered (${newer.status}: ${newer.detail}). Answer them on the App Information page.`);
-      }
+      if (answered.ok) done('Age rating answers saved (alcohol references: frequent or intense).');
+      else failed('The age rating answers', answered.fields.length ? { status: answered.status, detail: `Apple named these answers: ${answered.fields.join(', ')}. Add or correct them under ageRating in ios-app/store/listing.json` } : answered);
     }
   }
 

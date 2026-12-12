@@ -60,6 +60,26 @@ test('a listing that breaks Apple\'s rules is refused before anything is sent', 
   }
 });
 
+test('a refused age rating names every answer Apple asked for, and the rest of the listing is still saved', async (t) => {
+  const apple = await fakeAppStoreConnect();
+  const directory = await mkdtemp(join(tmpdir(), 'rounds-asc-'));
+  t.after(async () => { await apple.close(); await rm(directory, { recursive: true, force: true }); });
+  await cp(store, join(directory, 'store'), { recursive: true });
+  const listing = JSON.parse(await readFile(join(directory, 'store/listing.json'), 'utf8'));
+  const { socialMedia, advertising, messagingAndChat, healthOrWellnessTopics, ...ageRating } = listing.ageRating;
+  await writeFile(join(directory, 'store/listing.json'), JSON.stringify({ ...listing, ageRating }));
+  const keyPath = join(directory, 'AuthKey.p8');
+  await writeFile(keyPath, generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+  const result = await new Promise((resolve) => execFile(process.execPath, [join(root, 'ios-app/scripts/asc.mjs'), 'listing', 'com.roundsdrinks.app', join(directory, 'store')], {
+    env: { PATH: process.env.PATH, ASC_KEY_ID: 'ABCDEFGHIJ', ASC_ISSUER_ID: '12345678-1234-1234-1234-123456789abc', ASC_KEY_PATH: keyPath, ASC_API_URL: apple.address, ASC_POLL_MS: '5' }
+  }, (error, stdout, stderr) => resolve({ code: error?.code ?? 0, output: stdout + stderr })));
+  assert.equal(result.code, 1);
+  assert.match(result.output, /Apple named these answers: socialMedia, advertising, messagingAndChat, healthOrWellnessTopics\./);
+  assert.equal(apple.state.page.attributes.keywords, listing.keywords, 'the text is saved all the same');
+  assert.equal(apple.state.shots.length, 5, 'and so are the screenshots');
+  assert.match(result.output, /1 part of the listing could not be saved/);
+});
+
 // A stand-in for the parts of App Store Connect the listing command uses.
 async function fakeAppStoreConnect() {
   const requests = [];
@@ -85,8 +105,9 @@ async function fakeAppStoreConnect() {
     ['PATCH', /^\/v1\/appInfoLocalizations\/infoloc1$/, (_, data) => Object.assign(state.infoPage.attributes, data.attributes) && state.infoPage],
     ['GET', /^\/v1\/appInfos\/info1\/ageRatingDeclaration$/, () => state.rating],
     ['PATCH', /^\/v1\/ageRatingDeclarations\/age1$/, (_, data) => {
-      // Like Apple, refuse a field this API version does not know.
-      if ('lootBox' in data.attributes) return { status: 409, errors: [{ detail: 'The attribute lootBox is not known.' }] };
+      // Like Apple, ask for every answer in the one request and name the ones left out.
+      const missing = ['alcoholTobaccoOrDrugUseOrReferences', 'gambling', 'socialMedia', 'advertising', 'messagingAndChat', 'healthOrWellnessTopics', 'userGeneratedContent'].filter((field) => !(field in data.attributes));
+      if (missing.length) return { status: 409, errors: missing.map((field) => ({ detail: `You must provide a value for the attribute '${field}' with this request` })) };
       return Object.assign(state.rating.attributes, data.attributes) && state.rating;
     }],
     ['GET', /^\/v1\/appStoreVersions\/ver1\/appStoreReviewDetail$/, () => state.review ?? { status: 404, errors: [{ detail: 'There is no review detail.' }] }],
@@ -160,7 +181,7 @@ test('the listing command fills in the draft version, uploads the screenshots on
   assert.equal(state.infoPage.attributes.name, 'Rounds', 'the name chosen in App Store Connect is left alone');
   assert.deepEqual(state.info.relationships.primaryCategory, { data: { type: 'appCategories', id: 'FOOD_AND_DRINK' } });
   assert.equal(state.rating.attributes.alcoholTobaccoOrDrugUseOrReferences, 'FREQUENT_OR_INTENSE');
-  assert.match(first.output, /::warning title=App Store listing::Some newer age rating questions/, 'a refused newer question is a warning, not a failure');
+  assert.equal(state.rating.attributes.socialMedia, false);
   assert.deepEqual(state.review.attributes, { notes }, 'only the notes are sent: no contact person, no sign-in');
 
   // The screenshots arrive whole, in order, each with its checksum.

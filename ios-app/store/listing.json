@@ -24,9 +24,7 @@
     "violenceRealistic": "NONE",
     "violenceRealisticProlongedGraphicOrSadistic": "NONE",
     "gambling": false,
-    "unrestrictedWebAccess": false
-  },
-  "ageRatingNewer": {
+    "unrestrictedWebAccess": false,
     "gunsOrOtherWeapons": "NONE",
     "advertising": false,
     "ageAssurance": false,
@@ -34,7 +32,8 @@
     "lootBox": false,
     "messagingAndChat": false,
     "parentalControls": false,
-    "userGeneratedContent": false
+    "userGeneratedContent": false,
+    "socialMedia": false
   },
   "screenshots": {
     "APP_IPHONE_67": "screenshots/iphone-6.9"
