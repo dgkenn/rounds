@@ -174,7 +174,7 @@ if (engines.includes('webkit')) {
     // The launch sign's position on every frame, to see where it landed.
     window.bootLast = null;
     const frame = () => {
-      const sign = document.querySelector('.boot-sign .logo:not(.boot-dark)');
+      const sign = document.querySelector('.boot-sign .boot-art.lighting');
       if (sign) { const box = sign.getBoundingClientRect(); window.bootLast = { x: box.x, y: box.y, width: box.width }; }
       if (performance.now() < 12_000) requestAnimationFrame(frame);
     };
@@ -199,7 +199,7 @@ if (engines.includes('webkit')) {
       const file = `webkit-iphone-app-launch-${at}ms.png`;
       await page.screenshot({ path: join(out, file) });
       result.screenshots.push(file);
-      if (litAt === null && await page.locator('.boot-sign .logo:not(.boot-dark)').count()) litAt = at;
+      if (litAt === null && await page.locator('.boot-sign .boot-art.lighting').count()) litAt = at;
     }
     await page.waitForTimeout(1500);
     const calls = await page.evaluate(() => window.nativeCalls.filter((entry) => entry.call === 'SplashScreen.hide'));

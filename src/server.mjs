@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -53,6 +54,13 @@ const files = new Map([
   ['/fonts/instrument-sans-latin-600-normal.woff2', ['fonts/instrument-sans-latin-600-normal.woff2', 'font/woff2']],
   ['/fonts/pacifico-latin-400-normal.woff2', ['fonts/pacifico-latin-400-normal.woff2', 'font/woff2']],
 ]);
+// The iPhone app's launch sign, baked into one picture (scripts/make-boot-sign.mjs, npm run boot:sign): its layout, checked
+// on every launch, and the picture, whose name carries its hash, so the app keeps it for good and fetches a new one by name.
+try {
+  const { image } = JSON.parse(readFileSync(resolve(root, 'public', 'boot', 'sign.json'), 'utf8'));
+  files.set('/boot/sign.json', ['boot/sign.json', 'application/json', 'no-cache']);
+  if (/^\/boot\/sign-[0-9a-f]{10}\.webp$/.test(image)) files.set(image, [image.slice(1), 'image/webp', 'public, max-age=31536000, immutable']);
+} catch { /* Not baked: the app skips its launch sign. */ }
 // Text files go out compressed (Brotli, else gzip) when the browser accepts it: app.js is about 400 KB raw and a fifth of
 // that compressed, which matters on bar Wi-Fi and cellular. Compressed once per file version and kept in memory.
 const compressible = /^(text\/|application\/(manifest\+json|json)|image\/svg\+xml)/;

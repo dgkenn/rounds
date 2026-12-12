@@ -80,7 +80,7 @@ const fakeApp = () => {
   window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'ios',
     nativePromise: (plugin, method) => {
       window.nativeCalls.push({ call: `${plugin}.${method}`, at: performance.now(), font: document.fonts.check('74px Pacifico'),
-        lit: Boolean(document.querySelector('.boot-sign .logo:not(.boot-dark)')) });
+        lit: Boolean(document.querySelector('.boot-sign .boot-art.lighting')) });
       return Promise.resolve({});
     } };
 };
@@ -91,14 +91,17 @@ test('in the iPhone app, the launch plays the sign once, full screen, then shows
   await page.addInitScript(fakeApp);
   await page.goto(address);
   const boot = page.locator('.boot-sign');
-  const lit = boot.locator('.logo:not(.boot-dark)');
+  const lit = boot.locator('.boot-art.lighting');
   await expect(lit).toHaveCount(1);
   // The launch screen was hidden with the font in and before anything lit, and the lit copy came in after its fade.
   const hide = (await page.evaluate(() => window.nativeCalls)).find((entry) => entry.call === 'SplashScreen.hide');
   expect(hide).toMatchObject({ font: true, lit: false });
   expect(await page.evaluate(() => performance.now())).toBeGreaterThan(hide.at + 150);
   // Its animations start from their first frame: the mug's strike is still running or just done, the rays still dark.
-  expect(await lit.locator('.logo-rays').evaluate((node) => Number(getComputedStyle(node).opacity))).toBeLessThan(0.5);
+  expect(await lit.locator('.boot-rays').evaluate((node) => Number(getComputedStyle(node).opacity))).toBeLessThan(0.5);
+  // Baked (2026-12-12): pictures the GPU fades and moves, no SVG and so no glow filter redrawn while it plays.
+  expect(await boot.locator('svg').count()).toBe(0);
+  expect(await lit.locator('.boot-part').count()).toBe(13);
   // Centred and 38% of the longer side wide: where the launch screen draws the dark tubes.
   const box = await lit.boundingBox();
   expect(Math.abs(box.width - 0.38 * height)).toBeLessThan(2);
@@ -126,11 +129,11 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
   await page.addInitScript(() => {
     window.bootFrames = [];
     const frame = () => {
-      const sign = document.querySelector('.boot-sign .logo:not(.boot-dark)');
+      const sign = document.querySelector('.boot-sign .boot-art.lighting');
       const header = document.querySelector('.topbar .logo');
       if (sign) {
         const box = sign.getBoundingClientRect();
-        const rays = sign.querySelector('.logo-rays');
+        const rays = sign.querySelector('.boot-rays');
         window.bootFrames.push({ at: performance.now(), x: box.x, y: box.y, width: box.width,
           rays: Number(getComputedStyle(rays).opacity), running: sign.getAnimations({ subtree: true }).filter((one) => one.playState === 'running' && one.animationName).length,
           header: header ? Number(getComputedStyle(header).opacity) : -1, opacity: Number(getComputedStyle(sign).opacity),
@@ -149,7 +152,7 @@ test('in the iPhone app, the launch sign finishes lighting, then glides into the
     await route.fulfill({ status: 202, contentType: 'application/json', body: '{"data":{"received":1}}' });
   });
   await page.goto(address);
-  await expect(page.locator('.boot-sign .logo:not(.boot-dark)')).toHaveCount(1);
+  await expect(page.locator('.boot-sign .boot-art.lighting')).toHaveCount(1);
   await expect(page.locator('.boot-sign')).toHaveCount(0, { timeout: 8000 });
   const frames = await page.evaluate(() => window.bootFrames);
   const target = await page.locator('.topbar .logo').boundingBox();
@@ -210,7 +213,7 @@ test('in the iPhone app, the sign-in screen keeps the keyboard down during the l
       // Where the launch sign is on every frame: it must stay clear of the status bar's band.
       window.bootTops = [];
       const frame = () => {
-        const sign = document.querySelector('.boot-sign .logo:not(.boot-dark)');
+        const sign = document.querySelector('.boot-sign .boot-art.lighting');
         if (sign) window.bootTops.push(sign.getBoundingClientRect().top);
         if (performance.now() < 9000) requestAnimationFrame(frame);
       };
@@ -218,7 +221,7 @@ test('in the iPhone app, the sign-in screen keeps the keyboard down during the l
     });
     await page.goto(`${hostedAddress}/?venue=oconnors`);
     await expect(page.getByRole('heading', { name: 'Sign in to Rounds' })).toBeVisible();
-    await expect(page.locator('.boot-sign .logo:not(.boot-dark)')).toHaveCount(1);
+    await expect(page.locator('.boot-sign .boot-art.lighting')).toHaveCount(1);
     await expect(page.locator('.boot-sign')).toHaveCount(0, { timeout: 8000 });
     expect(await page.evaluate(() => window.fieldFocus)).toEqual([]);
     expect(await page.evaluate(() => document.activeElement?.matches('input, textarea, select') ?? false)).toBe(false);
@@ -256,7 +259,17 @@ test('in the iPhone app, a page that arrives after the launch screen has gone, o
   await noFont.route('**/pacifico-*.woff2', (route) => route.abort());
   await noFont.goto(address);
   await expect.poll(() => calls(noFont), { timeout: 4000 }).toContain('SplashScreen.hide');
-  await expect(noFont.locator('.boot-sign .logo:not(.boot-dark)')).toHaveCount(0);
+  await expect(noFont.locator('.boot-sign .boot-art.lighting')).toHaveCount(0);
   await expect(noFont.locator('.boot-sign')).toHaveCount(0, { timeout: 2000 });
   expect(await noFont.evaluate(() => window.bootSeen)).toBe(true); // the dark tubes stood in for the launch screen meanwhile
+
+  // No baked picture in time (a slow first download): no sign rather than one that pops in late.
+  const noPicture = await iphone(browser);
+  await noPicture.addInitScript(fakeApp);
+  await noPicture.route('**/boot/sign-*.webp', (route) => route.abort());
+  await noPicture.goto(address);
+  await expect.poll(() => calls(noPicture), { timeout: 4000 }).toContain('SplashScreen.hide');
+  await expect(noPicture.locator('.boot-sign .boot-art.lighting')).toHaveCount(0);
+  await expect(noPicture.locator('.boot-sign')).toHaveCount(0, { timeout: 2000 });
+  await expect(noPicture.locator('.topbar .logo')).toHaveCSS('opacity', '1');
 });

@@ -2,6 +2,28 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## Launch sign baked into pictures, so the phone's GPU plays it (2026-12-12, user: "still glitchy … only on the app")
+
+- **Why only the app:** a browser only ever plays the sign at header size. The app plays it about 15 times the area: 38% of the screen's longer side at 3×.
+  - Its glows are SVG filters, which WebKit draws on the CPU. Each covers an 800 × 500-unit region with four blurs, which at launch size is about 2000 × 1260 pixels.
+  - About eight parts use one, and every strike of the lighting redraws them all.
+- **Now:** `scripts/make-boot-sign.mjs` (`npm run boot:sign`) bakes the sign.
+  - It draws each part alone, lit and still, from the header's own markup and styles: dark tubes, 4 ring arcs, mug, rays, 6 letters, in paint order.
+  - It trims each part to its glow and packs all 13 into one WebP (`public/boot/sign-<hash>.webp`, 2048 × 1213, 370 KB), plus a layout (`public/boot/sign.json`).
+  - In the app, `loadBootArt` builds the parts as windows onto that picture, in a box the shape of the header's viewBox. The lighting is the header's own keyframes and delays, on each part's opacity. The flight and cross-fade are as before.
+  - Nothing is redrawn while it plays: opacity and transform only.
+- **Serving:**
+  - the layout is `no-cache`;
+  - the picture is `immutable` for a year: its name carries its hash, so the app downloads it once per change of sign;
+  - only the current picture is served (`src/server.mjs`).
+  - The sign waits for the picture and the header's font until 2.6 s after the page began (at least 0.4 s), then lights or is skipped (a slow first download).
+- **Tests:**
+  - `test/boot-sign.test.mjs`: the bake matches the header's current markup and `.logo` styles (by hash), so a changed sign fails `npm test` until it is baked again. It also checks the 13 parts in paint order, every part inside the picture, the caching headers, and that no other name is served.
+  - `iphone-safe-area.spec`: the launch contains no SVG and has 13 parts; with the picture blocked, it is skipped cleanly. The earlier checks still hold on the baked sign: centred at 38%, rays dark at the start, waits for every part, glides, lands within 1.5 px, cross-fades, reports.
+  - Test selectors moved from the SVG copy to the baked parts (`.boot-art.lighting`, `.boot-rays`); no assertion was loosened.
+- **By eye:** the fully lit baked sign next to the live sign drawn at the same size matches in glow, colour and position. Each letter's glow is baked alone, so where neighbouring glows overlap the result differs very slightly.
+- **Not verified:** a real iPhone, which is what this is for. The visit record's frame timing for lighting and flight will show it.
+
 ## Launch sign: a cross-fade landing and a report of how it ran (2026-12-12, user: "still glitchy but better")
 
 - **What we knew:** no recording, and the phone hadn't reported any launch since this morning. The app has no web cache to tell versions apart, so its one visit record per 6 hours hid every later launch. One clue: a self-check on the phone found the header's sign "not fully lit (1 part dark)" after its animation had been stopped part way. WebKit has held a `steps()` frame at 20% before, and the launch lands on that sign.

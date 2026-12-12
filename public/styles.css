@@ -585,21 +585,33 @@ dialog.qr-dialog { background: #fff; color: #0E1630; width: min(100vw, 560px); m
 @keyframes letter-on { 0% { fill-opacity: 0; } 1% { fill-opacity: 1; } 50% { fill-opacity: .2; } 100% { fill-opacity: 1; } }
 /* The rays burst out, blink as in the videos, and stay on. */
 @keyframes rays-on { 0% { opacity: 0; } .1% { opacity: 1; } 18.4% { opacity: 0; } 23.7% { opacity: 1; } 57.9% { opacity: 0; } 100% { opacity: 1; } }
-/* Before it lights, the launch copy shows the dark tubes only (as the launch screen does); the lit copy replaces it at play time.
-   The header's sign stays lit and still once the launch copy has played. */
-.boot-dark .logo-on { visibility: hidden; }
+/* The header's sign stays lit and still once the app's launch sign has played. */
 .logo-still, .logo-still * { animation: none !important; }
 /* The iPhone app's launch: the same sign, full screen, lined up with the launch screen (ios-app/scripts/make-icons.mjs
-   draws the dark tubes 38% of the longer side wide, centred, on this background, and iOS scales it to fill). */
-/* The backdrop is its own layer so it can fade while the lit sign flies, whole, into the header's sign (app.js bootSign). */
+   draws the dark tubes 38% of the longer side wide, centred, on this background, and iOS scales it to fill).
+   The backdrop is its own layer so it can fade while the lit sign flies, whole, into the header's sign (app.js bootSign). */
 .boot-sign { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; overflow: hidden; transition: opacity .4s ease; }
 .boot-backdrop { position: absolute; inset: 0; overflow: hidden; background: #080c1f; }
 .boot-backdrop::before { content: ''; position: absolute; left: 50%; top: 50%; width: 100vmax; height: 100vmax; transform: translate(-50%, -50%);
   background: radial-gradient(circle at 55% 52%, #1a2452 0%, #0e1630 52%, #080c1f 100%); }
-.boot-sign .logo { position: relative; width: 38vmax; height: auto; transform-origin: 0 0; }
 .boot-sign.done { opacity: 0; pointer-events: none; }
 .boot-sign.flying { pointer-events: none; }
-.boot-sign.flying .logo { will-change: transform; }
+/* The launch sign is baked (public/boot, scripts/make-boot-sign.mjs): one picture per part of the header's sign, in paint
+   order, in a box the shape of the header's viewBox. Drawn live, its SVG glows made WebKit redraw ~2000-pixel-wide filters
+   on the CPU at every strike, which stuttered full screen on an iPhone (user, 2026-12-12). The lighting below is the header's
+   (tube-on, rays-on, same delays), on each picture's opacity, which the GPU changes without redrawing anything. */
+.boot-art { position: relative; width: 38vmax; transform-origin: 0 0; }
+.boot-part { position: absolute; background-repeat: no-repeat; }
+.boot-lit { opacity: 0; will-change: opacity; }
+.boot-art.lighting .boot-lit { opacity: 1; animation: tube-on .096s steps(1, end) backwards; }
+.boot-art.lighting .boot-mug { animation-delay: .06s; }
+.boot-art.lighting .boot-arc-1 { animation-delay: .6s; } .boot-art.lighting .boot-arc-2 { animation-delay: .81s; }
+.boot-art.lighting .boot-arc-3 { animation-delay: 1.02s; } .boot-art.lighting .boot-arc-4 { animation-delay: 1.23s; }
+.boot-art.lighting .boot-letter-1 { animation-delay: 1.32s; } .boot-art.lighting .boot-letter-2 { animation-delay: 1.416s; }
+.boot-art.lighting .boot-letter-3 { animation-delay: 1.512s; } .boot-art.lighting .boot-letter-4 { animation-delay: 1.608s; }
+.boot-art.lighting .boot-letter-5 { animation-delay: 1.704s; } .boot-art.lighting .boot-letter-6 { animation-delay: 1.8s; }
+.boot-art.lighting .boot-rays { animation: rays-on 2.28s steps(1, end) 2.4s backwards; }
+.boot-sign.flying .boot-art { will-change: transform; }
 /* While the launch sign is up, the header's sign waits unseen in its spot (still drawn, so it is ready), so there is never a
    second sign on screen; the two cross-fade as the launch sign lands. */
 .topbar .logo.boot-waiting { opacity: 0; }

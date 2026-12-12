@@ -5282,20 +5282,22 @@ watchVersionPress();
 loadAppInfo();
 
 // The iPhone app's launch: the launch screen shows the sign's dark tubes; the page puts the same dark sign in the same place,
-// hides the launch screen, lights the sign as in the marketing videos (styles.css, .boot-sign), and once every part is lit,
-// glides it into the header's sign in the top left while the dark backdrop fades. A tap skips ahead. Once per app launch,
+// hides the launch screen, lights the sign as in the marketing videos, and once every part is lit, glides it into the header's
+// sign in the top left while the dark backdrop fades, cross-fading into it at the end. A tap skips ahead. Once per app launch,
 // never in a browser and not under reduced motion. Guards against what made it glitch (user, 2026-12-11 and 2026-12-12):
-// - The word is in Pacifico: the sign waits for the font (at most 1.2 s), so letters never pop in or swap mid-animation.
+// - The sign is baked (public/boot, scripts/make-boot-sign.mjs): one picture per part, switched on by opacity and moved by a
+//   transform, so the GPU plays it without redrawing. Drawn live, its SVG glows were redrawn on the CPU at every strike, about
+//   15 times the header's size: smooth in a browser's header, a stutter full screen in the app.
+// - It waits for the picture and the header's font (Pacifico), until 2.6 s after the page began (at least 0.4 s), so it lights
+//   before the launch screen's own 4 s limit; otherwise it is skipped rather than popping in late. The picture's name carries
+//   its hash and it may be kept for good, so only the first launch after a change of sign downloads it (370 KB).
 // - The launch screen hides itself after 4 s (capacitor.config.json). A page that only got here after ~3 s (a slow start of the
 //   server) has already shown the app, so the sign is skipped rather than covering it.
-// - The lit sign is a fresh copy put in at play time, so its animations start from their first frame. Pausing and resuming
-//   them (as before) is unreliable for SVG in WebKit.
 // - It starts after the launch screen's 150 ms fade, so the first strikes aren't half hidden.
-// - It waits for its own animations to end (the rays blink until 4.68 s) instead of a fixed 3 s, which cut the rays off
-//   mid-blink and faded the sign out halfway up the screen while the header's sign appeared in the corner.
-// - The header's sign waits hidden in its spot until the launch sign lands on it, so there is only ever one sign, and it is
-//   shown lit and still, so it doesn't play a second time. The flight moves the sign as one layer (transform only).
-// What happened is added to the app's visit record (bootNote), so a report of "it looks wrong" can be matched.
+// - It waits for its own animations to end (the rays blink until 4.68 s) before it flies.
+// - The header's sign is a fresh copy that never animates, waiting unseen in its spot until the launch sign lands on it.
+// - Nothing takes focus while it plays: a focused field opens the keyboard and slides the page up under it.
+// What happened, with frame timing, is added to the app's visit record (bootNote), so "it looks wrong" can be matched.
 // A screen that opens on a text field puts the cursor there on a computer. On a phone or in the app it doesn't: focusing a
 // field there opens the keyboard unasked, covers half the screen and slides the page up (user screenshot, 2026-12-12, where it
 // dragged the launch sign up under the clock). A tap on the field brings the keyboard and saved passwords as usual.
@@ -5305,6 +5307,30 @@ function autoFocus(selector) {
 }
 
 let bootNote = '';
+const percent = value => `${Math.round(value * 1e5) / 1e3}%`;
+// Puts the baked sign's parts into the box: each a window onto its piece of the one picture.
+async function loadBootArt(art) {
+  const layout = await (await fetch('/boot/sign.json', { cache: 'no-cache' })).json();
+  if (!/^\/boot\/sign-[0-9a-f]{10}\.webp$/.test(layout.image) || !Array.isArray(layout.layers)) throw new Error('Launch sign layout not understood.');
+  const image = new Image();
+  image.src = layout.image;
+  await image.decode();
+  art.style.aspectRatio = layout.aspect;
+  for (const layer of layout.layers) {
+    if (!/^(off|mug|rays|arc-[1-4]|letter-[1-6])$/.test(layer.part)) continue;
+    const part = document.createElement('div');
+    part.className = `boot-part boot-${layer.part}${layer.part === 'off' ? '' : ' boot-lit'}`;
+    const spareX = layout.width - layer.sw;
+    const spareY = layout.height - layer.sh;
+    Object.assign(part.style, {
+      left: percent(layer.x), top: percent(layer.y), width: percent(layer.w), height: percent(layer.h),
+      backgroundImage: `url("${layout.image}")`,
+      backgroundSize: `${percent(layout.width / layer.sw)} ${percent(layout.height / layer.sh)}`,
+      backgroundPosition: `${spareX ? percent(layer.sx / spareX) : '0%'} ${spareY ? percent(layer.sy / spareY) : '0%'}`,
+    });
+    art.append(part);
+  }
+}
 function bootSign() {
   if (!nativeApp) return;
   let shown = false;
@@ -5324,23 +5350,21 @@ function bootSign() {
   still.classList.add('logo-still', 'boot-waiting');
   sign.replaceWith(still);
   sign = still;
-  const copy = () => { const node = sign.cloneNode(true); node.classList.remove('boot-waiting', 'logo-still'); node.querySelector('defs')?.remove(); return node; };
   const boot = document.createElement('div');
   boot.className = 'boot-sign';
   boot.setAttribute('aria-hidden', 'true');
   const backdrop = document.createElement('div');
   backdrop.className = 'boot-backdrop';
-  // Dark tubes only, matching the launch screen. The copies share the header's filters by id, so they drop their own <defs>.
-  const dark = copy();
-  dark.classList.add('boot-dark');
-  boot.append(backdrop, dark);
+  const art = document.createElement('div');
+  art.className = 'boot-art';
+  boot.append(backdrop, art);
   document.body.append(boot);
   // Nothing takes focus while the sign is up: a focused field would open the keyboard and slide the page under it.
   const keepKeyboardDown = event => { if (event.target instanceof Element && event.target.matches('input, textarea, select')) event.target.blur(); };
   document.addEventListener('focusin', keepKeyboardDown, true);
   if (document.activeElement?.matches?.('input, textarea, select')) document.activeElement.blur();
   let over = false;
-  let lit = null;
+  let lit = false;
   // Frame timing on this phone, by phase, for the visit record: a stutter shows as long gaps between frames.
   const gaps = { lighting: [], flight: [] };
   let phase = null;
@@ -5352,9 +5376,9 @@ function bootSign() {
     if (!landed) requestAnimationFrame(tick);
   };
   const timing = list => list.length ? `${list.length} frames, slowest ${Math.round(Math.max(...list))} ms, ${list.filter(gap => gap > 50).length} over 50 ms` : 'no frames';
-  const dimParts = node => [...node.querySelectorAll('.logo-mug, .logo-arc, .logo-rays, .logo-word tspan')]
-    .filter(part => Number(getComputedStyle(part)[part.tagName === 'tspan' ? 'fillOpacity' : 'opacity']) < 0.99).length;
-  let copyDim = null;
+  const opacityOf = part => Number(getComputedStyle(part)[part.tagName === 'tspan' ? 'fillOpacity' : 'opacity']);
+  const dimParts = parts => [...parts].filter(part => opacityOf(part) < 0.99).length;
+  let artDim = null;
   const land = () => {
     if (landed) return;
     landed = true;
@@ -5362,9 +5386,9 @@ function bootSign() {
     sign.classList.remove('boot-waiting');
     for (const animation of sign.getAnimations?.() ?? []) animation.cancel();
     boot.remove();
-    if (lit) bootNote += `, landed at ${seconds(performance.now())}; lighting ${timing(gaps.lighting)}; flight ${timing(gaps.flight)}; dim parts: launch sign ${copyDim ?? '?'}, header ${dimParts(sign)}`;
+    if (lit) bootNote += `, landed at ${seconds(performance.now())}; lighting ${timing(gaps.lighting)}; flight ${timing(gaps.flight)}; dim parts: launch sign ${artDim ?? '?'}, header ${dimParts(sign.querySelectorAll('.logo-mug, .logo-arc, .logo-rays, .logo-word tspan'))}`;
   };
-  // Without a lit sign to move (no font, or a tap before it lit): fade out and show the header's sign.
+  // Without a lit sign to move (not loaded in time, or a tap before it lit): fade out and show the header's sign.
   const fade = () => {
     if (over) return;
     over = true;
@@ -5377,21 +5401,20 @@ function bootSign() {
   const fly = () => {
     if (over) return;
     over = true;
-    lit.classList.add('logo-still');
-    copyDim = dimParts(lit);
-    const from = lit.getBoundingClientRect();
+    artDim = dimParts(art.querySelectorAll('.boot-lit'));
+    const from = art.getBoundingClientRect();
     const to = sign.getBoundingClientRect();
-    if (!from.width || !to.width || !lit.animate) { land(); return; }
+    if (!from.width || !to.width || !art.animate) { land(); return; }
     boot.classList.add('flying');
     phase = 'flight';
     const flight = { duration: 900, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' };
-    const move = lit.animate([{ transform: 'none' }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})` }], flight);
+    const move = art.animate([{ transform: 'none' }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})` }], flight);
     backdrop.animate([{ opacity: 1 }, { opacity: 0 }], flight);
     // The last fifth of a second, while it is all but in place, the flying sign hands over to the header's: a cross-fade, so
     // no single frame swaps one drawing for the other.
     const handOver = { duration: 200, delay: flight.duration - 200, easing: 'linear', fill: 'forwards' };
     sign.animate([{ opacity: 0 }, { opacity: 1 }], handOver);
-    lit.animate([{ opacity: 1 }, { opacity: 0 }], handOver);
+    art.animate([{ opacity: 1 }, { opacity: 0 }], handOver);
     move.finished.then(land, land);
     setTimeout(land, flight.duration + 600);
   };
@@ -5401,20 +5424,24 @@ function bootSign() {
     if (lit) fly(); else fade();
   }, { once: true });
   const font = document.fonts?.load ? document.fonts.load('74px Pacifico').catch(() => []) : Promise.resolve([]);
-  Promise.race([font, wait(1200)]).then(() => {
+  const artReady = loadBootArt(art).then(() => true, error => { reportError('native', error, { where: 'launch sign' }); return false; });
+  let artLoaded = false;
+  artReady.then(ok => { artLoaded = ok; });
+  Promise.race([Promise.all([font, artReady]), wait(Math.max(400, 2600 - begun))]).then(() => {
     if (over) return;
     if (document.fonts?.check && !document.fonts.check('74px Pacifico')) { skip('font not ready'); fade(); return; }
+    if (!artLoaded) { skip(`picture not ready at ${seconds(performance.now())}`); fade(); return; }
     hideSplash();
     setTimeout(() => {
       if (over) return;
-      lit = copy();
-      dark.replaceWith(lit);
+      art.classList.add('lighting');
+      lit = true;
       phase = 'lighting';
       requestAnimationFrame(tick);
       bootNote = `launch sign played (page ${seconds(begun)}, lit at ${seconds(performance.now())})`;
       // Every part strikes on in turn; the last, the rays, settles at 4.68 s. Wait for them all (at most 6 s, in case one
       // never reports), rest lit for a moment, then fly.
-      const lighting = lit.getAnimations ? lit.getAnimations({ subtree: true }) : [];
+      const lighting = art.getAnimations ? art.getAnimations({ subtree: true }) : [];
       const allLit = lighting.length ? Promise.all(lighting.map(animation => animation.finished.catch(() => {}))) : wait(4700);
       Promise.race([allLit, wait(6000)]).then(() => wait(350)).then(fly);
     }, 200);
