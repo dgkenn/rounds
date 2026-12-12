@@ -42,6 +42,13 @@ test('in the iPhone app nothing sits under the status bar, the Dynamic Island or
   await expect(page.locator('.topbar .brand')).toBeVisible();
   expect(await page.evaluate(() => getComputedStyle(document.querySelector('.topbar')).paddingTop)).toBe(`${top}px`);
   expect(under(await pinned(page))).toEqual([]);
+  // The keyboard's "Skip to workspace" link is fully off screen until it has focus (it used to peek out under the clock),
+  // and with focus it sits below the status bar.
+  const skip = page.locator('.skip-link');
+  expect((await skip.boundingBox()).y + (await skip.boundingBox()).height).toBeLessThanOrEqual(0);
+  await skip.focus();
+  await expect.poll(async () => (await skip.boundingBox()).y).toBeGreaterThanOrEqual(top);
+  await skip.blur();
 
   // Scrolled: the sticky bar still keeps its content below the status bar.
   await page.evaluate(() => window.scrollTo(0, 600));
@@ -96,7 +103,8 @@ test('in the iPhone app, the launch plays the sign once, full screen, then shows
   expect(Math.abs(box.width - 0.38 * height)).toBeLessThan(2);
   expect(Math.abs(box.x + box.width / 2 - width / 2)).toBeLessThan(2);
   expect(Math.abs(box.y + box.height / 2 - height / 2)).toBeLessThan(2);
-  await expect(boot).toHaveCount(0, { timeout: 5000 });
+  // Changed 2026-12-12: the sign now finishes (rays settle at 4.68 s) and flies to the header (0.9 s), so it is up ~6.3 s, not 3.
+  await expect(boot).toHaveCount(0, { timeout: 8000 });
   await expect(page.locator('.topbar .brand')).toBeVisible();
   // The header's sign is lit and still, not playing a second time.
   expect(await page.locator('.topbar .logo').evaluate((node) => node.classList.contains('logo-still') && node.getAnimations({ subtree: true }).length)).toBe(0);
@@ -105,6 +113,67 @@ test('in the iPhone app, the launch plays the sign once, full screen, then shows
   await page.waitForTimeout(400);
   await expect(page.locator('.boot-sign')).toHaveCount(0);
   expect(await calls(page)).toContain('SplashScreen.hide');
+});
+
+// Changed 2026-12-12 (user: "takes place halfway up my screen then glitches… should complete the logo then move to its spot in
+// the top left corner"): the sign used to fade out at 3 s while its rays were still blinking (they run to 4.68 s), and the
+// header's sign showed up in the corner at the same time. Now it finishes, then flies into the header's sign.
+test('in the iPhone app, the launch sign finishes lighting, then glides into the header sign’s spot in the top left', async ({ browser }) => {
+  const page = await iphone(browser);
+  await page.addInitScript(fakeApp);
+  // Record every frame: where the lit sign is, whether its rays are lit, whether the header's sign shows, the backdrop.
+  await page.addInitScript(() => {
+    window.bootFrames = [];
+    const frame = () => {
+      const sign = document.querySelector('.boot-sign .logo:not(.boot-dark)');
+      const header = document.querySelector('.topbar .logo');
+      if (sign) {
+        const box = sign.getBoundingClientRect();
+        const rays = sign.querySelector('.logo-rays');
+        window.bootFrames.push({ at: performance.now(), x: box.x, y: box.y, width: box.width,
+          rays: Number(getComputedStyle(rays).opacity), running: sign.getAnimations({ subtree: true }).filter((one) => one.playState === 'running' && one.animationName).length,
+          header: header ? getComputedStyle(header).visibility : 'none',
+          backdrop: Number(getComputedStyle(document.querySelector('.boot-backdrop')).opacity) });
+      }
+      if (!window.bootDone) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    new MutationObserver(() => { if (window.bootSeen && !document.querySelector('.boot-sign')) window.bootDone = true; })
+      .observe(document, { childList: true, subtree: true });
+  });
+  await page.goto(address);
+  await expect(page.locator('.boot-sign .logo:not(.boot-dark)')).toHaveCount(1);
+  await expect(page.locator('.boot-sign')).toHaveCount(0, { timeout: 8000 });
+  const frames = await page.evaluate(() => window.bootFrames);
+  const target = await page.locator('.topbar .logo').boundingBox();
+  const [first] = frames;
+  const moving = frames.findIndex((frame) => Math.abs(frame.x - first.x) > 0.5 || Math.abs(frame.width - first.width) > 0.5);
+  expect(moving).toBeGreaterThan(0);
+  // It really lit up in front of the guest: the rays started dark and the strikes were running.
+  expect(first.rays).toBeLessThan(0.5);
+  expect(frames.some((frame) => frame.running > 0)).toBe(true);
+  // It doesn't move until the whole sign has lit: rays on, no lighting animation still running.
+  expect(frames[moving]).toMatchObject({ rays: 1, running: 0 });
+  expect(frames[moving].at - first.at).toBeGreaterThan(4500);
+  // One sign at a time: the header's sign stays hidden while the launch sign is up, and shows once it has landed.
+  expect(frames.every((frame) => frame.header === 'hidden')).toBe(true);
+  await expect(page.locator('.topbar .logo')).toHaveCSS('visibility', 'visible');
+  // A glide, not a jump: it takes at least half a second, every frame moves it toward the corner (never back),
+  // and no single frame covers more than a quarter of the way.
+  const flight = frames.slice(moving - 1);
+  expect(flight.at(-1).at - flight[0].at).toBeGreaterThan(500);
+  const distance = Math.hypot(first.x - target.x, first.y - target.y);
+  for (let index = 1; index < flight.length; index += 1) {
+    const step = Math.hypot(flight[index].x - flight[index - 1].x, flight[index].y - flight[index - 1].y);
+    expect(step).toBeLessThan(distance / 4);
+    expect(flight[index].width).toBeLessThanOrEqual(flight[index - 1].width + 0.01);
+  }
+  // It lands exactly on the header's sign, and the dark backdrop has faded by then.
+  const last = flight.at(-1);
+  expect(Math.abs(last.x - target.x)).toBeLessThan(1.5);
+  expect(Math.abs(last.y - target.y)).toBeLessThan(1.5);
+  expect(Math.abs(last.width - target.width)).toBeLessThan(1.5);
+  expect(last.backdrop).toBeLessThan(0.1);
 });
 
 test('in the iPhone app, a page that arrives after the launch screen has gone, or without its font, skips the sign', async ({ browser }) => {

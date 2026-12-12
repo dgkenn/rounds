@@ -158,7 +158,8 @@ for (const target of targets) {
 }
 
 // The iPhone app's launch sign (bootSign in app.js), in WebKit with a stand-in for the app's native bridge: frames over its first
-// 4 seconds, when the launch screen was hidden, and whether the sign lit and then got out of the way. Not the real app: no
+// 7 seconds (lighting, then the flight into the header's sign), when the launch screen was hidden, whether the sign lit, and
+// where its last frame landed against the header's sign. Not the real app: no
 // launch screen is drawn here, and the page comes from this server, not over the phone's network.
 if (engines.includes('webkit')) {
   const browser = await webkit.launch();
@@ -170,6 +171,14 @@ if (engines.includes('webkit')) {
         window.nativeCalls.push({ call: `${plugin}.${method}`, at: Math.round(performance.now()), font: document.fonts.check('74px Pacifico') });
         return Promise.resolve({});
       } };
+    // The launch sign's position on every frame, to see where it landed.
+    window.bootLast = null;
+    const frame = () => {
+      const sign = document.querySelector('.boot-sign .logo:not(.boot-dark)');
+      if (sign) { const box = sign.getBoundingClientRect(); window.bootLast = { x: box.x, y: box.y, width: box.width }; }
+      if (performance.now() < 12_000) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   });
   const page = await context.newPage();
   const result = { target: 'webkit-iphone-app-launch', engine: 'webkit', version: browser.version(), problems: [], notes: [], screenshots: [], reports: [] };
@@ -179,7 +188,7 @@ if (engines.includes('webkit')) {
     const started = Date.now();
     await page.goto(url, { waitUntil: 'commit', timeout: 90_000 });
     let litAt = null;
-    for (const at of [250, 600, 1000, 1400, 1900, 2500, 3200, 4000]) {
+    for (const at of [250, 600, 1000, 1400, 1900, 2500, 3200, 4000, 4800, 5300, 5600, 5900, 6200, 7000]) {
       const wait = at - (Date.now() - started);
       if (wait > 0) await page.waitForTimeout(wait);
       const file = `webkit-iphone-app-launch-${at}ms.png`;
@@ -187,13 +196,21 @@ if (engines.includes('webkit')) {
       result.screenshots.push(file);
       if (litAt === null && await page.locator('.boot-sign .logo:not(.boot-dark)').count()) litAt = at;
     }
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(1500);
     const calls = await page.evaluate(() => window.nativeCalls.filter((entry) => entry.call === 'SplashScreen.hide'));
-    result.launch = { splashHidden: calls, litBy: litAt, overlayLeft: await page.locator('.boot-sign').count() };
+    const landing = await page.evaluate(() => {
+      const header = document.querySelector('.topbar .logo').getBoundingClientRect();
+      const last = window.bootLast;
+      return last && { off: Math.round(Math.max(Math.abs(last.x - header.x), Math.abs(last.y - header.y), Math.abs(last.width - header.width)) * 10) / 10,
+        headerShown: getComputedStyle(document.querySelector('.topbar .logo')).visibility === 'visible' };
+    });
+    result.launch = { splashHidden: calls, litBy: litAt, overlayLeft: await page.locator('.boot-sign').count(), landing };
+    if (landing && landing.off > 2) result.problems.push(`launch: the sign landed ${landing.off} px off the header's sign`);
+    if (landing && !landing.headerShown) result.problems.push('launch: the header sign stayed hidden after the launch');
     if (!calls.length) result.problems.push('launch: the launch screen was never hidden');
     else if (!calls[0].font) result.problems.push('launch: the launch screen was hidden before the Pacifico font was in');
     if (litAt === null) result.problems.push('launch: the sign never lit');
-    if (result.launch.overlayLeft) result.problems.push('launch: the sign still covers the app after 5 s');
+    if (result.launch.overlayLeft) result.problems.push('launch: the sign still covers the app after 8.5 s');
   } catch (error) {
     result.problems.push(`check failed: ${String(error.message).split('\n')[0].slice(0, 300)}`);
   }
@@ -212,7 +229,7 @@ for (const result of results) {
 const lines = [`# Browser check: ${live ? url : 'this commit on a local server'}`, '', `Taken ${new Date().toISOString()}${process.env.GITHUB_SHA ? ` at ${process.env.GITHUB_SHA.slice(0, 7)}` : ''}.`, ''];
 for (const result of results) {
   lines.push(`## ${result.target} (${result.engine} ${result.version})`, '');
-  if (result.launch) lines.push(`Launch: launch screen hidden at ${result.launch.splashHidden.map((entry) => `${entry.at} ms (font ${entry.font ? 'in' : 'missing'})`).join(', ') || 'never'}, lit by the ${result.launch.litBy ?? 'never'} ms frame`, '');
+  if (result.launch) lines.push(`Launch: launch screen hidden at ${result.launch.splashHidden.map((entry) => `${entry.at} ms (font ${entry.font ? 'in' : 'missing'})`).join(', ') || 'never'}, lit by the ${result.launch.litBy ?? 'never'} ms frame, landed ${result.launch.landing ? `${result.launch.landing.off} px from the header's sign` : 'nowhere'}`, '');
   if (result.logo) lines.push(`Logo: parts lit ${result.logo.litParts}, lit share ${result.logo.litShare}, font ${result.logo.pacifico ? 'loaded' : 'missing'}, animations ${result.logo.animations.join(' ') || 'none'}`, '');
   lines.push(...(result.problems.length ? result.problems.map((problem) => `- PROBLEM ${problem}`) : ['- no problems']), '');
   lines.push(`Screenshots: ${result.screenshots.join(', ')}`, '');

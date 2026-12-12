@@ -5280,16 +5280,19 @@ watchVersionPress();
 loadAppInfo();
 
 // The iPhone app's launch: the launch screen shows the sign's dark tubes; the page puts the same dark sign in the same place,
-// hides the launch screen, and then lights the sign as in the marketing videos (styles.css, .boot-sign), then fades out. A tap
-// skips it. Once per app launch, never in a browser and not under reduced motion. Guards against what made it glitch
-// (user, 2026-12-11):
+// hides the launch screen, lights the sign as in the marketing videos (styles.css, .boot-sign), and once every part is lit,
+// glides it into the header's sign in the top left while the dark backdrop fades. A tap skips ahead. Once per app launch,
+// never in a browser and not under reduced motion. Guards against what made it glitch (user, 2026-12-11 and 2026-12-12):
 // - The word is in Pacifico: the sign waits for the font (at most 1.2 s), so letters never pop in or swap mid-animation.
 // - The launch screen hides itself after 4 s (capacitor.config.json). A page that only got here after ~3 s (a slow start of the
 //   server) has already shown the app, so the sign is skipped rather than covering it.
 // - The lit sign is a fresh copy put in at play time, so its animations start from their first frame. Pausing and resuming
 //   them (as before) is unreliable for SVG in WebKit.
 // - It starts after the launch screen's 150 ms fade, so the first strikes aren't half hidden.
-// - The header's sign is shown lit and still afterwards, so it doesn't play a second time under the fading copy.
+// - It waits for its own animations to end (the rays blink until 4.68 s) instead of a fixed 3 s, which cut the rays off
+//   mid-blink and faded the sign out halfway up the screen while the header's sign appeared in the corner.
+// - The header's sign waits hidden in its spot until the launch sign lands on it, so there is only ever one sign, and it is
+//   shown lit and still, so it doesn't play a second time. The flight moves the sign as one layer (transform only).
 // What happened is added to the app's visit record (bootNote), so a report of "it looks wrong" can be matched.
 let bootNote = '';
 function bootSign() {
@@ -5299,39 +5302,70 @@ function bootSign() {
   const hideSplash = () => native('SplashScreen', 'hide', { fadeOutDuration: 150 }).catch(error => reportError('native', error, { where: 'launch screen' }));
   const sign = document.querySelector('.topbar .logo');
   const seconds = value => `${(value / 1000).toFixed(1)} s`;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const begun = performance.now();
   const skip = reason => { bootNote = `launch sign skipped: ${reason}`; hideSplash(); };
   if (shown) return skip('already shown');
   if (!sign || matchMedia('(prefers-reduced-motion: reduce)').matches) return skip('reduced motion');
   if (begun > 3000) return skip(`page ready at ${seconds(begun)}`);
-  const copy = () => { const node = sign.cloneNode(true); node.querySelector('defs')?.remove(); return node; };
+  const copy = () => { const node = sign.cloneNode(true); node.classList.remove('boot-waiting', 'logo-still'); node.querySelector('defs')?.remove(); return node; };
   const boot = document.createElement('div');
   boot.className = 'boot-sign';
   boot.setAttribute('aria-hidden', 'true');
+  const backdrop = document.createElement('div');
+  backdrop.className = 'boot-backdrop';
   // Dark tubes only, matching the launch screen. The copies share the header's filters by id, so they drop their own <defs>.
   const dark = copy();
   dark.classList.add('boot-dark');
-  boot.append(dark);
+  boot.append(backdrop, dark);
   document.body.append(boot);
+  sign.classList.add('logo-still', 'boot-waiting');
   let over = false;
-  const finish = () => {
+  let lit = null;
+  const land = () => { sign.classList.remove('boot-waiting'); boot.remove(); };
+  // Without a lit sign to move (no font, or a tap before it lit): fade out and show the header's sign.
+  const fade = () => {
     if (over) return;
     over = true;
+    sign.classList.remove('boot-waiting');
     boot.classList.add('done');
     setTimeout(() => boot.remove(), 450);
   };
-  boot.addEventListener('pointerdown', () => { if (!bootNote) bootNote = 'launch sign skipped: tapped'; hideSplash(); finish(); }, { once: true });
-  const font = document.fonts?.load ? document.fonts.load('74px Pacifico').catch(() => []) : Promise.resolve([]);
-  Promise.race([font, new Promise(resolve => setTimeout(resolve, 1200))]).then(() => {
+  const fly = () => {
     if (over) return;
-    if (document.fonts?.check && !document.fonts.check('74px Pacifico')) { skip('font not ready'); finish(); return; }
+    over = true;
+    lit.classList.add('logo-still');
+    const from = lit.getBoundingClientRect();
+    const to = sign.getBoundingClientRect();
+    if (!from.width || !to.width || !lit.animate) { land(); return; }
+    boot.classList.add('flying');
+    const timing = { duration: 900, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' };
+    const move = lit.animate([{ transform: 'none' }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})` }], timing);
+    backdrop.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    move.finished.then(land, land);
+    setTimeout(land, timing.duration + 600);
+    bootNote += `, landed at ${seconds(performance.now() + timing.duration)}`;
+  };
+  boot.addEventListener('pointerdown', () => {
+    if (!bootNote) bootNote = 'launch sign skipped: tapped';
+    hideSplash();
+    if (lit) fly(); else fade();
+  }, { once: true });
+  const font = document.fonts?.load ? document.fonts.load('74px Pacifico').catch(() => []) : Promise.resolve([]);
+  Promise.race([font, wait(1200)]).then(() => {
+    if (over) return;
+    if (document.fonts?.check && !document.fonts.check('74px Pacifico')) { skip('font not ready'); fade(); return; }
     hideSplash();
     setTimeout(() => {
       if (over) return;
-      dark.replaceWith(copy());
-      sign.classList.add('logo-still');
+      lit = copy();
+      dark.replaceWith(lit);
       bootNote = `launch sign played (page ${seconds(begun)}, lit at ${seconds(performance.now())})`;
-      setTimeout(finish, 3000);
+      // Every part strikes on in turn; the last, the rays, settles at 4.68 s. Wait for them all (at most 6 s, in case one
+      // never reports), rest lit for a moment, then fly.
+      const lighting = lit.getAnimations ? lit.getAnimations({ subtree: true }) : [];
+      const allLit = lighting.length ? Promise.all(lighting.map(animation => animation.finished.catch(() => {}))) : wait(4700);
+      Promise.race([allLit, wait(6000)]).then(() => wait(350)).then(fly);
     }, 200);
   });
 }

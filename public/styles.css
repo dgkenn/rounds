@@ -73,7 +73,7 @@ p { text-wrap: pretty; }
 .stack { display: grid; gap: 16px; align-content: start; }
 .wide { width: 100%; }
 .fine-print { color: var(--muted); font-size: .85rem; }
-.skip-link { position: fixed; z-index: 8; left: 12px; top: calc(10px + var(--safe-top)); transform: translateY(-150%); padding: 8px 16px; background: var(--amber); color: var(--amber-ink); border-radius: var(--r-control); }
+.skip-link { position: fixed; z-index: 8; left: 12px; top: calc(10px + var(--safe-top)); transform: translateY(calc(-100% - 14px - var(--safe-top))); padding: 8px 16px; background: var(--amber); color: var(--amber-ink); border-radius: var(--r-control); }
 .skip-link:focus { transform: translateY(0); }
 
 /* Header */
@@ -591,11 +591,17 @@ dialog.qr-dialog { background: #fff; color: #0E1630; width: min(100vw, 560px); m
 .logo-still, .logo-still * { animation: none !important; }
 /* The iPhone app's launch: the same sign, full screen, lined up with the launch screen (ios-app/scripts/make-icons.mjs
    draws the dark tubes 38% of the longer side wide, centred, on this background, and iOS scales it to fill). */
-.boot-sign { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; overflow: hidden; background: #080c1f; transition: opacity .4s ease; }
-.boot-sign::before { content: ''; position: absolute; left: 50%; top: 50%; width: 100vmax; height: 100vmax; transform: translate(-50%, -50%);
+/* The backdrop is its own layer so it can fade while the lit sign flies, whole, into the header's sign (app.js bootSign). */
+.boot-sign { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; overflow: hidden; transition: opacity .4s ease; }
+.boot-backdrop { position: absolute; inset: 0; overflow: hidden; background: #080c1f; }
+.boot-backdrop::before { content: ''; position: absolute; left: 50%; top: 50%; width: 100vmax; height: 100vmax; transform: translate(-50%, -50%);
   background: radial-gradient(circle at 55% 52%, #1a2452 0%, #0e1630 52%, #080c1f 100%); }
-.boot-sign .logo { position: relative; width: 38vmax; height: auto; }
+.boot-sign .logo { position: relative; width: 38vmax; height: auto; transform-origin: 0 0; }
 .boot-sign.done { opacity: 0; pointer-events: none; }
+.boot-sign.flying { pointer-events: none; }
+.boot-sign.flying .logo { will-change: transform; }
+/* While the launch sign is up, the header's sign waits hidden in its spot, so there is never a second sign on screen. */
+.topbar .logo.boot-waiting { visibility: hidden; }
 /* The rest of the app borrows the glow for one thing only: the primary action. Tabs mark the current one with the underline. */
 .btn-primary { box-shadow: 0 0 14px rgba(92, 225, 230, .35); }
 @media (prefers-reduced-motion: reduce) { .logo, .logo * { animation: none !important; } .logo-mug, .logo-arc, .logo-rays { opacity: 1; } .logo-word tspan { fill-opacity: 1; } }

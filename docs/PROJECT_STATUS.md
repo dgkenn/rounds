@@ -2,6 +2,30 @@
 
 **Disposition:** the local rehearsal milestone is functionally complete as a **simulation**. Production, live payments, a real POS and external hosting remain blocked (see [RELEASE_GATES.md](RELEASE_GATES.md)).
 
+## The launch sign finishes, then flies into the header (2026-12-12, user report: "takes place halfway up my screen then glitches")
+
+- **Why it glitched:** the sign faded out at a fixed 3 s, but its rays blink on until 4.68 s. So it was cut off mid-blink in the middle of the screen, and the header's sign appeared in the corner while it faded.
+- **Now** (`bootSign` in `public/app.js`, `.boot-*` in `styles.css`):
+  - the sign waits until every part has lit (each animation's `finished`, capped at 6 s) and rests lit for 0.35 s;
+  - then it glides, as one layer (transform only, 0.9 s ease-in-out), into the header's sign in the top left, while the dark backdrop (now its own layer) fades;
+  - the header's sign waits hidden in its spot until the launch sign lands on it, so there is never a second sign;
+  - a tap during the lighting sends it straight to the flight. The launch now takes about 6.3 s instead of 3.4 s.
+- **Also fixed:** the keyboard's "Skip to workspace" link hid by moving up 1.5 times its height. Under the iPhone's 59 px status-bar offset that wasn't enough, and it peeked out under the clock. It now moves fully off screen.
+- **Tests** (`iphone-safe-area.spec`), recording every frame:
+  - it doesn't move until the rays are lit and no strike is running;
+  - it started dark and really animated;
+  - the header's sign is hidden throughout and shown after;
+  - it moves toward the corner on every frame, never more than a quarter of the way at once, over at least 0.5 s;
+  - it lands within 1.5 px of the header's sign, with the backdrop faded;
+  - the skip link is off screen until focused, and below the status bar when focused.
+- **Rule change:** the older launch test waited at most 5 s for the sign to go; it now waits 8 s, because the sign now finishes and flies.
+- **Mutation checks, each caught:**
+  - copying the header after marking it still (the copy came out already lit; the first version of the new test missed this, so it now also requires a dark start);
+  - the old fixed 3 s;
+  - the old skip-link offset.
+- **Frames:** Chromium frames at 0.3–7 s were checked by eye: lit in the middle, glide, a clean landing. The WebKit CI lane now saves frames to 7 s and reports how far the last frame landed from the header's sign.
+- **Not verified:** a real iPhone. Nothing native changed, so no new TestFlight build is needed; the app picks this up on its next launch.
+
 ## Review leftovers closed before real money (2026-12-12)
 
 The independent review's "Minor (deferred)" items ([ASTRA_REVIEW.md](ASTRA_REVIEW.md), Rounds Bridge review) and the untested refund decline on a held round, each checked against the current code. New tests are in `test/review-leftovers.test.mjs`. Each mutation below was applied to the guard, the named test file run red, and the code restored.
