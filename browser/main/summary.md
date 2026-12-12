@@ -1,10 +1,10 @@
 # Browser check: this commit on a local server
 
-Taken 2026-12-12T05:25:53.542Z at 5dc5339.
+Taken 2026-12-12T07:25:59.167Z at d083721.
 
 ## webkit-iphone (webkit 27.2)
 
-Logo: parts lit 12/12, lit share 0.726, font loaded, animations none
+Logo: parts lit 12/12, lit share 0.716, font loaded, animations none
 
 - no problems
 
@@ -12,7 +12,7 @@ Screenshots: webkit-iphone-logo-400ms.png, webkit-iphone-logo-1600ms.png, webkit
 
 ## webkit-desktop (webkit 27.2)
 
-Logo: parts lit 12/12, lit share 0.728, font loaded, animations none
+Logo: parts lit 12/12, lit share 0.706, font loaded, animations none
 
 - no problems
 
@@ -20,7 +20,7 @@ Screenshots: webkit-desktop-logo-400ms.png, webkit-desktop-logo-1600ms.png, webk
 
 ## chromium-phone (chromium 159.0.8154.6)
 
-Logo: parts lit 12/12, lit share 0.728, font loaded, animations none
+Logo: parts lit 12/12, lit share 0.715, font loaded, animations none
 
 - no problems
 
@@ -28,7 +28,7 @@ Screenshots: chromium-phone-logo-400ms.png, chromium-phone-logo-1600ms.png, chro
 
 ## webkit-iphone-app-launch (webkit 27.2)
 
-Launch: launch screen hidden at 234 ms (font in), lit by the 250 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
+Launch: launch screen hidden at 263 ms (font in), lit by the 250 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
 
 - no problems
 
