@@ -1,60 +1,44 @@
 {
   "url": "https://roundsdrinks.onrender.com",
-  "at": "2026-12-11T17:14:13.176Z",
-  "commit": "52401aeb0bb7a6613141802f707486fff111e88f",
+  "at": "2026-12-13T05:43:27.151Z",
+  "commit": "65c0953f5c31c7aed79293659757a3b61c629db3",
   "results": [
     {
       "target": "webkit-iphone",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [],
-      "notes": [],
-      "screenshots": [
-        "webkit-iphone-logo-400ms.png",
-        "webkit-iphone-logo-1600ms.png",
-        "webkit-iphone-logo-4500ms.png",
-        "webkit-iphone-home.png"
+      "problems": [
+        "HTTP 503: GET /",
+        "check failed: locator.screenshot: Timeout 30000ms exceeded."
       ],
-      "reports": [],
-      "logo": {
-        "beerFill": 1,
-        "animations": [
-          "logo-trace:finished",
-          "logo-drop:finished",
-          "logo-strike:finished",
-          "logo-write:finished"
-        ],
-        "ringFilter": "url(\"#neon-ring\")",
-        "reducedMotion": false,
-        "pacifico": true,
-        "litShare": 0.799
-      }
+      "notes": [],
+      "screenshots": [],
+      "reports": []
     },
     {
       "target": "webkit-desktop",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [],
+      "problems": [
+        "HTTP 503: GET /",
+        "HTTP 405: HEAD /"
+      ],
       "notes": [],
       "screenshots": [
         "webkit-desktop-logo-400ms.png",
         "webkit-desktop-logo-1600ms.png",
-        "webkit-desktop-logo-4500ms.png",
+        "webkit-desktop-logo-5000ms.png",
         "webkit-desktop-home.png"
       ],
       "reports": [],
       "logo": {
-        "beerFill": 1,
-        "animations": [
-          "logo-trace:finished",
-          "logo-drop:finished",
-          "logo-strike:finished",
-          "logo-write:finished"
-        ],
+        "litParts": "12/12",
+        "allLit": true,
+        "animations": [],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.812
+        "litShare": 0.706
       }
     },
     {
@@ -66,23 +50,58 @@
       "screenshots": [
         "chromium-phone-logo-400ms.png",
         "chromium-phone-logo-1600ms.png",
-        "chromium-phone-logo-4500ms.png",
+        "chromium-phone-logo-5000ms.png",
         "chromium-phone-home.png"
       ],
       "reports": [],
       "logo": {
-        "beerFill": 1,
-        "animations": [
-          "logo-trace:finished",
-          "logo-drop:finished",
-          "logo-strike:finished",
-          "logo-write:finished",
-          "letter-buzz:running"
-        ],
+        "litParts": "12/12",
+        "allLit": true,
+        "animations": [],
         "ringFilter": "url(\"#neon-ring\")",
         "reducedMotion": false,
         "pacifico": true,
-        "litShare": 0.769
+        "litShare": 0.716
+      }
+    },
+    {
+      "target": "webkit-iphone-app-launch",
+      "engine": "webkit",
+      "version": "27.2",
+      "problems": [],
+      "notes": [],
+      "screenshots": [
+        "webkit-iphone-app-launch-250ms.png",
+        "webkit-iphone-app-launch-600ms.png",
+        "webkit-iphone-app-launch-1000ms.png",
+        "webkit-iphone-app-launch-1400ms.png",
+        "webkit-iphone-app-launch-1900ms.png",
+        "webkit-iphone-app-launch-2500ms.png",
+        "webkit-iphone-app-launch-3200ms.png",
+        "webkit-iphone-app-launch-4000ms.png",
+        "webkit-iphone-app-launch-4800ms.png",
+        "webkit-iphone-app-launch-5300ms.png",
+        "webkit-iphone-app-launch-5600ms.png",
+        "webkit-iphone-app-launch-5900ms.png",
+        "webkit-iphone-app-launch-6200ms.png",
+        "webkit-iphone-app-launch-7000ms.png"
+      ],
+      "reports": [],
+      "launch": {
+        "splashHidden": [
+          {
+            "call": "SplashScreen.hide",
+            "at": 913,
+            "font": true
+          }
+        ],
+        "litBy": 1000,
+        "overlayLeft": 0,
+        "landing": {
+          "off": 0,
+          "headerShown": true
+        },
+        "report": "no visit record (0 reports read)"
       }
     }
   ]
