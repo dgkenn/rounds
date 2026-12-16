@@ -1,6 +1,6 @@
 {
   "url": "https://roundsdrinks.onrender.com",
-  "at": "2026-12-15T11:36:14.221Z",
+  "at": "2026-12-16T07:05:37.099Z",
   "commit": "65c0953f5c31c7aed79293659757a3b61c629db3",
   "results": [
     {
@@ -19,10 +19,7 @@
       "target": "webkit-desktop",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [
-        "HTTP 503: GET /",
-        "HTTP 405: HEAD /"
-      ],
+      "problems": [],
       "notes": [],
       "screenshots": [
         "webkit-desktop-logo-400ms.png",
@@ -91,11 +88,11 @@
         "splashHidden": [
           {
             "call": "SplashScreen.hide",
-            "at": 919,
+            "at": 1762,
             "font": true
           }
         ],
-        "litBy": 1000,
+        "litBy": 1900,
         "overlayLeft": 0,
         "landing": {
           "off": 0,
