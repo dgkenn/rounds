@@ -1,6 +1,6 @@
 # Browser check: https://roundsdrinks.onrender.com
 
-Taken 2026-12-16T07:05:37.098Z at 65c0953.
+Taken 2026-12-16T22:17:03.559Z at 65c0953.
 
 ## webkit-iphone (webkit 27.2)
 
@@ -13,7 +13,8 @@ Screenshots:
 
 Logo: parts lit 12/12, lit share 0.706, font loaded, animations none
 
-- no problems
+- PROBLEM HTTP 503: GET /
+- PROBLEM HTTP 405: HEAD /
 
 Screenshots: webkit-desktop-logo-400ms.png, webkit-desktop-logo-1600ms.png, webkit-desktop-logo-5000ms.png, webkit-desktop-home.png
 
@@ -27,7 +28,7 @@ Screenshots: chromium-phone-logo-400ms.png, chromium-phone-logo-1600ms.png, chro
 
 ## webkit-iphone-app-launch (webkit 27.2)
 
-Launch: launch screen hidden at 1762 ms (font in), lit by the 1900 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
+Launch: launch screen hidden at 903 ms (font in), lit by the 1000 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
 
 - no problems
 
