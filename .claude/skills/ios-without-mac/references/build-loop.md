@@ -60,6 +60,39 @@ Spend it well:
 4. Use `[test]` and `[shots]` only when they answer a question you have.
 5. When minutes run out, CI jobs fail to start with a billing or spending-limit message. Options: wait for the monthly reset, make the repo public, add a spending limit, or move macOS builds to Codemagic's free 500 M2 minutes (see alternatives.md).
 
+## When Macs are scarce or a fix drags on (learned the hard way, Dec 2026)
+
+A six-hour session taught these. Set them up before you need them.
+
+**Runner shortages.** GitHub's hosted macOS arm64 pool can drop a large share of jobs with "The job was not acquired by Runner of type hosted even after multiple attempts" (seen for weeks in late 2026). Each drop costs ~15 minutes before it is reported.
+- Ask for **as few Macs per push as possible**: build and unit tests in one job, not two.
+- Fall back by attempt: `runs-on: ${{ github.run_attempt >= 2 && 'macos-15-intel' || 'macos-15' }}`. Intel Macs sit in a different pool. For simulator UI tests, which are flaky on Intel, alternate arm images instead (`macos-15` and `macos-26`).
+- Re-run dropped jobs automatically with a small `workflow_run` workflow:
+  - Match the annotations `not acquired by Runner|runner lost communication with the server`.
+  - Back off 3 minutes per attempt.
+  - Skip the re-run when a newer run exists on the branch. Re-running an old run cancels the newer one through the concurrency group.
+  - Treat "already running" as success.
+  - It runs from the **default branch's** copy of the workflow.
+- **Never sit in a wait loop for hours.** If two attempts in a row are dropped, stop and change strategy.
+- Install build tools from a **pinned release download**, not Homebrew. On Intel images Homebrew may compile XcodeGen from source and fail.
+
+**Catch Swift compile errors on Linux first.**
+- Add a seconds-long Linux job that the Mac jobs `need`. For example, a script that fails when one target declares the same top-level type name in two files. Duplicate `struct`s from parallel agents were the costliest error here.
+- Anything Foundation-only can also be type-checked with a Linux Swift toolchain.
+
+**A release gate, not "everything green".** Gate a release on the build, the unit tests and a short critical UI lane (~20 min). A full UI crawl runs alongside and does not block. Then merge, and ship to TestFlight with `workflow_dispatch` (no marker commit when a push has side effects).
+
+**Iterating on UI test failures.**
+- Give the UI workflow a `workflow_dispatch` input that runs only named tests (`-only-testing`): ~15 min instead of a 2-hour lane.
+- Upload the full XCTest log as an artifact (`actions/upload-artifact`, short retention). Read it with `gh api .../actions/artifacts`; check first that the session can reach the blob host.
+- Read check-run annotations for the failure list, errors only.
+
+**XCUITest traps that looked like app bugs.**
+- `app.swipeUp()` starts mid-screen. If a SwiftUI `DragGesture` sits there (a dial, a timeline), it swallows the swipe and the test "can't find" the next screen. Scroll with a drag along the right margin: `coordinate(withNormalizedOffset: (0.97, 0.78)).press(forDuration: 0.05, thenDragTo: (0.97, 0.30))`.
+- `executionTimeAllowance` is read before the test body runs. Set it in `setUp` from the test name.
+- Wait until the screen is still (the same elements at the same positions for ~1 s) before tapping something that is animating in.
+- Start each test from a known state. A test that passes alone but fails in the full lane is reading state an earlier test left behind.
+
 ## Branches and pull requests from a cloud session
 
 - Cloud sessions work on their own branch (usually `claude/…`). Push it; CI runs on every branch except `ci-reports` and `signing`.

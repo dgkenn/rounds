@@ -56,6 +56,8 @@ tools/ci.sh report               # summary.md for this branch: RESULT line, erro
 tools/ci.sh fetch-report         # whole report into .ci-report/ci/ (screenshots, logs)
 ```
 
+When GitHub's Macs are scarce (jobs "not acquired by Runner") or UI tests keep failing, read "When Macs are scarce or a fix drags on" in `references/build-loop.md` **before** retrying: it covers the Intel fallback, auto re-runs, the release gate, running only the failing tests, and the XCUITest scrolling trap. Don't wait in a loop for hours.
+
 Fix every error in the report in one pass, then repeat. If the same error survives three attempts, stop guessing: gather more evidence (full log via `fetch-report`, a minimal reproduction in Core, Apple's documentation through WebFetch), then explain the situation to the user plainly. `references/build-loop.md` covers lanes, minute budgeting and what to do when CI doesn't trigger.
 
 ## Adding a device feature (Bluetooth sensor, HealthKit, GPS, audio cues, watch workouts)
