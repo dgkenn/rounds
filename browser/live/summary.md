@@ -1,6 +1,6 @@
 # Browser check: https://roundsdrinks.onrender.com
 
-Taken 2026-12-19T18:39:40.942Z at 65c0953.
+Taken 2026-12-20T18:42:11.072Z at 65c0953.
 
 ## webkit-iphone (webkit 27.2)
 
@@ -28,7 +28,7 @@ Screenshots: chromium-phone-logo-400ms.png, chromium-phone-logo-1600ms.png, chro
 
 ## webkit-iphone-app-launch (webkit 27.2)
 
-Launch: launch screen hidden at 1501 ms (font in), lit by the 1400 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
+Launch: launch screen hidden at 1008 ms (font in), lit by the 600 ms frame, landed 0 px from the header's sign. Report: no visit record (0 reports read)
 
 - no problems
 

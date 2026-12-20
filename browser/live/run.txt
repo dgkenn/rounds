@@ -1,4 +1,4 @@
-run: https://github.com/dgkenn/rounds/actions/runs/50524670270
+run: https://github.com/dgkenn/rounds/actions/runs/50664484303
 commit: 65c0953f5c31c7aed79293659757a3b61c629db3
 site: https://roundsdrinks.onrender.com
 status: 1
