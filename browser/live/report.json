@@ -1,6 +1,6 @@
 {
   "url": "https://roundsdrinks.onrender.com",
-  "at": "2026-12-20T18:42:11.073Z",
+  "at": "2026-12-21T22:11:45.988Z",
   "commit": "65c0953f5c31c7aed79293659757a3b61c629db3",
   "results": [
     {
@@ -8,8 +8,7 @@
       "engine": "webkit",
       "version": "27.2",
       "problems": [
-        "HTTP 503: GET /",
-        "HTTP 405: HEAD /",
+        "HTTP 502: GET /",
         "check failed: locator.screenshot: Timeout 30000ms exceeded."
       ],
       "notes": [],
@@ -20,53 +19,33 @@
       "target": "webkit-desktop",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [],
-      "notes": [],
-      "screenshots": [
-        "webkit-desktop-logo-400ms.png",
-        "webkit-desktop-logo-1600ms.png",
-        "webkit-desktop-logo-5000ms.png",
-        "webkit-desktop-home.png"
+      "problems": [
+        "HTTP 502: GET /",
+        "check failed: locator.screenshot: Timeout 30000ms exceeded."
       ],
-      "reports": [],
-      "logo": {
-        "litParts": "12/12",
-        "allLit": true,
-        "animations": [],
-        "ringFilter": "url(\"#neon-ring\")",
-        "reducedMotion": false,
-        "pacifico": true,
-        "litShare": 0.706
-      }
+      "notes": [],
+      "screenshots": [],
+      "reports": []
     },
     {
       "target": "chromium-phone",
       "engine": "chromium",
       "version": "159.0.8154.6",
-      "problems": [],
-      "notes": [],
-      "screenshots": [
-        "chromium-phone-logo-400ms.png",
-        "chromium-phone-logo-1600ms.png",
-        "chromium-phone-logo-5000ms.png",
-        "chromium-phone-home.png"
+      "problems": [
+        "HTTP 502: GET /",
+        "check failed: locator.screenshot: Timeout 30000ms exceeded."
       ],
-      "reports": [],
-      "logo": {
-        "litParts": "12/12",
-        "allLit": true,
-        "animations": [],
-        "ringFilter": "url(\"#neon-ring\")",
-        "reducedMotion": false,
-        "pacifico": true,
-        "litShare": 0.716
-      }
+      "notes": [],
+      "screenshots": [],
+      "reports": []
     },
     {
       "target": "webkit-iphone-app-launch",
       "engine": "webkit",
       "version": "27.2",
-      "problems": [],
+      "problems": [
+        "check failed: page.evaluate: TypeError: null is not an object (evaluating 'document.querySelector('.topbar .logo').getBoundingClientRect')"
+      ],
       "notes": [],
       "screenshots": [
         "webkit-iphone-app-launch-250ms.png",
@@ -84,23 +63,7 @@
         "webkit-iphone-app-launch-6200ms.png",
         "webkit-iphone-app-launch-7000ms.png"
       ],
-      "reports": [],
-      "launch": {
-        "splashHidden": [
-          {
-            "call": "SplashScreen.hide",
-            "at": 1008,
-            "font": true
-          }
-        ],
-        "litBy": 600,
-        "overlayLeft": 0,
-        "landing": {
-          "off": 0,
-          "headerShown": true
-        },
-        "report": "no visit record (0 reports read)"
-      }
+      "reports": []
     }
   ]
 }
