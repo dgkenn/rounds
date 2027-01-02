@@ -1,6 +1,6 @@
 {
   "url": "https://roundsdrinks.onrender.com",
-  "at": "2027-01-01T21:25:53.550Z",
+  "at": "2027-01-02T19:33:18.859Z",
   "commit": "65c0953f5c31c7aed79293659757a3b61c629db3",
   "results": [
     {
@@ -91,11 +91,11 @@
         "splashHidden": [
           {
             "call": "SplashScreen.hide",
-            "at": 757,
+            "at": 1197,
             "font": true
           }
         ],
-        "litBy": 600,
+        "litBy": 1000,
         "overlayLeft": 0,
         "landing": {
           "off": 0,
